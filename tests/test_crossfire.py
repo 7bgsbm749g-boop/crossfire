@@ -610,7 +610,7 @@ class TestAuth(Base):
 
         with mock.patch.object(ppr.shutil, "which", side_effect=which), \
                 mock.patch.dict(os.environ, {"CROSSFIRE_OPENSSL": ""}):
-            self.assertEqual(ppr.find_openssl(), str(ossl))
+            self.assertEqual(Path(ppr.find_openssl()).resolve(), ossl.resolve())
 
 
 class TestTokens(Base):
