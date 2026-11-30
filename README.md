@@ -2,7 +2,7 @@
 
 # crossfire
 
-**A multi-model review loop for your coding agent, mirrored onto your GitHub PR
+**A multi-model review loop for your coding agents, mirrored onto your GitHub PR
 like a review bot.**
 
 crossfire is three things that work together:
