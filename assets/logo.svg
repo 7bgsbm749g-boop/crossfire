@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="crossfire">
+  <title>crossfire</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="62%" r="70%">
+      <stop offset="0" stop-color="#7A1A0C"/>
+      <stop offset="0.5" stop-color="#3F0B07"/>
+      <stop offset="1" stop-color="#1A0504"/>
+    </radialGradient>
+    <linearGradient id="molten" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFC24A"/>
+      <stop offset="0.45" stop-color="#FF6A13"/>
+      <stop offset="1" stop-color="#8E160C"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5A1A13"/>
+      <stop offset="1" stop-color="#4A1410"/>
+    </linearGradient>
+    <linearGradient id="rim-back" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF6A13" stop-opacity="0"/><stop offset="1" stop-color="#FF6A13" stop-opacity="0.18"/></linearGradient><linearGradient id="rim-left" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF6A13" stop-opacity="0"/><stop offset="1" stop-color="#FF6A13" stop-opacity="0.18"/></linearGradient><linearGradient id="rim-front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF6A13" stop-opacity="0"/><stop offset="1" stop-color="#FF6A13" stop-opacity="0.18"/></linearGradient>
+    <filter id="blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="9"/></filter>
+    <filter id="hot" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <circle cx="256" cy="256" r="256" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="251" fill="none" stroke="#B3300F" stroke-width="10" opacity="0.7"/>
+  <g transform="translate(256 300) scale(1.12) translate(-256 -276)">
+    <ellipse cx="262" cy="300" rx="150" ry="70" fill="#FF5A14" opacity="0.35" filter="url(#blur)"/>
+    <polyline points="298.6,194.6 276.0,222.0 290.0,247.0 252.0,278.0 264.0,303.0 233.3,320.9" fill="none" stroke="#FFB224" stroke-width="30" stroke-linejoin="round" stroke-linecap="round" filter="url(#blur)"/><polyline points="290.0,247.0 312.0,262.0 318.0,281.0 329.8,291.4" fill="none" stroke="#FFB224" stroke-width="24" stroke-linejoin="round" stroke-linecap="round" filter="url(#blur)"/>
+    <g><path d="M257.0 198.0 C257.0 130.5 266.6 105.0 282.0 48.0 C290.4 108.0 327.0 135.0 327.0 198.0 Q292.0 220.4 257.0 198.0Z" fill="#C4161C"/><path d="M266.1 198.0 C266.1 144.0 272.6 123.6 284.0 78.0 C290.2 126.0 317.9 147.6 317.9 198.0 Q292.0 214.6 266.1 198.0Z" fill="#FF5A14"/><path d="M275.2 198.0 C275.2 158.8 278.8 144.1 286.2 111.0 C290.2 145.8 308.8 161.5 308.8 198.0 Q292.0 208.8 275.2 198.0Z" fill="#FFB224"/><path d="M283.6 198.0 C283.6 175.1 284.9 166.4 288.6 147.0 C290.6 167.4 300.4 176.6 300.4 198.0 Q292.0 203.4 283.6 198.0Z" fill="#FFE89A"/><path d="M239.0 196.0 C239.0 148.3 233.9 130.3 244.0 90.0 C249.5 132.4 285.0 151.5 285.0 196.0 Q262.0 210.7 239.0 196.0Z" fill="#C4161C"/><path d="M245.0 196.0 C245.0 157.8 240.1 143.4 247.6 111.2 C251.7 145.1 279.0 160.4 279.0 196.0 Q262.0 206.9 245.0 196.0Z" fill="#FF5A14"/><path d="M251.0 196.0 C251.0 168.3 246.7 157.9 251.6 134.5 C254.2 159.1 273.0 170.2 273.0 196.0 Q262.0 203.1 251.0 196.0Z" fill="#FFB224"/><path d="M256.5 196.0 C256.5 179.8 253.5 173.7 255.9 160.0 C257.2 174.4 267.5 180.9 267.5 196.0 Q262.0 199.5 256.5 196.0Z" fill="#FFE89A"/><path d="M302.0 192.0 C302.0 150.6 327.2 135.0 336.0 100.0 C340.8 136.8 342.0 153.4 342.0 192.0 Q322.0 204.8 302.0 192.0Z" fill="#C4161C"/><path d="M307.2 192.0 C307.2 158.9 326.7 146.4 333.2 118.4 C336.8 147.8 336.8 161.1 336.8 192.0 Q322.0 201.5 307.2 192.0Z" fill="#FF5A14"/><path d="M312.4 192.0 C312.4 168.0 325.9 158.9 330.1 138.6 C332.4 160.0 331.6 169.6 331.6 192.0 Q322.0 198.1 312.4 192.0Z" fill="#FFB224"/><path d="M317.2 192.0 C317.2 177.9 324.6 172.6 326.8 160.7 C327.9 173.2 326.8 178.9 326.8 192.0 Q322.0 195.1 317.2 192.0Z" fill="#FFE89A"/></g>
+    
+  <g transform="translate(22 -20) rotate(5 317.5 250.0)">
+    <clipPath id="clip-back"><polygon points="298.6,194.6 398.0,252.0 329.8,291.4 318.0,281.0 312.0,262.0 290.0,247.0 276.0,222.0"/></clipPath>
+    
+    <polygon points="298.6,242.6 398.0,300.0 329.8,339.4 318.0,329.0 312.0,310.0 290.0,295.0 276.0,270.0" fill="#1F0605"/>
+    <polygon points="298.6,194.6 398.0,252.0 398.0,300.0 298.6,242.6" fill="#1F0605"/><polygon points="398.0,252.0 329.8,291.4 329.8,339.4 398.0,300.0" fill="#2E0A07"/><polygon points="329.8,291.4 318.0,281.0 318.0,329.0 329.8,339.4" fill="url(#molten)"/><polygon points="318.0,281.0 312.0,262.0 312.0,310.0 318.0,329.0" fill="url(#molten)"/><polygon points="312.0,262.0 290.0,247.0 290.0,295.0 312.0,310.0" fill="url(#molten)"/><polygon points="290.0,247.0 276.0,222.0 276.0,270.0 290.0,295.0" fill="url(#molten)"/><polygon points="276.0,222.0 298.6,194.6 298.6,242.6 276.0,270.0" fill="url(#molten)"/>
+    <polygon points="298.6,194.6 398.0,252.0 329.8,291.4 318.0,281.0 312.0,262.0 290.0,247.0 276.0,222.0" fill="url(#top)" stroke="#170403" stroke-width="2" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-back)">
+      <path d="M300 226 L256 201 L174 248 L256 295 L322 257 L282 234 L250 252" fill="none"
+            stroke="#FF8A1F" stroke-width="16" stroke-linejoin="round" stroke-linecap="round" filter="url(#hot)"/>
+      <circle cx="196" cy="226" r="9" fill="#FFD9A0"/>
+      <circle cx="214" cy="212" r="5" fill="#FFD9A0"/>
+      <circle cx="330" cy="222" r="6" fill="#FFD9A0"/>
+      <polygon points="298.6,194.6 398.0,252.0 329.8,291.4 318.0,281.0 312.0,262.0 290.0,247.0 276.0,222.0" fill="url(#rim-back)"/>
+    </g>
+  </g>
+  <g transform="translate(-24 4) rotate(-5 248.0 248.4)">
+    <clipPath id="clip-left"><polygon points="114.0,252.0 256.0,170.0 298.6,194.6 276.0,222.0 290.0,247.0 252.0,278.0 264.0,303.0 233.3,320.9"/></clipPath>
+    <path d="M146 300 C146 340 130 350 133 374 C136 398 166 396 166 374 C166 352 154 342 158 302 Z" fill="#E8460F"/><path d="M148 304 C148 336 140 346 142 366 C144 380 156 378 156 366 C156 350 150 342 154 306 Z" fill="#FFB224"/>
+    <polygon points="114.0,300.0 256.0,218.0 298.6,242.6 276.0,270.0 290.0,295.0 252.0,326.0 264.0,351.0 233.3,368.9" fill="#1F0605"/>
+    <polygon points="114.0,252.0 256.0,170.0 256.0,218.0 114.0,300.0" fill="#2E0A07"/><polygon points="256.0,170.0 298.6,194.6 298.6,242.6 256.0,218.0" fill="#1F0605"/><polygon points="298.6,194.6 276.0,222.0 276.0,270.0 298.6,242.6" fill="url(#molten)"/><polygon points="276.0,222.0 290.0,247.0 290.0,295.0 276.0,270.0" fill="url(#molten)"/><polygon points="290.0,247.0 252.0,278.0 252.0,326.0 290.0,295.0" fill="url(#molten)"/><polygon points="252.0,278.0 264.0,303.0 264.0,351.0 252.0,326.0" fill="url(#molten)"/><polygon points="264.0,303.0 233.3,320.9 233.3,368.9 264.0,351.0" fill="url(#molten)"/><polygon points="233.3,320.9 114.0,252.0 114.0,300.0 233.3,368.9" fill="#1F0605"/>
+    <polygon points="114.0,252.0 256.0,170.0 298.6,194.6 276.0,222.0 290.0,247.0 252.0,278.0 264.0,303.0 233.3,320.9" fill="url(#top)" stroke="#170403" stroke-width="2" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-left)">
+      <path d="M300 226 L256 201 L174 248 L256 295 L322 257 L282 234 L250 252" fill="none"
+            stroke="#FF8A1F" stroke-width="16" stroke-linejoin="round" stroke-linecap="round" filter="url(#hot)"/>
+      <circle cx="196" cy="226" r="9" fill="#FFD9A0"/>
+      <circle cx="214" cy="212" r="5" fill="#FFD9A0"/>
+      <circle cx="330" cy="222" r="6" fill="#FFD9A0"/>
+      <polygon points="114.0,252.0 256.0,170.0 298.6,194.6 276.0,222.0 290.0,247.0 252.0,278.0 264.0,303.0 233.3,320.9" fill="url(#rim-left)"/>
+    </g>
+  </g>
+  <g transform="translate(12 26) rotate(4 281.9 289.7)">
+    <clipPath id="clip-front"><polygon points="290.0,247.0 312.0,262.0 318.0,281.0 329.8,291.4 256.0,334.0 233.3,320.9 264.0,303.0 252.0,278.0"/></clipPath>
+    <path d="M300 352 C300 376 290 384 292 400 C294 418 316 416 316 400 C316 386 308 378 312 346 Z" fill="#E8460F"/>
+    <polygon points="290.0,295.0 312.0,310.0 318.0,329.0 329.8,339.4 256.0,382.0 233.3,368.9 264.0,351.0 252.0,326.0" fill="#1F0605"/>
+    <polygon points="290.0,247.0 312.0,262.0 312.0,310.0 290.0,295.0" fill="url(#molten)"/><polygon points="312.0,262.0 318.0,281.0 318.0,329.0 312.0,310.0" fill="url(#molten)"/><polygon points="318.0,281.0 329.8,291.4 329.8,339.4 318.0,329.0" fill="url(#molten)"/><polygon points="329.8,291.4 256.0,334.0 256.0,382.0 329.8,339.4" fill="#2E0A07"/><polygon points="256.0,334.0 233.3,320.9 233.3,368.9 256.0,382.0" fill="#1F0605"/><polygon points="233.3,320.9 264.0,303.0 264.0,351.0 233.3,368.9" fill="url(#molten)"/><polygon points="264.0,303.0 252.0,278.0 252.0,326.0 264.0,351.0" fill="url(#molten)"/><polygon points="252.0,278.0 290.0,247.0 290.0,295.0 252.0,326.0" fill="url(#molten)"/>
+    <polygon points="290.0,247.0 312.0,262.0 318.0,281.0 329.8,291.4 256.0,334.0 233.3,320.9 264.0,303.0 252.0,278.0" fill="url(#top)" stroke="#170403" stroke-width="2" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-front)">
+      <path d="M300 226 L256 201 L174 248 L256 295 L322 257 L282 234 L250 252" fill="none"
+            stroke="#FF8A1F" stroke-width="16" stroke-linejoin="round" stroke-linecap="round" filter="url(#hot)"/>
+      <circle cx="196" cy="226" r="9" fill="#FFD9A0"/>
+      <circle cx="214" cy="212" r="5" fill="#FFD9A0"/>
+      <circle cx="330" cy="222" r="6" fill="#FFD9A0"/>
+      <polygon points="290.0,247.0 312.0,262.0 318.0,281.0 329.8,291.4 256.0,334.0 233.3,320.9 264.0,303.0 252.0,278.0" fill="url(#rim-front)"/>
+    </g>
+  </g>
+    <g><path d="M223.0 336.0 C223.0 307.2 226.5 296.3 234.0 272.0 C238.1 297.6 257.0 309.1 257.0 336.0 Q240.0 346.9 223.0 336.0Z" fill="#C4161C"/><path d="M227.4 336.0 C227.4 313.0 229.7 304.3 235.2 284.8 C238.2 305.3 252.6 314.5 252.6 336.0 Q240.0 344.1 227.4 336.0Z" fill="#FF5A14"/><path d="M231.8 336.0 C231.8 319.3 232.9 313.0 236.5 298.9 C238.5 313.7 248.2 320.4 248.2 336.0 Q240.0 341.2 231.8 336.0Z" fill="#FFB224"/><path d="M235.9 336.0 C235.9 326.2 236.2 322.5 238.0 314.2 C238.9 322.9 244.1 326.9 244.1 336.0 Q240.0 338.6 235.9 336.0Z" fill="#FFE89A"/><path d="M316.0 306.0 C316.0 283.5 331.8 275.0 338.0 256.0 C341.4 276.0 344.0 285.0 344.0 306.0 Q330.0 315.0 316.0 306.0Z" fill="#C4161C"/><path d="M319.6 306.0 C319.6 288.0 331.8 281.2 336.4 266.0 C338.9 282.0 340.4 289.2 340.4 306.0 Q330.0 312.6 319.6 306.0Z" fill="#FF5A14"/><path d="M323.3 306.0 C323.3 292.9 331.7 288.0 334.6 277.0 C336.3 288.6 336.7 293.8 336.7 306.0 Q330.0 310.3 323.3 306.0Z" fill="#FFB224"/><path d="M326.6 306.0 C326.6 298.4 331.2 295.5 332.7 289.0 C333.5 295.8 333.4 298.9 333.4 306.0 Q330.0 308.2 326.6 306.0Z" fill="#FFE89A"/><path d="M267.0 264.0 C267.0 246.0 275.2 239.2 280.0 224.0 C282.6 240.0 289.0 247.2 289.0 264.0 Q278.0 271.0 267.0 264.0Z" fill="#C4161C"/><path d="M269.9 264.0 C269.9 249.6 276.0 244.2 279.6 232.0 C281.6 244.8 286.1 250.6 286.1 264.0 Q278.0 269.2 269.9 264.0Z" fill="#FF5A14"/><path d="M272.7 264.0 C272.7 253.6 276.8 249.6 279.2 240.8 C280.4 250.1 283.3 254.3 283.3 264.0 Q278.0 267.4 272.7 264.0Z" fill="#FFB224"/><path d="M275.4 264.0 C275.4 257.9 277.5 255.6 278.7 250.4 C279.3 255.8 280.6 258.3 280.6 264.0 Q278.0 265.7 275.4 264.0Z" fill="#FFE89A"/></g>
+  </g>
+  <circle cx="188" cy="120" r="4" fill="#FFC14A"/><circle cx="350" cy="104" r="3.5" fill="#FFC14A"/><circle cx="228" cy="74" r="3" fill="#FFC14A"/><circle cx="378" cy="160" r="3" fill="#FFC14A"/><circle cx="150" cy="168" r="2.5" fill="#FFC14A"/>
+</svg>

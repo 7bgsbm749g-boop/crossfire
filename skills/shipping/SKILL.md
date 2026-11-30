@@ -1,0 +1,174 @@
+---
+name: shipping
+description: Use when the user says "ship", "ship it", "ship this", "slip", "slip it" or "slip this". Ship takes the work to a merged, released PR; slip takes it to a PR that is ready for the user to merge. This skill is not Claude Code's built-in /ship command; call this skill, never that command.
+---
+
+# Ship
+
+The user is not watching this thread. Take the work from its current state to
+the end of the flow without asking, except in the cases under "Asking the user".
+Your updates and final message go unread until long after you stop.
+
+## Pick the flow
+
+- **ship** ("ship", "ship it", "ship this"): finish, prove, file, review, merge,
+  release.
+- **slip** ("slip", "slip it", "slip this"): the same, but stop at a PR that is
+  ready to merge. Never merge, never enable auto-merge, never enter a merge
+  queue, never push to the default branch. Disable existing auto-merge and leave
+  any merge queue before work begins.
+
+If the words are unclear, use slip.
+
+## Permissions
+
+The request grants:
+- Commit and push to this task's branch; rebase, fix conflicts, and
+  `--force-with-lease` on this task's branch only.
+- File the PR.
+- Ship only: merge once the gate passes, then release.
+- The test methods that proof needs, without asking first, including computer
+  use, browser automation, simulators, devices, running the app or a dev server,
+  and screenshots. This replaces project rules that say to ask before a test
+  method, for this task only. Rules about how to test still apply.
+
+It does not grant: deleting data, production changes outside the release flow,
+changes outside the repo, closing a PR, force-pushing any other branch, or
+bypassing a harness approval prompt.
+
+## Steps
+
+1. **Finish the change.** Smallest change that meets the user's goal. Fix the
+   case that happened, not every case that could. If on the default branch,
+   create a branch first.
+2. **Prove it.** See "Proof".
+3. **File the PR** (skip if one exists for the branch). See "Filing".
+4. **Review with `crossfire`** in PR mode, unless you decide it is not needed
+   (see "Deciding on crossfire"). It runs the review rounds, pushes each round,
+   and mirrors them to the PR with the `crossfire` command.
+5. **Babysit.** In T3 Code call `link_pull_request`, then `watch_pull_request`,
+   and end the turn while checks run; T3 wakes you on changes. Elsewhere, wait
+   with `gh pr checks <n> --watch`, then read new comments. Act only on checks
+   and comments newer than the latest push. Fix real CI failures and real human
+   findings (prove each fix before pushing); retry only clearly flaky
+   infrastructure failures. Reply to feedback you decline with a short, factual
+   reason. Do not let feedback grow the PR beyond the goal.
+   If the base branch moves, rebase and re-run checks; if a rebase changes
+   behaviour, run one more crossfire round on the changed code.
+6. **Gate.** All true on the latest head:
+   - crossfire's last round is 5/5 and the bot approved it (every P2 fixed and
+     confirmed, or declined with a reason), or the user chose "merge with
+     follow-ups" at a crossfire question (the open findings are listed as
+     follow-ups in the PR body), or crossfire was skipped by a decision
+     recorded in the PR body (see "Deciding on crossfire");
+   - your proof covers every change in the diff;
+   - required checks are green;
+   - no human review still requests changes;
+   - the branch is up to date and GitHub reports it mergeable.
+7. **Ship: merge.** Use the method the repo uses (check allowed methods and
+   recent merges). Respect branch protection; never `--admin`. If the repo uses
+   a merge queue or auto-merge, stay until GitHub reports the PR merged.
+   **Slip: stop here.** Leave the PR open and unmerged.
+8. **Ship: release.** See "Releasing".
+9. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
+   head, merge commit and release (ship), the proof, crossfire rounds and
+   reviewers, **every P0 found** (even if fixed, and any action it still needs
+   outside the code), decisions you made, and P2 follow-ups. For slip, state that
+   the PR is open, unmerged and ready, or what blocks it.
+
+Stay active from step 1 to step 9. If you end a turn while checks are pending,
+keep the PR watch on so something wakes you.
+
+## Deciding on crossfire
+
+Crossfire costs several reviewer runs. Decide whether this change needs it.
+
+**Skip it** only when a reviewer could not find a real bug that your proof
+misses: changes to docs, comments, wording or translations only; a version bump
+or a config value with no behaviour change; generated files; a clean revert of
+one earlier commit; a typo in a string. When you skip, say why in one line in
+the PR body and in the report.
+
+**Run it** whenever the change alters behaviour, and always when it touches
+security, auth, secrets, data storage, concurrency, public interfaces,
+migrations, CI or release workflows, or is more than about 50 changed lines of
+code. When unsure, run it.
+
+**The user says "no crossfire"** (or "ship with no crossfire"): do as they say
+when you agree it is not needed. If you think the change really needs review
+(it is in the "always" list above, or you found risk while working) and the
+user gave no compelling reason to skip it, push back once before you merge: use
+the question tool, say what the risk is in one or two lines, and recommend
+running crossfire. A compelling reason is a concrete one, for example the same
+code was already reviewed elsewhere, it is an urgent fix that will get a
+follow-up review, or the user takes the risk knowingly. If the user confirms
+"no crossfire", follow it and record the decision and the risk in the report.
+In slip, put the question in the final message instead and leave the PR open.
+
+## Proof
+
+Proof is evidence you observed in this session: command output, a
+reproduction, a screenshot. Use the most direct proof the change allows:
+- Reproduce the failure, apply the fix, and watch the same reproduction pass.
+- Run the checks the repo's CI runs (typecheck, lint, tests).
+- Add one focused test that fails without the fix when the behaviour has none
+  and the repo has a test setup. Always for a P0 fix.
+- For UI and runtime behaviour, run the app and look. Green mocked tests do not
+  prove the user experience. Attach screenshots to the PR when they help.
+
+If you cannot prove a change, you do not have full confidence: ask the user.
+
+## Filing
+
+Follow the PR rules in the user's global instructions (`CLAUDE.md`,
+`AGENTS.md` or similar), if any, and the repo's `AGENTS.md`. In short:
+- Check that no PR exists for the branch. Review the diff against the base.
+- Title: the repo's convention, usually a Conventional Commit, plain language,
+  saying why it matters.
+- Body: the problem in a sentence or two, then the fix; one line on how you
+  proved it; end with the model and harness that did the work.
+- Open a real PR, not a draft. If `gh pr create` hits the GraphQL rate limit,
+  use `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=...
+  -F body=@<file>`.
+- Check the title, body and attachments for secrets and private details.
+
+## Releasing (ship only)
+
+1. Read the repo's release rules before anything else: `AGENTS.md`, any private
+   policy that the user's global instructions name for this repo, and
+   `.github/workflows`. Those rules win.
+2. **The repo has release automation** (for example, a workflow that assigns a
+   version after merge or a scheduled release): let it run. Confirm it started
+   for this merge and report what it will release and when. Do not release by
+   hand on top of it.
+3. **The repo has none:** propose the standard workflow from the
+   `crossfire` repo, `templates/release-on-merge.yml`. It sets the version
+   from the merged PR's title against the last tag (`feat` → minor, `fix` and
+   others → patch, `!` → major) and uses the PR body as release notes. Add it in
+   a separate small PR and take that PR through this same flow. If the repo's
+   rules require approval for workflow changes, ask first. Until it exists,
+   release this merge by hand with the same rule (`git tag`, `gh release create`
+   with the PR body as notes).
+4. Versions are chosen at merge, never in the PR, so parallel PRs do not
+   collide.
+
+## Asking the user
+
+A question in a normal message goes unseen. Use the harness's question tool
+(`AskUserQuestion` in Claude Code, `request_user_input` in Codex) with all
+context inside: the PR link, what blocks you, and options with your
+recommendation first. Ask only when:
+- you cannot prove the change;
+- the gate cannot pass and you cannot fix that yourself;
+- crossfire stopped on a disputed P0, a disputed P1 after two replies, the
+  convergence guard, a round checkpoint, or its common-sense check;
+- the user said "no crossfire" but the change needs review and they gave no
+  compelling reason (see "Deciding on crossfire");
+- the next step is outside the permissions above;
+- the goal is ambiguous in a way that changes the result;
+- another PR makes this one obsolete.
+
+Decide everything else with sensible defaults and list the decisions in the
+report. If no question tool is available or it returns no answer, take the safe
+path: leave the PR open and unmerged, and start your final message with the
+question.

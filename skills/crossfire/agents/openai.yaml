@@ -1,0 +1,4 @@
+interface:
+  display_name: "Crossfire"
+  short_description: "Review a change in rounds with independent reviewer models"
+  default_prompt: "Use $crossfire to review this change."

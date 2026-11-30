@@ -1,0 +1,743 @@
+"""Unit tests for bin/crossfire. All network and subprocess calls are mocked."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+_loader = importlib.machinery.SourceFileLoader("crossfire", str(ROOT / "bin" / "crossfire"))
+_spec = importlib.util.spec_from_loader("crossfire", _loader)
+ppr = importlib.util.module_from_spec(_spec)
+sys.modules["crossfire"] = ppr
+_loader.exec_module(ppr)
+
+SHA = "a" * 40
+SHA2 = "b" * 40
+PATCH = "@@ -1,3 +1,4 @@\n line1\n-old\n+new2\n+new3\n line4\n@@ -20,2 +21,2 @@\n ctx21\n-gone\n+here22\n\\ No newline at end of file"
+
+
+def F(fid="S1", sev="P1", file="src/app.py", line=2, title="Null deref", body="Fix it."):
+    return {"id": fid, "severity": sev, "file": file, "line": line, "title": title, "body": body}
+
+
+class FakeGitHub(ppr.Client):
+    """In-memory stand-in for the GitHub REST and GraphQL APIs used by the CLI."""
+
+    mode = "fake"
+
+    def __init__(self, files=None, owner="o", repo="r", pr=1, head=SHA):
+        self.base = f"/repos/{owner}/{repo}"
+        self.pr = pr
+        self.head = head
+        self.files = files if files is not None else [{"filename": "src/app.py", "status": "modified", "patch": PATCH}]
+        self.issue_comments: list[dict] = []
+        self.reviews: list[dict] = []
+        self.threads: list[dict] = []   # {id, resolved, comments:[{id, body, url}], path, line}
+        self.calls: list[tuple[str, str, object]] = []
+        self.dismissals: list[tuple[int, dict]] = []
+        self.next_id = 100
+        self.refuse_approve = False
+
+    def _id(self):
+        self.next_id += 1
+        return self.next_id
+
+    def _send(self, method, path, body):
+        self.calls.append((method, path, body))
+        clean, _, query = path.partition("?")
+        m = re.search(r"(?:^|&)page=(\d+)", query)
+        page = int(m.group(1)) if m else 1
+        pr = f"{self.base}/pulls/{self.pr}"
+        if method == "GET" and clean == pr:
+            return {"number": self.pr, "head": {"sha": self.head}}
+        if method == "GET" and clean == f"{self.base}/issues/{self.pr}/comments":
+            return list(self.issue_comments) if page == 1 else []
+        if method == "POST" and clean == f"{self.base}/issues/{self.pr}/comments":
+            c = {"id": self._id(), "body": body["body"], "created_at": f"t{self.next_id}"}
+            c["html_url"] = f"https://gh/pr/1#issuecomment-{c['id']}"
+            self.issue_comments.append(c)
+            return c
+        if method == "GET" and clean == f"{pr}/files":
+            return list(self.files) if page == 1 else []
+        if method == "GET" and clean == f"{pr}/reviews":
+            return list(self.reviews) if page == 1 else []
+        if method == "POST" and clean == f"{pr}/reviews":
+            event = body.get("event")
+            if event == "APPROVE" and self.refuse_approve:
+                raise ppr.ApiError(422, "Can not approve your own pull request")
+            if any(r["state"] == "PENDING" for r in self.reviews):
+                raise ppr.ApiError(422, "User can only have one pending review per pull request")
+            rid = self._id()
+            state = {"APPROVE": "APPROVED", "COMMENT": "COMMENTED", None: "PENDING"}[event]
+            r = {"id": rid, "state": state, "body": body["body"], "commit_id": body["commit_id"],
+                 "html_url": f"https://gh/pr/1#pullrequestreview-{rid}", "user": {"login": "bot[bot]"},
+                 "comments": []}
+            self.reviews.append(r)
+            for c in body["comments"]:
+                cid = self._id()
+                url = f"https://gh/pr/1#discussion_r{cid}"
+                self.threads.append({"id": f"T{cid}", "resolved": False, "path": c["path"], "line": c["line"],
+                                     "comments": [{"id": cid, "body": c["body"], "url": url}]})
+                r["comments"].append({"id": cid, "body": c["body"], "html_url": url})
+            return r
+        m = re.fullmatch(rf"{pr}/reviews/(\d+)/comments", clean)
+        if method == "GET" and m:
+            r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
+            return list(r["comments"]) if page == 1 else []
+        m = re.fullmatch(rf"{pr}/reviews/(\d+)/events", clean)
+        if method == "POST" and m:
+            r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
+            assert r["state"] == "PENDING"
+            r["state"] = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED"}[body["event"]]
+            r["body"] = body["body"]
+            return r
+        m = re.fullmatch(rf"{pr}/reviews/(\d+)/dismissals", clean)
+        if method == "PUT" and m:
+            self.dismissals.append((int(m.group(1)), body))
+            for r in self.reviews:
+                if r["id"] == int(m.group(1)):
+                    r["state"] = "DISMISSED"
+            return {}
+        m = re.fullmatch(rf"{pr}/comments/(\d+)/replies", clean)
+        if method == "POST" and m:
+            cid = self._id()
+            for t in self.threads:
+                if t["comments"][0]["id"] == int(m.group(1)):
+                    t["comments"].append({"id": cid, "body": body["body"], "url": f"https://gh/r{cid}"})
+                    return {"id": cid, "html_url": f"https://gh/r{cid}"}
+            raise ppr.ApiError(404, "Not Found")
+        if method == "POST" and clean == "/graphql":
+            return self._graphql(body["query"], body["variables"])
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    def _graphql(self, q, v):
+        if "resolveReviewThread" in q or "unresolveReviewThread" in q:
+            want = "unresolveReviewThread" not in q
+            for t in self.threads:
+                if t["id"] == v["id"]:
+                    t["resolved"] = want
+                    key = "resolveReviewThread" if want else "unresolveReviewThread"
+                    return {"data": {key: {"thread": {"id": t["id"], "isResolved": want}}}}
+            return {"errors": [{"message": "not found"}]}
+        nodes = [{"id": t["id"], "isResolved": t["resolved"], "isOutdated": False, "path": t["path"],
+                  "line": t["line"], "comments": {"nodes": [{"databaseId": t["comments"][0]["id"],
+                                                             "url": t["comments"][0]["url"],
+                                                             "body": t["comments"][0]["body"],
+                                                             "author": {"login": "bot[bot]"}}]}}
+                 for t in self.threads]
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
+
+    def posts(self, suffix):
+        return [c for c in self.calls if c[0] in ("POST", "PUT") and c[1].endswith(suffix)]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, name, data):
+        p = Path(self.tmp.name) / name
+        p.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return str(p)
+
+    def run_round(self, gh, data, k=1, head=SHA, auth_mode="app", login="bot[bot]"):
+        args = argparse.Namespace(repo="o/r", pr=1, head=head, round=k, reviewers="Model A, Model B",
+                                  input=self.write(f"in{k}.json", data))
+        auth = ppr.Auth(gh, auth_mode, login, "App not installed on o/r" if auth_mode == "gh" else "")
+        return ppr.cmd_round(args, auth)
+
+
+class TestScore(unittest.TestCase):
+    def score(self, *sevs):
+        return ppr.compute_score([ppr.Finding(f"S{i}", s, "f", 1, "t", "") for i, s in enumerate(sevs)])
+
+    def test_bands(self):
+        self.assertEqual(self.score(), 5)
+        self.assertEqual(self.score("P2"), 4)
+        self.assertEqual(self.score("P2", "P2", "P2"), 4)
+        self.assertEqual(self.score("P1"), 3)
+        self.assertEqual(self.score("P1", "P2", "P2"), 3)
+        self.assertEqual(self.score("P1", "P1"), 2)
+        self.assertEqual(self.score("P1", "P1", "P1", "P2"), 2)
+        self.assertEqual(self.score("P0"), 1)
+        self.assertEqual(self.score("P0", "P1", "P1"), 1)
+        self.assertEqual(self.score("P2", "P0"), 1)
+
+    def test_event_only_approves_at_5(self):
+        self.assertEqual([ppr.review_event(s) for s in range(1, 6)],
+                         ["COMMENT", "COMMENT", "COMMENT", "COMMENT", "APPROVE"])
+
+    def test_input_score_is_ignored(self):
+        inp = ppr.load_round_input({"findings": [F(sev="P0")], "score": 5})
+        self.assertEqual(ppr.compute_score(inp.findings), 1)
+
+
+class TestInput(unittest.TestCase):
+    def test_rejects_bad_severity_and_duplicates(self):
+        with self.assertRaises(ppr.CliError):
+            ppr.load_round_input({"findings": [F(sev="P3")]})
+        with self.assertRaises(ppr.CliError):
+            ppr.load_round_input({"findings": [F(), F()]})
+        with self.assertRaises(ppr.CliError):
+            ppr.load_round_input({"findings": [F(fid="bad id")]})
+        with self.assertRaises(ppr.CliError):
+            ppr.load_round_input({"findings": [F(line=0)]})
+
+    def test_normalises(self):
+        inp = ppr.load_round_input({"findings": [F(title="  a \n b ", line=None)], "resolved": ["S0", "S0", "S1"],
+                                    "note": "one\nline"})
+        self.assertEqual(inp.findings[0].title, "a b")
+        self.assertIsNone(inp.findings[0].line)
+        self.assertEqual(inp.resolved, ["S0"])  # S1 is still open, so it is not resolved
+        self.assertEqual(inp.note, "one line")
+
+
+class TestDiff(unittest.TestCase):
+    def test_patch_lines(self):
+        self.assertEqual(ppr.patch_right_lines(PATCH), {1, 2, 3, 4, 21, 22})
+        self.assertEqual(ppr.patch_right_lines(None), set())
+        self.assertEqual(ppr.patch_right_lines("@@ -0,0 +1,2 @@\n+a\n+b\n"), {1, 2})
+
+    def test_in_diff(self):
+        diff = ppr.diff_line_map([{"filename": "a.py", "status": "modified", "patch": PATCH},
+                                  {"filename": "gone.py", "status": "removed", "patch": "@@ -1 +0,0 @@\n-x"},
+                                  {"filename": "bin.png", "status": "added"}])
+        f = lambda file, line: ppr.Finding("S1", "P1", file, line, "t", "")
+        self.assertTrue(ppr.in_diff(f("a.py", 22), diff))
+        self.assertFalse(ppr.in_diff(f("a.py", 10), diff))   # between hunks
+        self.assertFalse(ppr.in_diff(f("a.py", None), diff))
+        self.assertFalse(ppr.in_diff(f("gone.py", 1), diff))
+        self.assertFalse(ppr.in_diff(f("bin.png", 1), diff))
+        self.assertFalse(ppr.in_diff(f("other.py", 1), diff))
+
+
+class TestMarkers(unittest.TestCase):
+    def test_round_trip(self):
+        self.assertEqual(ppr.parse_round_marker("x\n" + ppr.round_marker(3, SHA) + "\n"), (3, SHA))
+        self.assertEqual(ppr.parse_review_marker(ppr.review_marker(2, SHA)), (2, SHA))
+        self.assertEqual(ppr.parse_finding_marker("body " + ppr.finding_marker("S1.a-2")), "S1.a-2")
+        self.assertIsNone(ppr.parse_round_marker("<!-- crossfire:round:1:abc -->"))
+        self.assertIsNone(ppr.parse_finding_marker("no marker"))
+        self.assertIsNone(ppr.parse_round_marker(None))
+        self.assertEqual(ppr.parse_score("### Confidence Score: 4/5"), 4)
+
+
+class TestRendering(unittest.TestCase):
+    def test_inline(self):
+        f = ppr.Finding("S1", "P0", "a.py", 3, "Use *after* free [x]", "Explain.\n\nFix.")
+        body = ppr.render_inline(f, 2)
+        self.assertIn(ppr.ASSET_BASE + "badges/p0.svg", body)
+        self.assertIn(r"**Use \*after\* free \[x\]**", body)
+        self.assertIn("Explain.\n\nFix.", body)
+        self.assertTrue(body.endswith(ppr.finding_marker("S1")))
+        self.assertEqual(ppr.parse_finding_marker(body), "S1")
+
+    def test_round_comment(self):
+        fs = [ppr.Finding("S2", "P2", "b.py", 9, "Nit", "nit body"),
+              ppr.Finding("S1", "P1", "a.py", 3, "Bug", "bug body"),
+              ppr.Finding("S3", "P2", "c.py", 50, "Far away", "far body")]
+        body = ppr.render_round_comment(
+            k=2, sha=SHA, score=3, note="Close, one P1 left.", reviewers="Model A, Model B", findings=fs,
+            links={"S1": "https://u/1", "S2": "https://u/2"}, inline={"S1", "S2"}, resolved=["S0", "S9"],
+            resolved_info={"S0": {"url": "https://u/0", "title": "Old bug"}})
+        self.assertTrue(body.startswith("### Confidence Score: 3/5\n\nClose, one P1 left."))
+        self.assertIn("#### Open findings (3: 1 P1 · 2 P2)", body)
+        self.assertLess(body.index("Bug"), body.index("Nit"))       # P1 before P2
+        self.assertIn("[**Bug**](https://u/1) — `a.py:3` · S1", body)
+        self.assertIn("**Far away** — `c.py:50` · S3 · outside the diff", body)
+        self.assertIn("far body", body)                               # out-of-diff body is shown here
+        self.assertNotIn("bug body", body)                            # inline bodies live in threads
+        self.assertIn("#### Resolved since last round", body)
+        self.assertIn("- ✅ [S0 · Old bug](https://u/0)", body)
+        self.assertIn("- ✅ S9", body)
+        self.assertIn(f"<sub>Round 2 · `aaaaaaa` · reviewed by Model A, Model B · crossfire</sub>", body)
+        self.assertTrue(body.endswith(ppr.round_marker(2, SHA)))
+        for word in ("Summary", "mermaid", "```"):
+            self.assertNotIn(word, body)
+
+    def test_found_by(self):
+        data = {"findings": [
+            {"id": "S1", "severity": "P1", "file": "a.py", "line": 3, "title": "Bug", "body": "b",
+             "found_by": ["GPT-6.2 Sol", "Claude Fable 5.2", "GPT-6.2 Sol"]},
+            {"id": "S2", "severity": "P2", "file": "b.py", "line": 4, "title": "Nit", "found_by": "Claude Opus 5.5"},
+            {"id": "S3", "severity": "P2", "file": "c.py", "line": 5, "title": "Old"}]}
+        fs = ppr.load_round_input(data).findings
+        self.assertEqual(fs[0].found_by, ["GPT-6.2 Sol", "Claude Fable 5.2"])
+        self.assertEqual(fs[1].found_by, ["Claude Opus 5.5"])
+        self.assertEqual(fs[2].found_by, [])
+        inline = ppr.render_inline(fs[0], 1)
+        self.assertIn("<sub>Found by GPT-6.2 Sol and Claude Fable 5.2 · S1 · round 1 · crossfire</sub>", inline)
+        self.assertIn("<sub>S3 · round 1 · crossfire</sub>", ppr.render_inline(fs[2], 1))
+        three = ppr.Finding("S4", "P1", "d.py", 1, "T", "", ["A", "B", "C"])
+        self.assertEqual(ppr.found_by_text(three), "Found by A, B and C")
+        body = ppr.render_round_comment(k=1, sha=SHA, score=3, note="", reviewers="A", findings=fs[:1],
+                                        links={"S1": "https://u/1"}, inline={"S1"}, resolved=[], resolved_info={})
+        self.assertIn("· S1 · found by GPT-6.2 Sol and Claude Fable 5.2", body)
+        with self.assertRaises(ppr.CliError):
+            ppr.load_round_input({"findings": [dict(data["findings"][0], found_by=[1])]})
+
+    def test_clean_round(self):
+        body = ppr.render_round_comment(k=1, sha=SHA, score=5, note="", reviewers="A", findings=[],
+                                        links={}, inline=set(), resolved=[], resolved_info={})
+        self.assertIn("No open findings.", body)
+        self.assertNotIn("Resolved since", body)
+
+    def test_reply_prefix_exact(self):
+        self.assertEqual(ppr.reply_prefix("Claude Opus 5.5", "octocat"),
+                         "> [!NOTE]\n> 🤖 **Claude Opus 5.5 responding on behalf of octocat**\n\n")
+
+    def test_fallback_note(self):
+        note = ppr.fallback_note("octo", "App not installed on o/r")
+        self.assertIn("@octo's account", note)
+        self.assertTrue(note.startswith("> [!NOTE]"))
+
+
+class TestRound(Base):
+    def test_first_round_posts_one_review_with_the_score_card(self):
+        gh = FakeGitHub()
+        res = self.run_round(gh, {"findings": [F("S1", "P1", line=2), F("S2", "P2", line=50, title="Elsewhere")],
+                                  "note": "One real bug."})
+        self.assertEqual(res["status"], "posted")
+        self.assertEqual(res["score"], 3)
+        self.assertEqual(res["event"], "COMMENT")
+        review = gh.posts("/pulls/1/reviews")[0][2]
+        self.assertNotIn("event", review)                              # created pending
+        self.assertEqual(review["commit_id"], SHA)
+        submit = gh.posts("/events")
+        self.assertEqual(len(submit), 1)
+        self.assertEqual(submit[0][2]["event"], "COMMENT")
+        self.assertEqual([c["path"] + ":" + str(c["line"]) for c in review["comments"]], ["src/app.py:2"])
+        self.assertEqual(review["comments"][0]["side"], "RIGHT")
+        self.assertEqual(ppr.parse_finding_marker(review["comments"][0]["body"]), "S1")
+        by_id = {f["id"]: f for f in res["findings"]}
+        self.assertTrue(by_id["S1"]["inline"] and by_id["S1"]["url"].startswith("https://gh/pr/1#discussion_r"))
+        self.assertFalse(by_id["S2"]["inline"])
+        self.assertIsNone(by_id["S2"]["url"])
+        self.assertEqual(gh.issue_comments, [])                       # no separate short comment
+        comment = gh.reviews[0]["body"]
+        self.assertTrue(comment.startswith("### Confidence Score: 3/5\n\nOne real bug."))
+        self.assertIn("#### Open findings (2: 1 P1 · 1 P2)", comment)
+        self.assertIn(by_id["S1"]["url"], comment)
+        self.assertIn("outside the diff", comment)
+        self.assertNotIn("new inline", comment)
+        self.assertNotIn("Tokens", comment)
+        self.assertEqual(gh.reviews[0]["state"], "COMMENTED")
+        self.assertEqual(ppr.parse_round_marker(comment), (1, SHA))
+        self.assertEqual(ppr.parse_review_marker(comment), (1, SHA))
+        self.assertEqual(res["comment_url"], res["review_url"])
+
+    def test_idempotent_same_round_and_sha(self):
+        gh = FakeGitHub()
+        data = {"findings": [F()]}
+        first = self.run_round(gh, data)
+        n_calls = len([c for c in gh.calls if c[0] != "GET" and c[1] != "/graphql"])
+        again = self.run_round(gh, data)
+        self.assertEqual(again["status"], "exists")
+        self.assertEqual(again["comment_url"], first["comment_url"])
+        self.assertEqual(again["findings"][0]["url"], first["findings"][0]["url"])
+        self.assertEqual(len([c for c in gh.calls if c[0] != "GET" and c[1] != "/graphql"]), n_calls)
+        self.assertEqual(len(gh.issue_comments), 0)
+        self.assertEqual(len(gh.reviews), 1)
+
+    def test_new_card_every_round_and_threads_linked_not_reposted(self):
+        gh = FakeGitHub()
+        r1 = self.run_round(gh, {"findings": [F("S1", "P1"), F("S2", "P2", line=3, title="Small")]})
+        gh.head = SHA2
+        r2 = self.run_round(gh, {"findings": [F("S1", "P1"), F("S3", "P2", line=22, title="New nit")],
+                                 "resolved": ["S2"]}, k=2, head=SHA2)
+        self.assertEqual(len(gh.reviews), 2)                          # never edits the old one
+        self.assertFalse([c for c in gh.calls if c[0] == "PATCH"])
+        second = gh.posts("/pulls/1/reviews")[1][2]
+        self.assertEqual([ppr.parse_finding_marker(c["body"]) for c in second["comments"]], ["S3"])
+        self.assertEqual(r2["findings"][0]["url"], r1["findings"][0]["url"])
+        body = gh.reviews[-1]["body"]
+        self.assertIn("Resolved since last round", body)
+        self.assertIn("S2 · Small", body)
+        self.assertIn(r1["findings"][0]["url"], body)                  # carried-over thread is linked
+        # A round with no new inline finding posts the card as a plain comment.
+        gh.head = SHA
+        self.run_round(gh, {"findings": [F("S1", "P1")], "resolved": ["S3"]}, k=3)
+        self.assertEqual(len(gh.reviews), 2)
+        self.assertTrue(gh.issue_comments[-1]["body"].startswith("### Confidence Score: 3/5"))
+
+    def test_idempotent_review_after_interrupted_run(self):
+        gh = FakeGitHub()
+        data = {"findings": [F()]}
+        real = gh._send
+
+        def fail_comment(method, path, body):
+            if method == "POST" and path.endswith("/events"):
+                raise ppr.ApiError(502, "Bad Gateway")
+            return real(method, path, body)
+
+        with mock.patch.object(gh, "_send", side_effect=fail_comment):
+            with self.assertRaises(ppr.ApiError):
+                self.run_round(gh, data)
+        self.assertEqual(gh.reviews[0]["state"], "PENDING")
+        res = self.run_round(gh, data)                                 # submits the pending review
+        self.assertEqual(res["status"], "posted")
+        self.assertEqual(len(gh.reviews), 1)
+        self.assertEqual(gh.reviews[0]["state"], "COMMENTED")
+        self.assertIn("Confidence Score: 3/5", gh.reviews[0]["body"])
+        self.assertEqual(len(gh.threads), 1)
+        self.assertEqual(len(gh.issue_comments), 0)
+
+    def test_approve_only_at_5(self):
+        for sevs, event in ((["P2"], "COMMENT"), ([], "APPROVE"), (["P1"], "COMMENT"),
+                            (["P1", "P1"], "COMMENT"), (["P0"], "COMMENT")):
+            gh = FakeGitHub()
+            res = self.run_round(gh, {"findings": [F(f"S{i}", s) for i, s in enumerate(sevs)]})
+            events = [c[2]["event"] for c in gh.posts("/pulls/1/reviews") + gh.posts("/events")
+                      if "event" in c[2]]
+            self.assertTrue(all(e == event for e in events), (sevs, events))
+            if event == "APPROVE":
+                self.assertEqual(events, ["APPROVE"])
+                self.assertEqual(res["event"], "APPROVE")
+
+    def test_clean_round_score_comment_is_the_approval(self):
+        gh = FakeGitHub()
+        res = self.run_round(gh, {"findings": [], "resolved": ["S1"], "note": "All P2 fixes confirmed."})
+        self.assertEqual(res["score"], 5)
+        self.assertEqual(res["event"], "APPROVE")
+        reviews = gh.posts("/pulls/1/reviews")
+        self.assertEqual(len(reviews), 1)
+        review = reviews[0][2]
+        self.assertEqual(review["event"], "APPROVE")
+        self.assertEqual(review["comments"], [])
+        self.assertTrue(review["body"].startswith("### Confidence Score: 5/5\n\nAll P2 fixes confirmed."))
+        self.assertIn("No open findings.", review["body"])
+        self.assertIn("Resolved since last round", review["body"])
+        self.assertEqual(ppr.parse_round_marker(review["body"]), (1, SHA))
+        self.assertEqual(ppr.parse_review_marker(review["body"]), (1, SHA))
+        self.assertEqual(gh.issue_comments, [])                       # no separate comment
+        self.assertEqual(res["comment_url"], res["review_url"])
+        again = self.run_round(gh, {"findings": []})
+        self.assertEqual(again["status"], "exists")
+        self.assertEqual(len(gh.reviews), 1)
+
+    def test_comment_round_without_new_threads_posts_no_empty_review(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F(line=99)]})
+        self.assertEqual(gh.posts("/pulls/1/reviews"), [])
+
+    def test_dismisses_earlier_approval_when_score_drops(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": []})
+        approved = gh.reviews[0]["id"]
+        gh.reviews.append({"id": 7, "state": "APPROVED", "body": "LGTM", "user": {"login": "human"}})
+        res = self.run_round(gh, {"findings": [F(sev="P0")]}, k=2, head=SHA2)
+        self.assertEqual(res["dismissed_reviews"], [approved])        # the human's approval is untouched
+        self.assertEqual(gh.dismissals[0][1], {"message": "Open findings in round 2", "event": "DISMISS"})
+
+    def test_p2_round_also_dismisses_approval(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": []})
+        res = self.run_round(gh, {"findings": [F(sev="P2")]}, k=2, head=SHA2)
+        self.assertEqual(res["dismissed_reviews"], [gh.reviews[0]["id"]])
+
+    def test_no_dismissal_when_still_clean(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": []})
+        res = self.run_round(gh, {"findings": []}, k=2, head=SHA2)
+        self.assertEqual(res["dismissed_reviews"], [])
+        self.assertEqual(gh.dismissals, [])
+
+    def test_gh_fallback_prefixes_and_approval_downgrade(self):
+        gh = FakeGitHub()
+        gh.refuse_approve = True
+        res = self.run_round(gh, {"findings": []}, auth_mode="gh", login="octo")
+        self.assertEqual(res["auth"], "gh")
+        self.assertEqual(res["event"], "COMMENT")
+        self.assertTrue(any("approval refused" in w for w in res["warnings"]))
+        self.assertTrue(gh.reviews[0]["body"].startswith("> [!NOTE]\n> Posted from @octo's account"))
+        self.assertIn("Confidence Score: 5/5", gh.reviews[0]["body"])
+        gh2 = FakeGitHub()
+        self.run_round(gh2, {"findings": [F(sev="P2")]}, auth_mode="gh", login="octo")
+        self.assertTrue(gh2.reviews[0]["body"].startswith("> [!NOTE]\n> Posted from @octo's account"))
+        inline = gh2.threads[0]["comments"][0]["body"]
+        self.assertTrue(inline.startswith("<sub>Posted from @octo's account"))
+
+    def test_reopens_resolved_thread_for_open_finding(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]})
+        gh.threads[0]["resolved"] = True
+        self.run_round(gh, {"findings": [F()]}, k=2, head=SHA2)
+        self.assertFalse(gh.threads[0]["resolved"])
+        self.assertEqual(len(gh.threads), 1)
+
+    def test_bad_input_fails(self):
+        with self.assertRaises(ppr.CliError):
+            self.run_round(FakeGitHub(), {"findings": [F(sev="high")]})
+
+
+class TestReplyAndStatus(Base):
+    def setUp(self):
+        super().setUp()
+        self.gh = FakeGitHub()
+        Base.run_round(self, self.gh, {"findings": [F("S1"), F("S2", "P2", line=3)]})
+
+    def test_reply_prefix_and_resolve(self):
+        args = argparse.Namespace(repo="o/r", pr=1, finding="S1", body_file=self.write("b.md", "Fixed in abc.\n"),
+                                  model="Claude Opus 5.5", user="octo", resolve=True)
+        res = ppr.cmd_reply(args, self.gh)
+        reply = self.gh.threads[0]["comments"][1]["body"]
+        self.assertEqual(reply, "> [!NOTE]\n> 🤖 **Claude Opus 5.5 responding on behalf of octo**\n\nFixed in abc.")
+        self.assertTrue(res["resolved"])
+        self.assertTrue(self.gh.threads[0]["resolved"])
+        # Resolve happens only after the reply succeeded.
+        kinds = [c[1] for c in self.gh.calls[-2:]]
+        self.assertTrue(kinds[0].endswith("/replies") and kinds[1] == "/graphql")
+
+    def test_reply_without_resolve(self):
+        args = argparse.Namespace(repo="o/r", pr=1, finding="S2", body_file=self.write("b.md", "Won't fix."),
+                                  model="M", user="octo", resolve=False)
+        self.assertFalse(ppr.cmd_reply(args, self.gh)["resolved"])
+
+    def test_reply_unknown_finding(self):
+        args = argparse.Namespace(repo="o/r", pr=1, finding="S9", body_file=self.write("b.md", "x"),
+                                  model="M", user="octo", resolve=False)
+        with self.assertRaises(ppr.CliError):
+            ppr.cmd_reply(args, self.gh)
+
+    def test_status(self):
+        self.gh.threads[1]["resolved"] = True
+        res = ppr.cmd_status(argparse.Namespace(repo="o/r", pr=1), self.gh)
+        self.assertEqual(res["open"], ["S1"])
+        self.assertEqual({f["id"]: f["resolved"] for f in res["findings"]}, {"S1": False, "S2": True})
+        self.assertEqual(res["latest_round"], 1)
+        self.assertEqual(res["latest_score"], 3)
+        self.assertEqual(res["rounds"][0]["sha"], SHA)
+
+
+class TestAuth(Base):
+    def test_jwt_signed_by_openssl(self):
+        key = Path(self.write("app.pem", "KEY"))
+        with mock.patch.object(ppr.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, b"\x01sig", b"")) as run:
+            jwt = ppr.make_jwt("123", key, "/usr/bin/openssl", now=1000)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd, ["/usr/bin/openssl", "dgst", "-sha256", "-sign", str(key)])
+        header, payload, sig = jwt.split(".")
+        pad = lambda s: s + "=" * (-len(s) % 4)
+        import base64
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(pad(header))), {"alg": "RS256", "typ": "JWT"})
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(pad(payload))), {"iat": 940, "exp": 1540, "iss": "123"})
+        self.assertEqual(base64.urlsafe_b64decode(pad(sig)), b"\x01sig")
+        self.assertEqual(run.call_args.kwargs["input"], f"{header}.{payload}".encode())
+
+    def test_missing_config_falls_back_to_gh(self):
+        with mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": self.tmp.name}, clear=False), \
+                mock.patch.dict(os.environ, {"CROSSFIRE_APP_ID": ""}), \
+                mock.patch.object(ppr, "user_client", return_value=(FakeGitHub(), "octo")):
+            auth = ppr.resolve_auth("o", "r")
+        self.assertEqual((auth.mode, auth.login, auth.reason), ("gh", "octo", "no App id configured"))
+        self.assertIn("@octo's account", auth.prefix())
+
+    def test_not_installed_falls_back(self):
+        Path(self.tmp.name, "app.env").write_text("APP_ID=42\n")
+        Path(self.tmp.name, "app.pem").write_text("KEY")
+
+        def fake_send(self, method, path, body):
+            if path == "/app":
+                return {"slug": "crossfire-review"}
+            raise ppr.ApiError(404, "Not Found")
+
+        with mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": self.tmp.name, "CROSSFIRE_APP_ID": ""}), \
+                mock.patch.object(ppr, "find_openssl", return_value="openssl"), \
+                mock.patch.object(ppr, "make_jwt", return_value="jwt"), \
+                mock.patch.object(ppr.RestClient, "_send", fake_send):
+            client, _, reason = ppr.app_client("o", "r")
+        self.assertIsNone(client)
+        self.assertEqual(reason, "App not installed on o/r")
+
+    def test_installed_uses_installation_token(self):
+        Path(self.tmp.name, "app.env").write_text("APP_ID=42\n")
+        Path(self.tmp.name, "app.pem").write_text("KEY")
+        seen = []
+
+        def fake_send(self, method, path, body):
+            seen.append((method, path, self._auth))
+            return {"/app": {"slug": "crossfire-review"}, "/repos/o/r/installation": {"id": 9},
+                    "/app/installations/9/access_tokens": {"token": "ghs_x"}}[path]
+
+        with mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": self.tmp.name, "CROSSFIRE_APP_ID": ""}), \
+                mock.patch.object(ppr, "find_openssl", return_value="openssl"), \
+                mock.patch.object(ppr, "make_jwt", return_value="jwt"), \
+                mock.patch.object(ppr.RestClient, "_send", fake_send):
+            client, login, reason = ppr.app_client("o", "r")
+        self.assertEqual((login, reason), ("crossfire-review[bot]", ""))
+        self.assertEqual(client._auth, "token ghs_x")
+        self.assertEqual(seen[-1], ("POST", "/app/installations/9/access_tokens", "Bearer jwt"))
+
+    def test_gh_client_errors_and_body(self):
+        gh = ppr.GhClient("gh")
+        ok = subprocess.CompletedProcess([], 0, b'{"id": 1}', b"")
+        with mock.patch.object(ppr.subprocess, "run", return_value=ok) as run:
+            self.assertEqual(gh.request("POST", "/repos/o/r/issues/1/comments", {"body": "hi"}), {"id": 1})
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:5], ["gh", "api", "--method", "POST", "repos/o/r/issues/1/comments"])
+        self.assertIn("--input", cmd)
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"body": "hi"})
+        bad = subprocess.CompletedProcess([], 1, b'{"message":"Not Found"}', b"gh: Not Found (HTTP 404)\n")
+        with mock.patch.object(ppr.subprocess, "run", return_value=bad):
+            with self.assertRaises(ppr.ApiError) as cm:
+                gh.request("GET", "/repos/o/r/installation")
+        self.assertEqual((cm.exception.status, cm.exception.api_message), (404, "Not Found"))
+
+    def test_find_openssl_in_git_for_windows(self):
+        git_root = Path(self.tmp.name, "Git")
+        (git_root / "cmd").mkdir(parents=True)
+        (git_root / "usr" / "bin").mkdir(parents=True)
+        (git_root / "cmd" / "git.exe").write_text("")
+        ossl = git_root / "usr" / "bin" / "openssl.exe"
+        ossl.write_text("")
+
+        def which(name):
+            return str(git_root / "cmd" / "git.exe") if name == "git" else None
+
+        with mock.patch.object(ppr.shutil, "which", side_effect=which), \
+                mock.patch.dict(os.environ, {"CROSSFIRE_OPENSSL": ""}):
+            self.assertEqual(ppr.find_openssl(), str(ossl))
+
+
+class TestTokens(Base):
+    def setUp(self):
+        super().setUp()
+        self.codex = Path(self.tmp.name) / "codex"
+        self.claude = Path(self.tmp.name) / "claude"
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "CLAUDE_CONFIG_DIR": str(self.claude)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def jl(self, path, objs):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(json.dumps(o) for o in objs) + "\n", encoding="utf-8")
+
+    def make_sessions(self, run="myapp-pr52-r2-7f3a"):
+        brief = f"[T3 Code: the agent in T3 thread \"x\" sent this message]\n\n{ppr.run_marker(run)}\nReview only."
+        user = lambda t: {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                               "content": [{"type": "input_text", "text": t}]}}
+        tc = lambda i, c, o, w=0: {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": i, "cached_input_tokens": c, "output_tokens": o,
+                                  "cache_write_input_tokens": w}}}}
+        self.jl(self.codex / "sessions/2026/11/23/rollout-a.jsonl",
+                [{"type": "session_meta", "payload": {}}, user("# AGENTS.md instructions"), user(brief),
+                 {"type": "turn_context", "payload": {"model": "gpt-6.2-astra"}},
+                 tc(100_000, 60_000, 1_000), tc(300_000, 250_000, 1_300, 5)])
+        asst = lambda mid, u: {"type": "assistant", "message": {"id": mid, "role": "assistant",
+                                                                "model": "claude-fable-5-2", "usage": u}}
+        u1 = {"input_tokens": 10, "cache_read_input_tokens": 2_000_000, "cache_creation_input_tokens": 40_000,
+              "output_tokens": 500}
+        u2 = {"input_tokens": 5, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 0,
+              "output_tokens": 29_000}
+        self.jl(self.claude / "projects/-home-x/abc.jsonl",
+                [{"type": "custom-title", "customTitle": "Crossfire r2"},
+                 {"type": "queue-operation", "operation": "enqueue", "content": brief},
+                 asst("m1", u1), asst("m1", u1), asst("m2", u2)])
+        # The implementer's own session quotes the marker late (in a tool call): it must not count.
+        later = [{"type": "user", "message": {"role": "user", "content": f"ask {i}"}} for i in range(4)]
+        self.jl(self.claude / "projects/-home-x/implementer.jsonl",
+                later + [{"type": "user", "message": {"role": "user", "content": brief}},
+                         asst("m9", {"input_tokens": 9_999_999, "output_tokens": 9_999_999})])
+
+    def test_find_and_sum(self):
+        self.make_sessions()
+        sessions = ppr.find_run_sessions(["myapp-pr52-r2-7f3a"])
+        self.assertEqual(sorted(s["model"] for s in sessions), ["claude-fable-5-2", "gpt-6.2-astra"])
+        self.assertEqual(ppr.sum_usage(sessions), {"input": 50_015, "cache_read": 3_250_000,
+                                                   "cache_write": 40_005, "output": 30_800})
+        self.assertEqual(ppr.find_run_sessions(["other-run-id"]), [])
+
+    def test_round_has_no_tokens_line(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F(sev="P2", line=99)]})
+        self.assertNotIn("Tokens", gh.issue_comments[-1]["body"])
+        self.assertFalse(hasattr(ppr, "tokens_line"))
+
+
+class TestConfig(Base):
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.tmp.name) / "user"
+        self.user.mkdir()
+        env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo = Path(self.tmp.name) / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        (self.repo / "src").mkdir()
+
+    def config(self, d=None):
+        return ppr.cmd_config(argparse.Namespace(repo_dir=str(d or self.repo / "src")))
+
+    def test_defaults_only(self):
+        res = self.config()
+        self.assertEqual(res["config"]["reviewers"], [])
+        self.assertEqual(res["config"]["limits"]["checkpoint_every"], 4)
+        self.assertEqual(res["sources"], [str(ppr.DEFAULT_CONFIG)])
+
+    def test_user_then_repo_override(self):
+        sol = {"name": "Sol", "when": "always", "command": ["codex", "exec", "-"]}
+        fable = {"name": "Fable", "when": "sensitive", "t3": {"model": "f"}}
+        (self.user / "config.json").write_text(json.dumps(
+            {"reviewers": [sol, fable], "limits": {"checkpoint_every": 6}, "record_dir": "/x"}), encoding="utf-8")
+        (self.repo / ".crossfire.json").write_text(json.dumps({"reviewers": [sol]}), encoding="utf-8")
+        res = self.config()
+        cfg = res["config"]
+        self.assertEqual([r["name"] for r in cfg["reviewers"]], ["Sol"])      # the repo list replaces
+        self.assertEqual(cfg["limits"]["checkpoint_every"], 6)                # limits merge key by key
+        self.assertEqual(cfg["limits"]["same_weakness"], 2)
+        self.assertEqual(cfg["record_dir"], "/x")
+        self.assertEqual(len(res["sources"]), 3)
+        self.assertNotIn("$comment", cfg)
+
+    def test_repo_file_stops_at_git_root(self):
+        (Path(self.tmp.name) / ".crossfire.json").write_text('{"reviewers": "bad"}', encoding="utf-8")
+        self.assertEqual(len(self.config()["sources"]), 1)                    # outside the repo: ignored
+
+    def test_invalid_configs(self):
+        bad = [({"reviewers": [{"name": "A"}]}, "needs at least one runner"),
+               ({"reviewers": [{"name": "A", "when": "sometimes", "t3": {}}]}, "must be one of"),
+               ({"reviewers": [{"name": "A", "command": "codex exec"}]}, "list of strings"),
+               ({"reviewers": [{"name": "A", "t3": {}}, {"name": "A", "t3": {}}]}, "duplicate"),
+               ({"limits": {"checkpoint_every": 0}}, "whole number")]
+        for data, msg in bad:
+            (self.user / "config.json").write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ppr.CliError, msg):
+                self.config()
+        (self.user / "config.json").write_text("{nope", encoding="utf-8")
+        with self.assertRaisesRegex(ppr.CliError, "invalid JSON"):
+            self.config()
+
+    def test_example_config_is_valid(self):
+        data = json.loads((ppr.ROOT / "examples" / "config.json").read_text(encoding="utf-8"))
+        ppr.validate_config(ppr.merge_config({"reviewers": []}, data))
+
+    def test_badges_use_the_asset_base(self):
+        self.assertTrue(ppr.ASSET_BASE.endswith("/assets/"))
+        self.assertIn(ppr.ASSET_BASE + "badges/p0.svg", ppr.badge("P0"))
+
+
+class TestMain(Base):
+    def test_failure_exit_code_and_message(self):
+        with mock.patch("sys.stderr") as err:
+            code = ppr.main(["status", "--repo", "bad", "--pr", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("--repo must be OWNER/REPO", "".join(c.args[0] for c in err.write.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()

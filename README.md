@@ -1,0 +1,358 @@
+<p align="center"><img src="assets/logo.png" width="160" alt="crossfire logo: a cracked tile on fire"></p>
+
+# crossfire
+
+**A multi-model review loop for your coding agent, mirrored onto your GitHub PR
+like a review bot.**
+
+crossfire is three things that work together:
+
+| Part | What it does |
+| --- | --- |
+| **`crossfire` skill** | A local review loop. Reviewer agents on models from different providers check your change in rounds. Your coding agent (the implementer) checks every finding against the code, fixes the real ones, and pushes back on the rest with evidence, until no blocking finding is left. |
+| **`crossfire` command** | A small CLI (Python, standard library only) that mirrors each round onto the pull request: a score card, badged inline findings in review threads, replies from the implementer, and an approval when the round is clean. It posts as your own GitHub App bot. |
+| **`shipping` skill** | The end-to-end flow around it. "ship it" takes work to a merged and released PR; "slip it" stops at a PR that is ready for you to merge. It proves the change, files the PR, runs crossfire, babysits CI and merges. |
+
+<p>
+<img src="assets/badges/p0.svg" height="20" alt="P0">
+<img src="assets/badges/p1.svg" height="20" alt="P1">
+<img src="assets/badges/p2.svg" height="20" alt="P2">
+</p>
+
+## Yes, it is performative (for now)
+
+The review happens on your machine, before and while your agent fixes the code.
+The PR comments are a record of a review that already took place: the bot does
+not read the PR and decide anything by itself. So, today, the bot part is for
+show.
+
+It still scratches the itch that hosted review bots like Greptile and CodeRabbit
+scratch: every PR gets a visible review, a score, findings in threads and an
+approval you can trust. And the review behind it is stronger:
+
+- **Several models from different providers.** By default each round uses a
+  reviewer from a different company than your coding agent; configure a panel
+  (for example two OpenAI models plus a Claude model for sensitive changes) and
+  they review in parallel. Every finding records which models found it.
+- **Findings are checked, not just posted.** The implementer verifies each
+  finding against the code, relabels its severity by written rules, and fixes or
+  disputes it with evidence. The score is computed from the open findings, never
+  chosen by a model.
+- **Loops that end.** Rules stop runaway review loops: fixes of fixes, chasing
+  invented inputs, and variants of one weakness. Every few rounds the agent
+  stops and asks you, with a plain status card.
+- **Configurable.** Choose the reviewers, their models, reasoning levels and
+  when each one runs, per user or per repo (see [Configure](#configure)).
+- **Open source** (MIT) and **no per-review fee.** It runs on the model
+  subscriptions you already pay for (ChatGPT/Codex, Claude) through their own
+  CLIs or T3 Code. Hosted bots charge per seat or per review; Greptile, for
+  example, [charges $1 per review credit](https://www.greptile.com/pricing)
+  beyond the ones a plan includes.
+
+It does not review other people's PRs yet. The mirror can already post to any
+PR where your App is installed, so a review-only mode for incoming PRs is the
+next step (see [Roadmap](#roadmap)).
+
+## How a review runs
+
+1. **Scope.** The agent finds the base of your branch, states the goal of the
+   change, what already works, and what "done" means.
+2. **Round 1.** The reviewers get the same brief and diff, in parallel, and
+   reply with JSON findings (id, severity, file, line, claim, evidence, and where
+   the triggering input comes from).
+3. **Answer.** The implementer checks each finding, merges duplicates, fixes the
+   real ones with the smallest change, and disputes the rest with evidence.
+4. **Mirror.** In PR mode the round is pushed and posted: one score card per
+   round, inline threads for new findings, replies in each thread, fixed
+   threads resolved.
+5. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
+   on the code that changed. When only P2s are left, one confirmation round
+   checks the P2 fixes.
+6. **Done** at 5/5 (the bot approves), or when you decide at a checkpoint:
+   continue, merge with follow-ups, or rethink the design.
+
+After every round the agent shows you a status card: the goal, the state before
+review, what "done" means, what this round found (new bugs, variants, fixes of
+fixes, invented inputs), the P0/P1 trend, and a recommendation.
+
+### Severity and score
+
+| Level | Meaning | Blocks merge |
+| --- | --- | --- |
+| <img src="assets/badges/p0.svg" height="18" alt="P0"> | A reachable security hole (a named attacker gains something past a defence the project has), a secret leak, loss or corruption of user data, or a crash. | yes |
+| <img src="assets/badges/p1.svg" height="18" alt="P1"> | A reachable path the change adds or touches where users get a wrong result they rely on. | yes |
+| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test. | no, but approval waits for its fix or a reason |
+
+A P0 or P1 needs a real input: one seen in real use, documented, or one an
+attacker would send. A reviewer's invented input caps a finding at P2. The full
+rules are in [`skills/crossfire/SKILL.md`](skills/crossfire/SKILL.md).
+
+| Open findings | Score | Review |
+| --- | --- | --- |
+| none | 5/5 | Approved |
+| P2 only | 4/5 | Comment (a P2 confirmation round follows) |
+| one P1 | 3/5 | Comment |
+| two or more P1 | 2/5 | Comment |
+| any P0 | 1/5 | Comment |
+
+## Requirements
+
+- **A coding agent that loads skills:** [T3 Code](https://github.com/pingdotgg/t3code)
+  (recommended), Claude Code or Codex CLI.
+- **At least one reviewer model other than your agent's**, ideally from a
+  different provider, through one of these runners:
+  - **T3 Code:** runs Codex and Claude reviewers as parallel subagents in one
+    app, shows the status card, and watches the PR for you. crossfire was built
+    here and works best here.
+  - **CLI commands:** `codex exec` and `claude -p`, signed in with your
+    subscriptions. Works from any agent that can run shell commands.
+  - **Native subagents** of your agent's harness (same provider only).
+- **For the PR mirror:** Python 3.10+, the GitHub CLI `gh` (signed in), and
+  `openssl` for the GitHub App (on Windows, the one from Git for Windows is
+  found automatically).
+
+T3 Code is not required. Without it, use `command` runners (or native
+subagents), and the shipping skill waits for CI with `gh pr checks --watch`.
+
+## Install
+
+```sh
+git clone https://github.com/7bgsbm749g-boop/crossfire
+cd crossfire
+./install.sh            # Linux, macOS
+# .\install.ps1         # Windows PowerShell
+```
+
+The installer links `skills/crossfire` and `skills/shipping` into
+`~/.claude/skills` and `~/.codex/skills`, and puts the `crossfire` command in
+`~/.local/bin` (set `CROSSFIRE_BIN_DIR` to change it). `git pull` updates
+everything in place.
+
+Then ask your agent to "crossfire" the current branch, or say "ship it" or
+"slip it".
+
+## Configure
+
+With no config, crossfire picks one reviewer per round: the strongest available
+model that is not your agent's own, from another provider when possible (two
+for sensitive changes). To choose the reviewers yourself, write a config file:
+
+| File | Scope |
+| --- | --- |
+| `skills/crossfire/config.default.json` | built-in defaults (do not edit) |
+| `~/.config/crossfire/config.json` (or `$CROSSFIRE_CONFIG/config.json`) | your default for every repo |
+| `<repo>/.crossfire.json` | one repo; overrides the files above |
+
+Later files win. `reviewers` is replaced as a whole; `limits` merges key by key.
+`crossfire config` prints the result and the files it used.
+
+Start from [`examples/config.json`](examples/config.json):
+
+```json
+{
+  "reviewers": [
+    {
+      "name": "GPT-6.2 Sol",
+      "effort": "high",
+      "when": "always",
+      "t3": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "high"}},
+      "command": ["codex", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "-s", "read-only", "-"]
+    },
+    {
+      "name": "Claude Fable 5.2",
+      "effort": "high",
+      "when": "sensitive",
+      "command": ["claude", "-p", "--model", "claude-fable-5-2", "--effort", "high", "--permission-mode", "dontAsk",
+                  "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
+                  "Bash(git show:*)", "Bash(git status:*)"]
+    }
+  ]
+}
+```
+
+**Reviewer fields**
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Display name, shown on the PR as "Found by …". |
+| `effort` | Reasoning level, shown in the round footer. |
+| `when` | `always` (every round 1), `sensitive` (only for security, auth, secrets, stored data or concurrency changes, or more than `sensitive_lines` changed lines), or `on-request` (only when you name it). |
+| `t3` | A T3 Code `delegate_task` target. |
+| `command` | Any read-only command that takes the review brief on stdin and prints the reply on stdout. It runs from the repo root. |
+| `native` | A subagent of your agent's own harness, for example `{"model": "claude-fable-5-2"}`. |
+
+List reviewers **cheapest first**: fix rounds re-check each fixed finding with
+the cheapest model that found it. Each reviewer needs at least one runner; the
+agent uses the first one that works in its harness.
+
+**Add a reviewer:** add an entry. Any CLI agent works as a `command` runner if it
+can read the repo, run `git diff`, and is kept **read-only** (a sandbox or a
+tool allowlist): reviewers must never edit your code.
+
+**Limits** (`limits`)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `sensitive_lines` | 400 | Changed lines above which a change counts as sensitive. |
+| `new_change_lines` | 200 | A fix larger than this gets the full round 1 panel again. |
+| `checkpoint_every` | 4 | Ask you whether to continue every N fix rounds. There is no hard cap. |
+| `convergence_guard` | 3 | Rounds in a row of fixing the previous fix before the agent questions the design with you. |
+| `same_weakness` | 2 | Fix rounds on one weakness before the approach must change. |
+| `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. |
+
+`record_dir` (default `null`): a folder for one JSON record per reviewed PR
+(reviewers, findings, finders, tokens) to compare reviewer models over time.
+
+## GitHub App (optional, recommended)
+
+Without an App, the bot's comments are posted from your own `gh` account with a
+short note that says so, and approvals become comments (GitHub does not let you
+approve your own PR). With an App they come from `<your-app>[bot]`:
+
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps → New).
+   Turn the webhook off. Permissions: **Pull requests: read and write**,
+   **Contents: read-only**. Use [`assets/logo.png`](assets/logo.png) as its
+   avatar if you like.
+2. Generate a private key and install the App on your repositories.
+3. Save the App id and key in `~/.config/crossfire` (or `$CROSSFIRE_CONFIG`):
+
+   ```sh
+   mkdir -p ~/.config/crossfire && chmod 700 ~/.config/crossfire
+   echo "APP_ID=123456" > ~/.config/crossfire/app.env
+   mv ~/Downloads/<your-app>.*.private-key.pem ~/.config/crossfire/app.pem
+   chmod 600 ~/.config/crossfire/app.pem ~/.config/crossfire/app.env
+   ```
+
+The command signs a short-lived JWT with `openssl`, gets an installation token
+for the repo, and never prints or logs either. Replies to findings and thread
+resolution always use your own `gh` login.
+
+## The shipping skill
+
+Say **"ship it"** to take the current work to a merged, released PR, or **"slip
+it"** to stop at a PR that is ready for you to merge. The agent then works
+without asking, except when it truly needs you:
+
+1. finish the change on a branch, and prove it (reproduction, tests, running the
+   app);
+2. file the PR;
+3. run crossfire in PR mode (or skip it, with a reason, for docs-only changes
+   and similar);
+4. babysit CI and human reviews;
+5. merge when the gate passes: 5/5 from crossfire (or your "merge with
+   follow-ups"), green checks, up to date (ship only);
+6. release through the repo's own automation, or propose
+   [`templates/release-on-merge.yml`](templates/release-on-merge.yml), which
+   sets the version from the PR title and uses the PR body as release notes.
+
+## Command reference
+
+Every command prints JSON on stdout. On failure it prints a message on stderr
+and exits with status 1.
+
+### `round`
+
+```sh
+crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
+  --round 2 --reviewers "GPT-6.2 Sol (high), Claude Fable 5.2 (high)" --input round-2.json
+```
+
+```json
+{
+  "findings": [
+    {"id": "S1", "severity": "P1", "file": "src/app.py", "line": 42,
+     "title": "Token refresh races the retry loop",
+     "body": "Markdown explanation and the fix.",
+     "found_by": ["GPT-6.2 Sol", "Claude Fable 5.2"]}
+  ],
+  "resolved": ["S0"],
+  "note": "One real race left; the rest is polish."
+}
+```
+
+`findings` is every finding still open after the round (new and carried over);
+`resolved` lists the ids fixed since the last round; `note` is an optional
+one-line verdict. Each round posts exactly one score card ("Confidence Score:
+N/5", the open findings linked to their threads, "Resolved since last round",
+and a footer with the round, commit and reviewers):
+
+- with new findings in the diff, the card is the body of one review that holds
+  their inline threads;
+- with no open findings, the card is the body of an approval;
+- otherwise it is a plain PR comment.
+
+Findings that already have a thread are linked, not posted again; findings
+outside the diff appear only in the card. A round with open findings dismisses
+the bot's earlier approval. The command is idempotent: hidden
+`<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
+that failed half way can simply run again.
+
+### `reply`
+
+```sh
+crossfire reply --repo OWNER/REPO --pr 12 --finding S1 --body-file reply.md \
+  --model "Claude Opus 5.5" --user octocat --resolve
+```
+
+Replies in the finding's thread from your `gh` account, under a note that names
+the model, and resolves the thread with `--resolve`.
+
+### `status`
+
+```sh
+crossfire status --repo OWNER/REPO --pr 12
+```
+
+The bot's finding threads, open ids, every round with its score, and the latest
+round.
+
+### `config`
+
+```sh
+crossfire config [--repo-dir PATH]
+```
+
+The merged reviewer config and the files it came from (see
+[Configure](#configure)).
+
+### `tokens`
+
+```sh
+crossfire tokens --run myapp-pr52-r2-7f3a [--run ...] [--since-hours 72]
+```
+
+Finds the reviewer sessions whose brief starts with `Crossfire run: <id>` in the
+local Codex and Claude Code session logs, and prints each session's model and
+token counts. Used for `record_dir` records only; nothing about tokens is posted.
+
+### Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `CROSSFIRE_CONFIG` | Config folder (default `~/.config/crossfire`). |
+| `CROSSFIRE_APP_ID` | App id, instead of `app.env`. |
+| `CROSSFIRE_OPENSSL` | Path to `openssl`. |
+| `CROSSFIRE_CA_BUNDLE` | CA bundle for HTTPS to GitHub. |
+| `CROSSFIRE_ASSET_BASE` | Where badge images are served from (default: this repo's `assets/` through jsDelivr). |
+
+## Roadmap
+
+- **Review-only mode** for other people's PRs: run the panel on an incoming PR
+  and post the findings, with no implementer fixing them. Then the bot is not
+  performative any more.
+- **Benchmarks** against hosted review bots on real open-source PRs.
+- Screenshots of a full review in this README.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The tests mock all network and subprocess calls. The logo and badges are
+generated by `assets/src/build_assets.py`; `assets/src/render_png.py` renders
+`assets/logo.png` with headless Chrome.
+
+## License
+
+[MIT](LICENSE)

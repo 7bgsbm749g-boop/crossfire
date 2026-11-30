@@ -1,0 +1,1132 @@
+#!/usr/bin/env python3
+"""crossfire: mirror a crossfire review round onto a GitHub pull request.
+
+It posts a score card per round, badged inline findings and an approval when
+the round is clean, and prints the reviewer config the crossfire skill uses. It
+makes no model calls and runs no server. Python 3.10+, standard library only.
+
+Auth: a GitHub App (JWT signed with `openssl`, then an installation token). If
+the App is not configured or not installed on the repo, it falls back to the
+user's `gh` auth and marks bot comments as posted from the user's account.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+VERSION = "0.1.0"
+API_URL = "https://api.github.com"
+ASSET_BASE = (os.environ.get("CROSSFIRE_ASSET_BASE")
+              or "https://cdn.jsdelivr.net/gh/7bgsbm749g-boop/crossfire@master/assets/").rstrip("/") + "/"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG = ROOT / "skills" / "crossfire" / "config.default.json"
+WHEN = ("always", "sensitive", "on-request")
+RUNNERS = ("t3", "command", "native")
+SEVERITIES = ("P0", "P1", "P2")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+ROUND_MARKER_RE = re.compile(r"<!-- crossfire:round:(\d+):([0-9a-f]{40}) -->")
+REVIEW_MARKER_RE = re.compile(r"<!-- crossfire:review:(\d+):([0-9a-f]{40}) -->")
+FINDING_MARKER_RE = re.compile(r"<!-- crossfire:finding:([A-Za-z0-9][A-Za-z0-9_.\-]{0,63}) -->")
+SCORE_RE = re.compile(r"Confidence Score: (\d)/5")
+TITLE_RE = re.compile(r"\*\*(.+?)\*\*")
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+class CliError(Exception):
+    """A failure reported to the user with a clear message and exit code 1."""
+
+
+class ApiError(CliError):
+    def __init__(self, status: int, message: str, method: str = "", path: str = ""):
+        self.status = status
+        self.api_message = message
+        where = f" {method} {path}" if method else ""
+        super().__init__(f"GitHub API error {status}{where}: {message}")
+
+
+# --------------------------------------------------------------------------- markers
+
+
+def round_marker(k: int, sha: str) -> str:
+    return f"<!-- crossfire:round:{k}:{sha} -->"
+
+
+def review_marker(k: int, sha: str) -> str:
+    return f"<!-- crossfire:review:{k}:{sha} -->"
+
+
+def finding_marker(fid: str) -> str:
+    return f"<!-- crossfire:finding:{fid} -->"
+
+
+def parse_round_marker(body: str | None) -> tuple[int, str] | None:
+    m = ROUND_MARKER_RE.search(body or "")
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def parse_review_marker(body: str | None) -> tuple[int, str] | None:
+    m = REVIEW_MARKER_RE.search(body or "")
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def parse_finding_marker(body: str | None) -> str | None:
+    m = FINDING_MARKER_RE.search(body or "")
+    return m.group(1) if m else None
+
+
+def parse_score(body: str | None) -> int | None:
+    m = SCORE_RE.search(body or "")
+    return int(m.group(1)) if m else None
+
+
+# --------------------------------------------------------------------------- input
+
+
+@dataclass
+class Finding:
+    id: str
+    severity: str
+    file: str
+    line: int | None
+    title: str
+    body: str
+    found_by: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RoundInput:
+    findings: list[Finding]
+    resolved: list[str]
+    note: str
+
+
+def load_round_input(data: Any) -> RoundInput:
+    if not isinstance(data, dict):
+        raise CliError("input must be a JSON object")
+    raw = data.get("findings", [])
+    if not isinstance(raw, list):
+        raise CliError("input 'findings' must be a list")
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    for i, f in enumerate(raw):
+        where = f"findings[{i}]"
+        if not isinstance(f, dict):
+            raise CliError(f"{where} must be an object")
+        fid = f.get("id")
+        if not isinstance(fid, str) or not ID_RE.match(fid):
+            raise CliError(f"{where}.id must match {ID_RE.pattern}")
+        if fid in seen:
+            raise CliError(f"duplicate finding id {fid}")
+        seen.add(fid)
+        sev = f.get("severity")
+        if sev not in SEVERITIES:
+            raise CliError(f"{where}.severity must be one of {', '.join(SEVERITIES)}")
+        path = f.get("file")
+        if not isinstance(path, str) or not path.strip():
+            raise CliError(f"{where}.file must be a non-empty string")
+        line = f.get("line")
+        if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
+            raise CliError(f"{where}.line must be a positive integer or null")
+        title = f.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise CliError(f"{where}.title must be a non-empty string")
+        body = f.get("body", "")
+        if not isinstance(body, str):
+            raise CliError(f"{where}.body must be a string")
+        found_by = f.get("found_by", [])
+        if isinstance(found_by, str):
+            found_by = [found_by]
+        if not isinstance(found_by, list) or not all(isinstance(m, str) and m.strip() for m in found_by):
+            raise CliError(f"{where}.found_by must be a list of model names")
+        found_by = list(dict.fromkeys(" ".join(m.split()) for m in found_by))
+        findings.append(Finding(fid, sev, path.strip().lstrip("/"), line,
+                                " ".join(title.split()), body.strip(), found_by))
+    resolved = data.get("resolved", [])
+    if not isinstance(resolved, list) or not all(isinstance(r, str) and ID_RE.match(r) for r in resolved):
+        raise CliError("input 'resolved' must be a list of finding ids")
+    resolved = [r for r in dict.fromkeys(resolved) if r not in seen]
+    note = data.get("note") or ""
+    if not isinstance(note, str):
+        raise CliError("input 'note' must be a string")
+    return RoundInput(findings, resolved, " ".join(note.split()))
+
+
+# --------------------------------------------------------------------------- scoring
+
+
+def compute_score(findings: list[Finding]) -> int:
+    sev = [f.severity for f in findings]
+    if "P0" in sev:
+        return 1
+    p1 = sev.count("P1")
+    if p1 >= 2:
+        return 2
+    if p1 == 1:
+        return 3
+    if sev:
+        return 4
+    return 5
+
+
+def review_event(score: int) -> str:
+    """Approve only a clean round: no open findings at all (score 5)."""
+    return "APPROVE" if score == 5 else "COMMENT"
+
+
+# --------------------------------------------------------------------------- diff
+
+
+def patch_right_lines(patch: str | None) -> set[int]:
+    """Lines on the RIGHT side of a unified diff patch that accept review comments."""
+    lines: set[int] = set()
+    if not patch:
+        return lines
+    new: int | None = None
+    for raw in patch.split("\n"):
+        m = HUNK_RE.match(raw)
+        if m:
+            new = int(m.group(1))
+            continue
+        if new is None or raw == "" or raw.startswith("\\"):
+            continue
+        if raw.startswith("-"):
+            continue
+        lines.add(new)  # '+' added line or ' ' context line
+        new += 1
+    return lines
+
+
+def diff_line_map(files: list[dict]) -> dict[str, set[int]]:
+    return {f["filename"]: patch_right_lines(f.get("patch")) for f in files if f.get("status") != "removed"}
+
+
+def in_diff(f: Finding, diff: dict[str, set[int]]) -> bool:
+    return f.line is not None and f.line in diff.get(f.file, set())
+
+
+# --------------------------------------------------------------------------- rendering
+
+
+def badge(sev: str) -> str:
+    return f'<img src="{ASSET_BASE}badges/{sev.lower()}.svg" alt="{sev}" height="20" align="top">'
+
+
+def md_text(s: str) -> str:
+    """Escape text for use inside a markdown link label or bold span."""
+    s = s.replace("<!--", "&lt;!--")
+    return re.sub(r"([\\\[\]*_`])", r"\\\1", s)
+
+
+def found_by_text(f: Finding) -> str:
+    """'Found by A', 'Found by A and B', 'Found by A, B and C'; empty when unknown."""
+    names = [md_text(m) for m in f.found_by]
+    if not names:
+        return ""
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"Found by {joined}"
+
+
+def location(f: Finding) -> str:
+    return f"`{f.file}:{f.line}`" if f.line else f"`{f.file}`"
+
+
+def fallback_note(login: str, reason: str) -> str:
+    why = f" ({reason})" if reason else ""
+    return f"> [!NOTE]\n> Posted from @{login}'s account by crossfire; the GitHub App is not available{why}.\n\n"
+
+
+def fallback_line(login: str) -> str:
+    return f"<sub>Posted from @{login}'s account by crossfire.</sub>\n\n"
+
+
+def render_inline(f: Finding, k: int, prefix: str = "") -> str:
+    parts = [prefix + f"{badge(f.severity)} **{md_text(f.title)}**"]
+    if f.body:
+        parts.append(f.body)
+    who = found_by_text(f)
+    meta = f"{who} · {f.id}" if who else f.id
+    parts.append(f"<sub>{meta} · round {k} · crossfire</sub>\n{finding_marker(f.id)}")
+    return "\n\n".join(parts)
+
+
+def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: str,
+                         findings: list[Finding], links: dict[str, str], inline: set[str],
+                         resolved: list[str], resolved_info: dict[str, dict],
+                         prefix: str = "") -> str:
+    out = [prefix + f"### Confidence Score: {score}/5"]
+    if note:
+        out.append(note)
+    order = {s: i for i, s in enumerate(SEVERITIES)}
+    ordered = sorted(findings, key=lambda f: order[f.severity])
+    if ordered:
+        counts = " · ".join(f"{sum(f.severity == s for f in findings)} {s}" for s in SEVERITIES
+                            if any(f.severity == s for f in findings))
+        rows = [f"#### Open findings ({len(findings)}: {counts})", ""]
+        for f in ordered:
+            title = md_text(f.title)
+            url = links.get(f.id)
+            label = f"[**{title}**]({url})" if url else f"**{title}**"
+            line = f"- {badge(f.severity)} {label} — {location(f)} · {f.id}"
+            if f.found_by:
+                line += " · " + found_by_text(f).replace("Found by", "found by", 1)
+            if f.id not in inline and not url:
+                line += " · outside the diff"
+                if f.body:
+                    body = "\n".join("  " + x if x else "" for x in f.body.splitlines())
+                    line += "\n\n  <details><summary>Details</summary>\n\n" + body + "\n\n  </details>"
+            rows.append(line)
+        out.append("\n".join(rows))
+    else:
+        out.append("No open findings.")
+    if resolved:
+        rows = ["#### Resolved since last round", ""]
+        for rid in resolved:
+            info = resolved_info.get(rid) or {}
+            title = info.get("title")
+            label = f"{rid} · {md_text(title)}" if title else rid
+            rows.append(f"- ✅ [{label}]({info['url']})" if info.get("url") else f"- ✅ {label}")
+        out.append("\n".join(rows))
+    out.append(f"<sub>Round {k} · `{sha[:7]}` · reviewed by {reviewers} · crossfire</sub>\n"
+               f"{round_marker(k, sha)}")
+    return "\n\n".join(out)
+
+
+def reply_prefix(model: str, user: str) -> str:
+    return f"> [!NOTE]\n> 🤖 **{model} responding on behalf of {user}**\n\n"
+
+
+# --------------------------------------------------------------------------- tokens
+
+RUN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$")
+TOKEN_KEYS = ("input", "cache_read", "cache_write", "output")
+
+
+def run_marker(run_id: str) -> str:
+    """The line crossfire puts first in every reviewer brief of one round."""
+    return f"Crossfire run: {run_id}"
+
+
+def session_roots() -> list[tuple[str, Path]]:
+    home = Path.home()
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    return [("codex", codex / "sessions"), ("codex", codex / "archived_sessions"), ("claude", claude / "projects")]
+
+
+def _texts(content: Any) -> list[str]:
+    if isinstance(content, str):
+        return [content]
+    out = []
+    if isinstance(content, list):
+        for c in content:
+            if isinstance(c, dict) and isinstance(c.get("text"), str):
+                out.append(c["text"])
+    return out
+
+
+def _first_user_texts(lines: list[str], kind: str, limit: int = 3) -> list[str]:
+    """Text of the first few user messages of a session (where a reviewer's brief is)."""
+    found: list[str] = []
+    for ln in lines:
+        try:
+            o = json.loads(ln)
+        except ValueError:
+            continue
+        if kind == "codex":
+            pl = o.get("payload") or {}
+            if o.get("type") == "response_item" and pl.get("type") == "message" and pl.get("role") == "user":
+                found.append("\n".join(_texts(pl.get("content"))))
+        else:
+            if o.get("type") == "queue-operation" and isinstance(o.get("content"), str):
+                found.append(o["content"])
+            m = o.get("message") or {}
+            if o.get("type") == "user" and m.get("role") == "user":
+                found.append("\n".join(_texts(m.get("content"))))
+        if len(found) >= limit:
+            break
+    return found
+
+
+def session_usage(path: Path, kind: str) -> dict[str, Any]:
+    """Token totals of one Codex or Claude session file."""
+    tot = dict.fromkeys(TOKEN_KEYS, 0)
+    model = None
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        if kind == "codex":
+            last = None
+            for ln in fh:
+                if '"token_count"' not in ln and '"turn_context"' not in ln:
+                    continue
+                try:
+                    o = json.loads(ln)
+                except ValueError:
+                    continue
+                pl = o.get("payload") or {}
+                if o.get("type") == "turn_context":
+                    model = pl.get("model") or model
+                elif pl.get("type") == "token_count" and pl.get("info"):
+                    last = pl["info"].get("total_token_usage") or last
+            if last:
+                cached = int(last.get("cached_input_tokens") or 0)
+                tot["input"] = max(int(last.get("input_tokens") or 0) - cached, 0)
+                tot["cache_read"] = cached
+                tot["cache_write"] = int(last.get("cache_write_input_tokens") or 0)
+                tot["output"] = int(last.get("output_tokens") or 0)
+        else:
+            seen: dict[str, dict] = {}
+            for i, ln in enumerate(fh):
+                if '"usage"' not in ln:
+                    continue
+                try:
+                    o = json.loads(ln)
+                except ValueError:
+                    continue
+                m = o.get("message") or {}
+                if m.get("role") == "assistant" and isinstance(m.get("usage"), dict):
+                    model = m.get("model") or model
+                    seen[m.get("id") or f"line{i}"] = m["usage"]   # streamed copies share an id
+            for u in seen.values():
+                tot["input"] += int(u.get("input_tokens") or 0)
+                tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
+                tot["cache_write"] += int(u.get("cache_creation_input_tokens") or 0)
+                tot["output"] += int(u.get("output_tokens") or 0)
+    return {"file": str(path), "kind": kind, "model": model, **tot}
+
+
+def find_run_sessions(run_ids: list[str], since_hours: float = 72.0) -> list[dict[str, Any]]:
+    """Reviewer sessions whose brief carries one of the run markers, with their token totals."""
+    markers = [run_marker(r) for r in run_ids]
+    cutoff = time.time() - since_hours * 3600
+    out = []
+    for kind, root in session_roots():
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*.jsonl"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    continue
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    head = []
+                    for _, ln in zip(range(200), fh):
+                        head.append(ln)
+            except OSError:
+                continue
+            texts = _first_user_texts(head, kind)
+            hit = next((r for r, m in zip(run_ids, markers) if any(m in t for t in texts)), None)
+            if hit:
+                try:
+                    out.append({"run": hit, **session_usage(path, kind)})
+                except OSError:
+                    continue
+    return out
+
+
+def sum_usage(sessions: list[dict[str, Any]]) -> dict[str, int]:
+    return {k: sum(int(x.get(k) or 0) for x in sessions) for k in TOKEN_KEYS}
+
+
+# --------------------------------------------------------------------------- clients
+
+
+class Client:
+    """Minimal GitHub API client. Subclasses implement `_send`."""
+
+    mode = "base"
+
+    def request(self, method: str, path: str, body: Any = None) -> Any:
+        return self._send(method, path, body)
+
+    def _send(self, method: str, path: str, body: Any) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    def paginate(self, path: str, limit_pages: int = 50) -> list:
+        sep = "&" if "?" in path else "?"
+        out: list = []
+        for page in range(1, limit_pages + 1):
+            chunk = self.request("GET", f"{path}{sep}per_page=100&page={page}")
+            if not isinstance(chunk, list):
+                raise CliError(f"unexpected response for {path}")
+            out.extend(chunk)
+            if len(chunk) < 100:
+                break
+        return out
+
+    def graphql(self, query: str, variables: dict) -> dict:
+        res = self.request("POST", "/graphql", {"query": query, "variables": variables})
+        if not isinstance(res, dict):
+            raise CliError("unexpected GraphQL response")
+        if res.get("errors"):
+            msg = "; ".join(str(e.get("message", e)) for e in res["errors"])
+            raise CliError(f"GitHub GraphQL error: {msg}")
+        return res.get("data") or {}
+
+
+class RestClient(Client):
+    mode = "app"
+
+    def __init__(self, token: str, auth_scheme: str = "token", api_url: str = API_URL):
+        self._auth = f"{auth_scheme} {token}"
+        self._api = api_url.rstrip("/")
+
+    def _send(self, method: str, path: str, body: Any) -> Any:
+        url = path if path.startswith("http") else self._api + path
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, method=method, headers={
+            "Authorization": self._auth,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": f"crossfire/{VERSION}",
+            **({"Content-Type": "application/json"} if data is not None else {}),
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=60, context=tls_context()) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            raise ApiError(e.code, _error_message(e.read()), method, _clean_path(path)) from None
+        except urllib.error.URLError as e:
+            raise CliError(f"network error on {method} {_clean_path(path)}: {e.reason}") from None
+        return json.loads(raw) if raw.strip() else None
+
+
+class GhClient(Client):
+    """Uses the user's `gh` auth through `gh api`."""
+
+    mode = "gh"
+
+    def __init__(self, gh: str | None = None):
+        self.gh = gh or find_gh()
+
+    def _send(self, method: str, path: str, body: Any) -> Any:
+        endpoint = "graphql" if path == "/graphql" else path.lstrip("/")
+        args = [self.gh, "api", "--method", method, endpoint,
+                "-H", "Accept: application/vnd.github+json",
+                "-H", "X-GitHub-Api-Version: 2022-11-28"]
+        stdin = None
+        if body is not None:
+            args += ["--input", "-"]
+            stdin = json.dumps(body).encode()
+        proc = subprocess.run(args, input=stdin, capture_output=True)
+        out = proc.stdout.decode("utf-8", "replace")
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace")
+            m = re.search(r"HTTP (\d{3})", err)
+            status = int(m.group(1)) if m else 0
+            msg = _error_message(proc.stdout) if out.strip() else ""
+            if not msg:
+                lines = err.strip().splitlines()
+                msg = lines[-1] if lines else "gh api failed"
+            raise ApiError(status, msg, method, _clean_path(path))
+        return json.loads(out) if out.strip() else None
+
+
+def _clean_path(path: str) -> str:
+    return path.split("?", 1)[0]
+
+
+def _error_message(raw: bytes) -> str:
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return (raw or b"").decode("utf-8", "replace")[:300]
+    if isinstance(data, dict):
+        msg = str(data.get("message", ""))
+        errs = data.get("errors")
+        if errs:
+            msg += " (" + "; ".join(str(e.get("message", e)) if isinstance(e, dict) else str(e) for e in errs) + ")"
+        return msg
+    return str(data)[:300]
+
+
+# --------------------------------------------------------------------------- auth
+
+
+def config_dir() -> Path:
+    env = os.environ.get("CROSSFIRE_CONFIG")
+    return Path(env).expanduser() if env else Path.home() / ".config" / "crossfire"
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip().removeprefix("export ").strip()] = v.strip().strip("'\"")
+    return out
+
+
+def find_executable(name: str, extra: list[Path] | None = None) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    for p in extra or []:
+        if p.is_file():
+            return str(p)
+    return None
+
+
+def git_for_windows_dirs() -> list[Path]:
+    dirs: list[Path] = []
+    git = shutil.which("git")
+    if git:
+        root = Path(git).resolve().parent
+        # <Git>\cmd\git.exe, <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
+        for up in (root.parent, root.parent.parent):
+            dirs.append(up / "usr" / "bin")
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+                 os.environ.get("LOCALAPPDATA") and str(Path(os.environ["LOCALAPPDATA"]) / "Programs")):
+        if base:
+            dirs.append(Path(base) / "Git" / "usr" / "bin")
+    return dirs
+
+
+def ca_bundles() -> list[Path]:
+    """Extra CA bundles to trust. Windows Python reads only the roots already in the Windows store, which can
+    lack GitHub's root; Git for Windows ships a full bundle next to its openssl."""
+    override = os.environ.get("CROSSFIRE_CA_BUNDLE")
+    if override:
+        return [Path(override)]
+    if os.name != "nt":
+        return []
+    found = []
+    for usr_bin in git_for_windows_dirs():
+        git_root = usr_bin.parent.parent
+        for rel in (("mingw64", "etc", "ssl", "certs", "ca-bundle.crt"), ("usr", "ssl", "certs", "ca-bundle.crt")):
+            p = git_root.joinpath(*rel)
+            if p.is_file() and p not in found:
+                found.append(p)
+    return found[:1]
+
+
+_TLS: ssl.SSLContext | None = None
+
+
+def tls_context() -> ssl.SSLContext:
+    global _TLS
+    if _TLS is None:
+        ctx = ssl.create_default_context()
+        for bundle in ca_bundles():
+            ctx.load_verify_locations(cafile=str(bundle))
+        _TLS = ctx
+    return _TLS
+
+
+def find_openssl() -> str | None:
+    override = os.environ.get("CROSSFIRE_OPENSSL")
+    if override:
+        return override
+    names = ["openssl.exe", "openssl"]
+    return find_executable("openssl", [d / n for d in git_for_windows_dirs() for n in names])
+
+
+def find_gh() -> str:
+    gh = find_executable("gh")
+    if not gh:
+        raise CliError("GitHub CLI `gh` was not found on PATH")
+    return gh
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def make_jwt(app_id: str, key_path: Path, openssl: str, now: int | None = None) -> str:
+    now = int(time.time()) if now is None else now
+    header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)},
+                                separators=(",", ":")).encode())
+    signing_input = f"{header}.{payload}".encode()
+    proc = subprocess.run([openssl, "dgst", "-sha256", "-sign", str(key_path)],
+                          input=signing_input, capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        raise CliError("openssl could not sign the App JWT (check the key file)")
+    return f"{header}.{payload}.{b64url(proc.stdout)}"
+
+
+@dataclass
+class Auth:
+    client: Client
+    mode: str               # "app" or "gh"
+    login: str              # bot login (app) or user login (gh)
+    reason: str = ""        # why the App was not used
+    warnings: list[str] = field(default_factory=list)
+
+    def prefix(self) -> str:
+        return fallback_note(self.login, self.reason) if self.mode == "gh" else ""
+
+    def line_prefix(self) -> str:
+        return fallback_line(self.login) if self.mode == "gh" else ""
+
+
+def app_client(owner: str, repo: str) -> tuple[RestClient | None, str, str]:
+    """Return (client, bot_login, reason). client is None when the App cannot be used."""
+    cfg = config_dir()
+    env = read_env_file(cfg / "app.env")
+    app_id = os.environ.get("CROSSFIRE_APP_ID") or env.get("APP_ID") or env.get("GITHUB_APP_ID")
+    key = Path(env.get("KEY_FILE", "")).expanduser() if env.get("KEY_FILE") else cfg / "app.pem"
+    if not app_id:
+        return None, "", "no App id configured"
+    if not key.is_file():
+        return None, "", "no App key file"
+    openssl = find_openssl()
+    if not openssl:
+        return None, "", "openssl not found"
+    try:
+        jwt = make_jwt(app_id, key, openssl)
+        app = RestClient(jwt, "Bearer")
+        slug = (app.request("GET", "/app") or {}).get("slug", "")
+        inst = app.request("GET", f"/repos/{owner}/{repo}/installation")
+        tok = app.request("POST", f"/app/installations/{inst['id']}/access_tokens", {})
+    except ApiError as e:
+        if e.status == 404:
+            return None, "", f"App not installed on {owner}/{repo}"
+        return None, "", f"App auth failed with HTTP {e.status}"
+    except CliError as e:
+        return None, "", str(e)
+    return RestClient(tok["token"]), f"{slug}[bot]" if slug else "", ""
+
+
+def user_client() -> tuple[GhClient, str]:
+    gh = GhClient()
+    login = (gh.request("GET", "/user") or {}).get("login", "")
+    if not login:
+        raise CliError("could not read the gh user (run `gh auth login`)")
+    return gh, login
+
+
+def resolve_auth(owner: str, repo: str) -> Auth:
+    client, login, reason = app_client(owner, repo)
+    if client:
+        return Auth(client, "app", login)
+    gh, user = user_client()
+    return Auth(gh, "gh", user, reason, [f"using gh auth: {reason}"])
+
+
+# --------------------------------------------------------------------------- GitHub reads
+
+THREADS_QUERY = """
+query($owner:String!,$name:String!,$number:Int!,$after:String){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      reviewThreads(first:100,after:$after){
+        pageInfo{hasNextPage endCursor}
+        nodes{id isResolved isOutdated path line
+          comments(first:1){nodes{databaseId url body author{login}}}}
+      }
+    }
+  }
+}"""
+
+RESOLVE_MUTATION = """
+mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"""
+
+UNRESOLVE_MUTATION = """
+mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"""
+
+
+def finding_threads(client: Client, owner: str, repo: str, pr: int) -> dict[str, dict]:
+    """Map finding id -> thread info, from review threads whose first comment has a marker."""
+    out: dict[str, dict] = {}
+    after = None
+    for _ in range(50):
+        data = client.graphql(THREADS_QUERY, {"owner": owner, "name": repo, "number": pr, "after": after})
+        pr_node = ((data.get("repository") or {}).get("pullRequest")) or {}
+        threads = pr_node.get("reviewThreads") or {}
+        for t in threads.get("nodes") or []:
+            first = ((t.get("comments") or {}).get("nodes") or [None])[0]
+            if not first:
+                continue
+            fid = parse_finding_marker(first.get("body"))
+            if not fid:
+                continue
+            m = TITLE_RE.search(first.get("body") or "")
+            info = {
+                "id": fid, "thread_id": t["id"], "comment_id": first.get("databaseId"),
+                "url": first.get("url"), "resolved": bool(t.get("isResolved")),
+                "outdated": bool(t.get("isOutdated")), "path": t.get("path"), "line": t.get("line"),
+                "title": m.group(1).replace("\\", "") if m else None,
+            }
+            prev = out.get(fid)
+            if prev is None or (prev["resolved"] and not info["resolved"]):
+                out[fid] = info
+        page = threads.get("pageInfo") or {}
+        if not page.get("hasNextPage"):
+            break
+        after = page.get("endCursor")
+    return out
+
+
+def round_comments(client: Client, owner: str, repo: str, pr: int) -> list[dict]:
+    """Every posted round: score-card reviews and issue comments (rounds with no new inline finding)."""
+    rounds = []
+    for c in client.paginate(f"/repos/{owner}/{repo}/issues/{pr}/comments"):
+        mk = parse_round_marker(c.get("body"))
+        if mk:
+            rounds.append({"round": mk[0], "sha": mk[1], "url": c.get("html_url"), "id": c.get("id"),
+                           "score": parse_score(c.get("body")), "created_at": c.get("created_at")})
+    for r in client.paginate(f"/repos/{owner}/{repo}/pulls/{pr}/reviews"):
+        mk = parse_round_marker(r.get("body"))
+        if mk:
+            rounds.append({"round": mk[0], "sha": mk[1], "url": r.get("html_url"), "id": r.get("id"),
+                           "score": parse_score(r.get("body")), "created_at": r.get("submitted_at")})
+    return rounds
+
+
+def split_repo(value: str) -> tuple[str, str]:
+    parts = value.strip().split("/")
+    if len(parts) != 2 or not all(parts):
+        raise CliError("--repo must be OWNER/REPO")
+    return parts[0], parts[1]
+
+
+# --------------------------------------------------------------------------- commands
+
+
+def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
+    owner, repo = split_repo(args.repo)
+    if args.round < 1:
+        raise CliError("--round must be 1 or more")
+    if not SHA_RE.match(args.head):
+        raise CliError("--head must be a commit SHA")
+    try:
+        data = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise CliError(f"cannot read --input: {e.strerror}") from None
+    except ValueError as e:
+        raise CliError(f"--input is not valid JSON: {e}") from None
+    inp = load_round_input(data)
+    reviewers = ", ".join(r.strip() for r in args.reviewers.split(",") if r.strip()) or "unknown"
+    auth = auth or resolve_auth(owner, repo)
+    gh = auth.client
+    base = f"/repos/{owner}/{repo}"
+    k = args.round
+    warnings = list(auth.warnings)
+
+    pull = gh.request("GET", f"{base}/pulls/{args.pr}")
+    sha = args.head.lower()
+    if len(sha) < 40:
+        sha = gh.request("GET", f"{base}/commits/{sha}")["sha"]
+    if pull.get("head", {}).get("sha") and pull["head"]["sha"] != sha:
+        warnings.append(f"PR head is {pull['head']['sha'][:7]}, not {sha[:7]}")
+
+    # Idempotency: the round comment is written last, so its marker means "done".
+    for c in round_comments(gh, owner, repo, args.pr):
+        if c["round"] == k and c["sha"] == sha:
+            threads = finding_threads(gh, owner, repo, args.pr)
+            return {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
+                    "score": c["score"], "comment_url": c["url"],
+                    "findings": [{"id": f.id, "url": (threads.get(f.id) or {}).get("url")} for f in inp.findings],
+                    "warnings": warnings}
+
+    score = compute_score(inp.findings)
+    event = review_event(score)
+    threads = finding_threads(gh, owner, repo, args.pr)
+    diff = diff_line_map(gh.paginate(f"{base}/pulls/{args.pr}/files"))
+
+    links: dict[str, str] = {}
+    inline: set[str] = set()
+    new: list[Finding] = []
+    for f in inp.findings:
+        t = threads.get(f.id)
+        if t:
+            links[f.id] = t["url"]
+            inline.add(f.id)
+            if t["resolved"]:
+                try:
+                    gh.graphql(UNRESOLVE_MUTATION, {"id": t["thread_id"]})
+                except CliError as e:
+                    warnings.append(f"could not reopen thread for {f.id}: {e}")
+        elif in_diff(f, diff):
+            new.append(f)
+
+    # A review for this round may exist from an interrupted earlier run.
+    reviews = gh.paginate(f"{base}/pulls/{args.pr}/reviews")
+    existing_review = next((r for r in reviews if parse_review_marker(r.get("body")) == (k, sha)), None)
+    review_url = existing_review.get("html_url") if existing_review else None
+    if event == "APPROVE":
+        # A clean round: the score comment IS the approval (one review, no separate comment).
+        body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
+                                    findings=inp.findings, links=links, inline=inline,
+                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix())
+        body += "\n" + review_marker(k, sha)
+        payload = {"commit_id": sha, "event": "APPROVE", "comments": [], "body": body}
+        try:
+            res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews", payload)
+        except ApiError as e:
+            if e.status != 422:
+                raise
+            # GitHub refuses approval of your own PR, e.g. in gh fallback mode.
+            warnings.append(f"approval refused ({e.api_message}); posted as COMMENT")
+            event = "COMMENT"
+            payload["event"] = event
+            res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews", payload)
+        url = (res or {}).get("html_url")
+        return {
+            "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": event,
+            "comment_url": url, "review_url": url, "findings": [],
+            "resolved": inp.resolved, "dismissed_reviews": [], "warnings": warnings,
+        }
+
+    pending = existing_review if (existing_review or {}).get("state") == "PENDING" else None
+    if (existing_review is None and new) or pending is not None:
+        # New inline findings: one review whose body is the full score card, so the score, the
+        # open findings and the new threads show as one item. It is created pending first, so
+        # the card can link the new threads, then submitted with the card as its body.
+        if pending is None:
+            pending = gh.request("POST", f"{base}/pulls/{args.pr}/reviews", {
+                "commit_id": sha, "body": review_marker(k, sha),
+                "comments": [{"path": f.file, "line": f.line, "side": "RIGHT",
+                              "body": render_inline(f, k, auth.line_prefix())} for f in new]})
+        for c in gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments"):
+            fid = parse_finding_marker(c.get("body"))
+            if fid and c.get("html_url"):
+                links[fid] = c["html_url"]
+                inline.add(fid)
+        dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
+        body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
+                                    findings=inp.findings, links=links, inline=inline,
+                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix())
+        body += "\n" + review_marker(k, sha)
+        res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
+                         {"event": "COMMENT", "body": body})
+        url = (res or {}).get("html_url") or pending.get("html_url")
+        return {
+            "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
+            "comment_url": url, "review_url": url,
+            "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
+                          "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
+                         for f in inp.findings],
+            "resolved": inp.resolved, "dismissed_reviews": dismissed, "warnings": warnings,
+        }
+    if existing_review is not None:
+        # A review from an older version of this script, whose round comment was never posted.
+        event = {"APPROVED": "APPROVE", "COMMENTED": "COMMENT"}.get(existing_review.get("state"), event)
+
+    dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
+    body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
+                                findings=inp.findings, links=links, inline=inline,
+                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix())
+    comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
+    return {
+        "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
+        "event": event if (review_url or existing_review) else "NONE",
+        "comment_url": comment.get("html_url"), "review_url": review_url,
+        "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
+                      "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
+                     for f in inp.findings],
+        "resolved": inp.resolved, "dismissed_reviews": dismissed, "warnings": warnings,
+    }
+
+
+def dismiss_approvals(gh: Client, base: str, pr: int, k: int, reviews: list[dict], auth: Auth) -> list[int]:
+    """A round with open findings dismisses the bot's earlier approvals (never a human's)."""
+    dismissed: list[int] = []
+    for r in reviews:
+        if r.get("state") != "APPROVED":
+            continue
+        ours = parse_review_marker(r.get("body")) is not None or (
+            auth.mode == "app" and auth.login and (r.get("user") or {}).get("login") == auth.login)
+        if not ours:
+            continue
+        gh.request("PUT", f"{base}/pulls/{pr}/reviews/{r['id']}/dismissals",
+                   {"message": f"Open findings in round {k}", "event": "DISMISS"})
+        dismissed.append(r["id"])
+    return dismissed
+
+
+def cmd_reply(args: argparse.Namespace, client: Client | None = None) -> dict:
+    owner, repo = split_repo(args.repo)
+    try:
+        text = Path(args.body_file).read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise CliError(f"cannot read --body-file: {e.strerror}") from None
+    if not text:
+        raise CliError("--body-file is empty")
+    warnings: list[str] = []
+    if client is None:
+        client, login = user_client()
+        if login.lower() != args.user.lower():
+            warnings.append(f"gh is signed in as {login}, not {args.user}")
+    threads = finding_threads(client, owner, repo, args.pr)
+    t = threads.get(args.finding)
+    if not t:
+        raise CliError(f"no review thread found for finding {args.finding}")
+    body = reply_prefix(args.model, args.user) + text
+    res = client.request("POST", f"/repos/{owner}/{repo}/pulls/{args.pr}/comments/{t['comment_id']}/replies",
+                         {"body": body})
+    resolved = t["resolved"]
+    if args.resolve and not resolved:
+        data = client.graphql(RESOLVE_MUTATION, {"id": t["thread_id"]})
+        resolved = bool(((data.get("resolveReviewThread") or {}).get("thread") or {}).get("isResolved"))
+    return {"status": "posted", "finding": args.finding, "reply_url": (res or {}).get("html_url"),
+            "thread_url": t["url"], "resolved": resolved, "warnings": warnings}
+
+
+def cmd_status(args: argparse.Namespace, client: Client | None = None) -> dict:
+    owner, repo = split_repo(args.repo)
+    mode = None
+    if client is None:
+        auth = resolve_auth(owner, repo)
+        client, mode = auth.client, auth.mode
+    threads = finding_threads(client, owner, repo, args.pr)
+    rounds = round_comments(client, owner, repo, args.pr)
+    latest = max(rounds, key=lambda r: (r["round"], r["created_at"] or "")) if rounds else None
+    return {
+        "auth": mode,
+        "findings": [{"id": t["id"], "url": t["url"], "resolved": t["resolved"], "outdated": t["outdated"],
+                      "path": t["path"], "line": t["line"]} for t in threads.values()],
+        "open": sorted(t["id"] for t in threads.values() if not t["resolved"]),
+        "rounds": [{k: r[k] for k in ("round", "sha", "score", "url")} for r in rounds],
+        "latest_round": latest["round"] if latest else None,
+        "latest_score": latest["score"] if latest else None,
+    }
+
+
+def _load_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise CliError(f"{path}: invalid JSON ({e.msg} at line {e.lineno})") from None
+    if not isinstance(data, dict):
+        raise CliError(f"{path}: the top level must be a JSON object")
+    return data
+
+
+def repo_config_path(start: Path) -> Path | None:
+    """`.crossfire.json` in the nearest folder from start up to the git root."""
+    for d in (start, *start.parents):
+        if (d / ".crossfire.json").is_file():
+            return d / ".crossfire.json"
+        if (d / ".git").exists():
+            return None
+    return None
+
+
+def merge_config(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        if k.startswith("$") or k.startswith("_"):
+            continue
+        out[k] = {**out[k], **v} if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def validate_config(cfg: dict) -> None:
+    reviewers = cfg.get("reviewers")
+    if not isinstance(reviewers, list):
+        raise CliError("config: \"reviewers\" must be a list")
+    names = set()
+    for i, r in enumerate(reviewers):
+        where = f"config: reviewers[{i}]"
+        if not isinstance(r, dict) or not str(r.get("name") or "").strip():
+            raise CliError(f"{where} needs a \"name\"")
+        if r["name"] in names:
+            raise CliError(f"{where}: duplicate name {r['name']!r}")
+        names.add(r["name"])
+        if r.get("when", "always") not in WHEN:
+            raise CliError(f"{where}: \"when\" must be one of {', '.join(WHEN)}")
+        if not any(k in r for k in RUNNERS):
+            raise CliError(f"{where} needs at least one runner: {', '.join(RUNNERS)}")
+        if "command" in r and not (isinstance(r["command"], list) and r["command"]
+                                   and all(isinstance(x, str) for x in r["command"])):
+            raise CliError(f"{where}: \"command\" must be a list of strings")
+    limits = cfg.get("limits") or {}
+    for k, v in limits.items():
+        if not isinstance(v, int) or v < 1:
+            raise CliError(f"config: limits.{k} must be a whole number of 1 or more")
+
+
+def cmd_config(args: argparse.Namespace) -> dict:
+    sources = []
+    cfg: dict = {}
+    for path in (DEFAULT_CONFIG, config_dir() / "config.json",
+                 repo_config_path(Path(args.repo_dir).resolve())):
+        if path and path.is_file():
+            cfg = merge_config(cfg, _load_json(path))
+            sources.append(str(path))
+    if not sources:
+        raise CliError(f"no config found; expected {DEFAULT_CONFIG}")
+    validate_config(cfg)
+    return {"config": cfg, "sources": sources}
+
+
+def cmd_tokens(args: argparse.Namespace) -> dict:
+    for r in args.run:
+        if not RUN_RE.match(r):
+            raise CliError(f"--run must match {RUN_RE.pattern}")
+    sessions = find_run_sessions(args.run, args.since_hours)
+    return {"runs": args.run, "total": sum_usage(sessions),
+            "sessions": sessions}
+
+
+# --------------------------------------------------------------------------- main
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="crossfire", description=__doc__.splitlines()[0])
+    p.add_argument("--version", action="version", version=f"crossfire {VERSION}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    r = sub.add_parser("round", help="post a review round")
+    r.add_argument("--repo", required=True)
+    r.add_argument("--pr", required=True, type=int)
+    r.add_argument("--head", required=True)
+    r.add_argument("--round", required=True, type=int)
+    r.add_argument("--reviewers", required=True)
+    r.add_argument("--input", required=True)
+    r.add_argument("--run", action="append", default=[], help=argparse.SUPPRESS)  # old skill text; ignored
+
+    y = sub.add_parser("reply", help="reply in a finding thread from the user's account")
+    y.add_argument("--repo", required=True)
+    y.add_argument("--pr", required=True, type=int)
+    y.add_argument("--finding", required=True)
+    y.add_argument("--body-file", required=True)
+    y.add_argument("--model", required=True)
+    y.add_argument("--user", required=True)
+    y.add_argument("--resolve", action="store_true")
+
+    t = sub.add_parser("tokens", help="token totals of the reviewer sessions of one or more runs")
+    t.add_argument("--run", action="append", required=True)
+    t.add_argument("--since-hours", type=float, default=72.0)
+
+    c = sub.add_parser("config", help="print the reviewer config: defaults, then user, then repo")
+    c.add_argument("--repo-dir", default=".", help="folder inside the repo under review (default: .)")
+
+    s = sub.add_parser("status", help="show finding threads, rounds and the latest score")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--pr", required=True, type=int)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = {"round": cmd_round, "reply": cmd_reply, "status": cmd_status, "tokens": cmd_tokens,
+                  "config": cmd_config}[args.command](args)
+    except CliError as e:
+        print(f"crossfire: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shipping"
+  short_description: "Ship: prove, review, merge and release a PR. Slip: stop at ready to merge"
+  default_prompt: "Use $shipping to ship this. I am not watching this thread."

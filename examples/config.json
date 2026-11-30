@@ -1,0 +1,34 @@
+{
+  "$comment": "Copy to ~/.config/crossfire/config.json (all repos) or <repo>/.crossfire.json (one repo). List reviewers cheapest first. Each reviewer needs at least one runner: t3 (T3 Code delegate_task target), command (any shell; the brief goes to stdin, the reply comes from stdout) or native (a subagent of your own harness).",
+  "reviewers": [
+    {
+      "name": "GPT-6.2 Sol",
+      "effort": "high",
+      "when": "always",
+      "t3": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "high"}},
+      "command": ["codex", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "-s", "read-only", "-"]
+    },
+    {
+      "name": "GPT-6.2 Astra",
+      "effort": "high",
+      "when": "always",
+      "t3": {"providerInstanceId": "codex", "model": "gpt-6.2-astra", "options": {"reasoningEffort": "high"}},
+      "command": ["codex", "exec", "-m", "gpt-6.2-astra", "-c", "model_reasoning_effort=high", "-s", "read-only", "-"]
+    },
+    {
+      "name": "Claude Fable 5.2",
+      "effort": "high",
+      "when": "sensitive",
+      "t3": {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": {"effort": "high"}},
+      "command": ["claude", "-p", "--model", "claude-fable-5-2", "--effort", "high", "--permission-mode", "dontAsk",
+                  "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
+                  "Bash(git show:*)", "Bash(git status:*)"],
+      "native": {"model": "claude-fable-5-2"}
+    }
+  ],
+  "limits": {
+    "sensitive_lines": 400,
+    "checkpoint_every": 4
+  },
+  "record_dir": null
+}

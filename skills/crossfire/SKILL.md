@@ -1,0 +1,427 @@
+---
+name: crossfire
+description: Use when the user says "crossfire", asks to review a change or run a review loop, or when the shipping skill reaches review.
+---
+
+# Crossfire
+
+Independent reviewer agents check the change in rounds. You, the implementer,
+verify each finding, fix the real ones with the smallest change, and push back on
+the rest with evidence. When a PR exists, each round is mirrored to the PR with
+the `crossfire` command, which posts as the user's GitHub App bot (or from the
+user's account), so the PR shows the review history.
+
+The reviewers run locally: as T3 Code subagents, as CLI commands, or as native
+subagents of your harness (step 2). The PR is only a mirror of results; never
+wait on GitHub for review content.
+
+**The `crossfire` command.** Run `crossfire <subcommand>`. If it is not on
+PATH, run `python3 <repo>/bin/crossfire` (`python` on Windows), where `<repo>`
+is the folder two levels above this skill's real path (resolve symlinks). It
+prints JSON; check it. If it fails, report the error and continue the loop; the
+mirror never blocks review.
+
+**Config.** At the start, run `crossfire config --repo-dir <repo under review>`.
+It prints the reviewers and limits: built-in defaults, then the user's
+`~/.config/crossfire/config.json`, then the repo's `.crossfire.json`. The
+limits below name their config key in brackets.
+
+## Severity
+
+- **P0**: a security hole (an in-scope attacker gets past a defence the project
+  documents or the code has), a secret leak, loss or corruption of data the user
+  created, or a crash. Each only when it is **reachable**. Blocks merge until
+  fixed. The fix needs proof: a test or reproduction that fails before and
+  passes after. You cannot dismiss a P0 on your own judgement; a disputed P0
+  goes to the user. Every P0 goes in the final report, even when fixed (some
+  need action outside the code, such as rotating a leaked secret).
+  A security P0 names the attacker, what they gain, and why they could not get
+  it before the change. If nobody else gains anything (the same user sees their
+  own old data, a promise to that same user is broken), it is not a security
+  P0. If another defence that the code enforces still stops the attacker, it is
+  P2 (defence in depth).
+- **P1**: the change adds or touches a **reachable** path where the user gets a
+  wrong result they rely on: wrong data, an action applied to the wrong thing, a
+  feature that does not work for a realistic group of its users, or a false
+  "success" after a write that failed.
+  Also P1: loss of user-created data that needs an earlier failure; the worst
+  result in developer-only code (tests, labs, CI, release scripts), unless it
+  damages what users receive or leaks a secret (then P0). Blocks merge. You may
+  reject it with evidence.
+- **P2**: a real bug that is **not reachable** (it needs an earlier failure, a
+  narrow timing window, a second person acting at the same time, an unsupported
+  setup, or deliberate misuse); a wrong display that loses nothing and misleads
+  no action, and that a reload or retry fixes (a stale list, a wrong count, a
+  wrong heading, a wrong message after a failure the user can see); a **safe
+  refusal** (the code declines, says so, and does nothing wrong), unless it
+  blocks the PR's main use case; an error or status text; a docs sentence; or a
+  missing test. Merge is not blocked, but approval waits for the P2
+  confirmation round (step 5).
+- **Not a finding**: style, theory, "what if", unsupported versions or setups,
+  out-of-scope paths, process rules applied to old code, and bugs in code the
+  change did not add or touch (those are follow-ups). Drop these.
+
+**Reachable:** a user of any supported setup triggers it through documented,
+intended use, with nothing else going wrong first. An uncommon supported setup
+still counts (an older supported version, the other OS, a documented option):
+ask "is it supported?", not "how many people use it?". If an attacker can cause
+the conditions on purpose (time a race, force a failure), they do not make the
+finding less reachable.
+
+**Real input.** A P0 or P1 needs an input that is real: **observed** (logs, a
+real service's output, a user report), **documented** (a spec, vendor docs,
+the project's docs), or one an in-scope **attacker** would send for a gain. An
+input the reviewer **invented** (a message wording, a file name, a format that
+no source shows) makes the finding P2 at most, as a follow-up. "Supported"
+needs a named setup and the steps a user takes to reach it, not only "it is
+possible".
+
+**Best-effort guesses.** Code that guesses (a parser of free text, a matcher, a
+heuristic) can never be perfect, and refusing when unsure is correct. In round
+1, if the change has such code, build a set of real inputs (observed or
+documented, never invented) and add it as a must-pass test. A finding against
+the guess is P1 only if it acts wrongly on a real input (fills, deletes or
+sends the wrong thing) or breaks that test. A missed input that ends in a safe
+refusal is P2.
+
+**Who the software is for:** judge every finding as it affects the software's
+real users and supported setups, as the project documents them (README,
+SECURITY.md, docs/). Never judge it against the developer's own machine or
+setup, and do not assume a single user unless the project's documentation says
+so. An attacker is in scope when the project documents a defence against it or
+the code already has one (an origin check, a token, a permission or account
+check, an attempt limit, an ownership or UID check). Getting past such a defence
+is a security finding.
+
+## Score, gate and approval
+
+The score is computed from the open findings, never chosen by a model:
+5 = none · 4 = P2 only · 3 = one P1 · 2 = two or more P1 · 1 = any P0.
+
+- **Fix rounds** continue while a P0 or P1 is open (score 1-3).
+- When only P2s are left (score 4), run **one P2 confirmation round** (step 5).
+  It checks only that the P2 fixes work, and takes the score to 5.
+- **Approval needs 5/5.** The bot approves only a round with no open findings,
+  and the approval is that round's score comment.
+
+## Rules that stop runaway loops
+
+- **Stable findings.** A finding keeps its id and severity unless its code
+  changed or the reviewer gives new evidence. Reviewers must not re-rate
+  unchanged findings.
+- **Convergence guard.** If a P0/P1 is in code that the previous round's fix
+  added, do not add another guard: simplify or revert the previous fix. After 3
+  [`convergence_guard`] rounds in a row of this (usually rounds 2-4), stop and
+  question the design with the user before the next round. If the user says
+  continue, count again from zero: the guard asks again after 3 more such rounds.
+- **Checkpoint every 4 [`checkpoint_every`] fix rounds. No hard cap.** Before
+  fix round 5, and again before fix rounds 9, 13, 17 and so on, stop and ask the
+  user whether to continue, even if the convergence guard did not trip. When
+  both apply at the same time, ask one question.
+- **Same-weakness limit.** A weakness is one finding and its variants (the same
+  code or rule, a new input that gets past it). After 2 [`same_weakness`] fix
+  rounds on the same weakness, the next round must change approach (simplify, narrow the feature,
+  refuse when unsure) or move the rest of its variants to follow-ups. A variant
+  of a fixed finding is P2 unless it has a real input (see "Real input").
+- **Common-sense check, before every fix round from round 3.** Answer in the
+  status card: Did any real input or real user fail in the last round? Does the
+  PR already do what it is for (the goal from step 1)? Are the new findings new
+  real bugs, or variants, fixes of earlier fixes, and invented inputs? If no
+  real input failed and the goal is met, do not start the round: stop and ask
+  the user now, and recommend merge with the rest as follow-ups. Do not wait for
+  a checkpoint. Ask yourself plainly whether a sensible engineer would keep
+  going; if not, say so.
+- **How to ask (all cases).** Use the question tool, with the status card in
+  the question. Show the open findings, both sides in 2-3 lines each, and what
+  the last rounds changed; recommend continue, merge with follow-ups, stop, or
+  rethink the design. If the user says continue, run until the next checkpoint,
+  guard or common-sense stop. If there is no answer, stop and report. P2
+  confirmation rounds do not count toward either limit.
+- **P2s never start a fix round.** They end in the confirmation round: fixed and
+  confirmed, or declined with a reason.
+- Prefer delete or narrow over a new lock, cache, helper, option or flag. Do not
+  agree just to end the loop. If review grew the diff, cut first.
+
+## Status card (every round)
+
+The user loses track of a long loop. After every round, show them this card in
+the conversation (in T3 with `send_to_user`; elsewhere as a message), never
+only in the PR. Keep it short and plain; same order every time:
+
+```
+Crossfire <repo>#<N>, round <K>
+Goal: <what the PR is for, one line>
+Before crossfire: <what worked and was tested when review started>
+Done means: <the realistic boundary from step 1, one line>
+This round: <n> new real bugs · <n> variants of earlier findings · <n> in an earlier
+  round's fix · <n> with invented inputs (P0/P1 open: <n>)
+Trend: P0/P1 per round: r1 <n>, r2 <n>, ...
+Converging on: <what the fixes are moving toward, one line>
+Recommend: continue / merge with follow-ups / change approach, because <reason>
+```
+
+If "Converging on" is "handling more invented inputs" or the trend does not go
+down, say so in the recommendation.
+
+## 1. Scope
+
+Run `git status --short`. Do not stash, discard, or include unrelated changes.
+Limit review to the change paths if they separate cleanly; otherwise ask.
+
+`git fetch origin`, then find the base:
+- PR: `gh pr view <n> --json baseRefName,headRefOid`; base is
+  `git merge-base HEAD origin/<baseRefName>`.
+- Local: `git merge-base HEAD origin/<default-branch>`. No remote: a base the
+  user names, or `HEAD` for uncommitted changes only.
+
+The change is base to working tree (untracked files included). Use one diff
+command for every round. State intent and out-of-scope in 1-2 sentences. Write
+down, for the status card: the goal (what the PR is for), the state before
+crossfire (what works and is tested now), and what "done" means (the realistic
+boundary: which real inputs and setups must work, and what may stay a safe
+refusal). Run the covering checks; note missing or failing ones in the brief. Read the
+project's README (and SECURITY.md if present) for who the software is for and
+its documented security model; put one line about it in the brief.
+
+**Mode:** PR mode if a PR exists for the branch, else local mode.
+
+## 2. Pick reviewers
+
+A change is **sensitive** when it touches security, auth, secrets, stored user
+data or concurrency, is more than about 400 [`sensitive_lines`] changed lines,
+or the user asks for a full review.
+
+**Configured reviewers** (the config's `reviewers` list is not empty). Round 1
+runs, in parallel, every reviewer with `when: "always"`, plus those with
+`when: "sensitive"` if the change is sensitive, plus `when: "on-request"` ones
+the user named. The list order is the cost order, cheapest first. Use each
+reviewer's own model and reasoning settings; never substitute another model. If
+a reviewer has no runner that works here, or its model is not available, skip
+it, run the others, and say so in the report.
+
+**No configured reviewers** (the default). Reviewers are roles, not fixed
+models. Pick the strongest available model that is **not your own model**,
+from a different company if one is available (in T3 Code, call
+`orchestrator_capabilities`). For a sensitive change, use 2 reviewers from
+different companies. If only your own model is available, use it in a fresh
+context and say so in the report.
+
+Give every reviewer the same brief, the same base and the same head. Merge their
+findings and drop duplicates (same file, overlapping lines, same claim). Keep
+the **finders** of every finding: each reviewer model that reported the same
+claim, at any severity. Merging duplicates never drops a finder. Later rounds
+and the P2 confirmation round: see step 5.
+
+**How to start a reviewer.** Use the first runner of the reviewer that works in
+your harness:
+- `t3` (T3 Code): `delegate_task` with `target` set to the `t3` object,
+  `role: "review"`, `mode: "async"`, and a new `clientRequestId` each round.
+  Save each `taskId`. Wait for the completion notice; do not poll. Do not use
+  `t3_thread_send`, `create_threads` or `t3_thread_launch` for review.
+- `command` (any harness with a shell): run the command from the repo root with
+  the brief on stdin, all reviewers of the round in parallel as background
+  processes, each with its own output file. The reply is the last JSON object
+  in its stdout. Allow up to 30 minutes.
+- `native`: your harness's own subagent tool, with that model, in a fresh
+  context, read-only.
+
+Do not edit scoped files while a review runs. Timeout, error or no reply is not
+approval: stop that reviewer, then start it again with the ledger.
+
+**Run id.** Give every round (fix or confirmation) one run id, for example
+`<repo>-pr<N>-r<K>-<4 random hex>` (`myapp-pr52-r2-7f3a`; letters, digits, `.`,
+`_`, `-`). Its line `Crossfire run: <run id>` is the **first line of every
+brief** in that round. `crossfire tokens` uses it to find the reviewers'
+session logs for the review records (step 6). Nothing about tokens goes on the
+PR.
+
+Round 1 brief (children get no history):
+
+```
+Crossfire run: <run id>
+Review only. Do not edit, commit, push, comment on PRs, or start subagents.
+Repo: <abs path>  Base: <sha>  Intent: <intent>  Out of scope: <scope>  Checks: <results>
+Who it is for: <one line from the README/SECURITY.md: users, supported setups, documented security model>
+See: git diff <base> [-- <paths>]; git status --short (read untracked files).
+Read the surrounding code and callers. Find bugs the change adds or touches.
+Judge each finding for the software's real users and supported setups as the project documents them,
+never the developer's own machine; do not assume a single user unless the docs say so.
+Reachable = a user of any supported setup triggers it through documented, intended use, with nothing
+else going wrong first. Uncommon but supported setups count. Conditions an attacker can cause on purpose
+do not make it less reachable. An attacker is in scope when the project documents a defence against it
+or the code already has one (origin check, token, permission/account/UID check, attempt limit).
+Severity:
+P0 = reachable security hole (in-scope attacker gets past a defence), secret leak, loss or corruption
+     of user-created data, or crash. A security P0 names the attacker, what they gain, and why they
+     could not get it before; no second party gaining anything, or another enforced defence still
+     stopping them, is not P0.
+P1 = reachable path this change adds or touches where the user gets a wrong result they rely on (wrong
+     data, action on the wrong thing, feature does not work for a realistic group of users, false
+     success after a failed write); or user-data loss that needs an earlier failure; or the worst
+     result in developer-only code.
+P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
+     an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
+     action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
+     an error or status text; a docs sentence; a missing test.
+Real input: a P0/P1 needs an input that is observed (logs, a real service's output), documented (spec,
+vendor docs), or one an in-scope attacker would send for a gain. An input you invented is P2 at most.
+For guessing code (free-text parsers, matchers, heuristics), refusing when unsure is correct; a finding
+is P1 only if the guess acts wrongly on a real input.
+Not findings: style, theory, "what if", unsupported versions or setups, out-of-scope paths, bugs in code
+the change did not add or touch. Leave them out.
+Report at most the findings that matter; zero findings is a normal answer.
+Reply with only this JSON:
+{"verdict":"APPROVE|CHANGES","findings":[{"id":"S1","severity":"P0|P1|P2",
+ "file":"path","line":123,"title":"short claim","body":"why it breaks, who can reach it, and the smallest fix",
+ "evidence":"file:line or command that shows it",
+ "input_source":"observed|documented|attacker|invented|n/a","input_evidence":"where the input comes from"}]}
+APPROVE means no P0 and no P1.
+```
+
+## 3. Answer findings
+
+Check every finding and its severity yourself against the code. Relabel by the
+definitions above, whatever label it came with. Check "reachable" and "who the
+software is for" explicitly: who triggers it, in which supported setup, and
+what is gained or lost. Check `input_source` against its evidence: an invented
+input, or one with no evidence, caps the finding at P2. A security P0 with no
+named attacker and gain is not P0. Mark each finding as a new bug, a variant of
+an earlier finding, or a bug in an earlier round's fix; the status card counts
+them, and the same-weakness limit uses them.
+
+- **Agree:** smallest fix. Add one focused test that fails without the fix when
+  the intent needs it (always for a P0).
+- **Disagree:** say why with evidence (file:line, test, output). Not for P0.
+- **Not a finding / out of scope:** decline in one line; list as follow-up.
+
+Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
+`open`), evidence, and the finders with the severity each one gave. A finding
+from CI or from you has no reviewer finder; note its source. Never guess usage
+numbers.
+
+Re-run checks and `git diff --shortstat <base>` after fixes.
+
+## 4. Mirror the round (PR mode only)
+
+In PR mode every round reviews a **pushed** head, so inline comments point at
+commits GitHub has. The rhythm is: push → review → mirror → fix → push → review.
+
+1. After you have checked the round's findings (step 3), write the open
+   findings (new and carried over, with your final severities) and the ids
+   resolved since the last round to a JSON file. Give each finding
+   `"found_by": ["<model name>", ...]` with its finders' display names (for
+   example `"GPT-6.2 Sol"`, `"Claude Fable 5.2"`). The mirror shows "Found by A
+   and B" under each finding. Then run
+   `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
+   --round K --reviewers "<models with effort>" --input <file>`.
+   `--reviewers` names each reviewer of this round with its reasoning level
+   (the config's `name` and `effort`), for example
+   `"GPT-6.2 Sol (high), Claude Fable 5.2 (high)"`.
+   Leave out findings you declined as not-a-finding.
+2. Fix, commit and **push** the fixes.
+3. Answer each mirrored finding in its thread from the user's account:
+   `crossfire reply --repo OWNER/REPO --pr N --finding ID --model "<your
+   model>" --user <login> --body-file <file> [--resolve]`. "Fixed in `<sha7>`"
+   plus one line, or the evidence for a disagreement. Resolve only threads you
+   fixed or declined with a reason. Keep replies short, factual and polite; no
+   filler, no apologies.
+4. Every round posts one score card: open findings, resolved findings and the
+   footer. With new inline findings, the card is the body of the review that
+   holds their threads. With no open findings (5/5), the card is the body of an
+   **Approved** review. Otherwise it is a plain comment. A later round with open
+   findings dismisses the bot's earlier approval.
+
+`crossfire status` lists the bot's threads and rounds.
+
+## 5. Next round
+
+**Fix round.** Start one only if the last round had a P0/P1 and you changed
+code to fix it.
+
+Who reviews it. Each P0/P1 you fixed is re-checked by at least one of its
+finders:
+1. Include every model that is the **only** finder of a fixed P0/P1.
+2. For each fixed P0/P1 not yet covered, add the cheapest of its finders: the
+   first in the config's `reviewers` order, or, with no configured reviewers,
+   the one with the shortest round 1 review time in this PR.
+3. A fixed P0/P1 with no reviewer finder (CI or you): the cheapest round 1
+   reviewer checks it.
+4. A fix that adds a new design (a new protocol, crypto, auth flow or storage
+   format) or more than about 200 [`new_change_lines`] changed lines is a new
+   change. Run the full round 1 panel on it.
+
+Use the same model and options each reviewer had in round 1. A P2 fix never
+adds a reviewer to a fix round.
+
+Start each reviewer fresh (same runner as in round 1), with the round 1 brief, the
+ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
+command, and the diff since the last round. Tell the reviewer: check the open
+ids and the changed code only; mark each old id `resolved` or `still open:
+<reason>`; new findings only in changed code.
+
+**P2 confirmation round.** When the last round has no P0/P1 but open P2s
+(score 4):
+1. For each open P2, either fix it (smallest fix) or decline it with a reason
+   in its thread (a follow-up, or a disagreement with evidence) and resolve the
+   thread. Push the fixes.
+2. If you fixed any P2, pick the reviewers the same way as for a fix round
+   ("Who reviews it" above), applied to the fixed P2s: every model that is the
+   only finder of a fixed P2 is included, and each remaining P2 goes to the
+   cheapest of its finders, preferring a reviewer already included. Each
+   reviewer confirms only the P2s assigned to it. So if one model found all the
+   P2s that are left, one reviewer checks them all; if two models found separate
+   P2s, each checks its own. Use the same model and options as in round 1.
+   Brief (one per reviewer, listing only its P2s):
+   ```
+   Crossfire run: <run id>
+   Confirmation only. Do not edit, commit, push, comment on PRs, or start subagents.
+   Repo: <abs path>  These P2 findings were fixed since round <K> (<sha7>):
+   <id: title, file:line, the fix in one line> ...
+   See: git diff <round K sha>..HEAD
+   For each id, confirm only whether the diff resolves it. Do not review anything else
+   and do not report new findings. If a fix is incomplete or breaks the code it touches,
+   say so for that id.
+   Reply with only this JSON:
+   {"resolved":["S3"],"still_open":[{"id":"S4","reason":"..."}]}
+   ```
+3. Mirror the result as the next round: `resolved` lists the confirmed and the
+   declined ids; open findings are the `still_open` ones. No open findings means
+   5/5 and the approval.
+4. If a P2 is still open, fix it once more and confirm once more, or decline it
+   with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
+   follow-up, mirror, and report it.
+5. If you declined every remaining P2 and fixed none, no reviewer is needed:
+   mirror a round on the same head with those ids under `resolved` and a note
+   that names them as follow-ups.
+
+## 6. Stop and report
+
+Done: the last round is 5/5 on the current head (in PR mode the bot approved
+it) and you have no P0/P1 concern of your own. Stuck: a P1 stays disputed after
+two replies, a P0 is disputed, or the user chose to stop at a convergence
+guard, 4-round checkpoint or common-sense question; show both sides in 2-3
+lines each and let the user decide. Merge with follow-ups: the user chose it at
+one of those questions; list the open findings as follow-ups in the report and
+in the PR body.
+
+In local mode, do not push unless the user or the shipping skill asked.
+
+Report: rounds (fix and confirmation), reviewer models with their reasoning
+levels, final score, every P0, fixed and declined findings with reasons
+(declined P2s are follow-ups), diff size before and after, and whether the PR
+mirror posted.
+
+**Review records (only when the config sets `record_dir`).** They let the
+user compare reviewer models over time. Write one JSON file per PR or local
+review to `<record_dir>/<repo>-pr<N>.json` (`<repo>-<branch>` for a local
+review). Put in it:
+- `reviews`: for each review, the round, its kind (`fix` or `confirm`), model,
+  options, start and end time, and its tokens: `crossfire tokens --run
+  <run id>` lists each reviewer session with its model and its input, cache
+  read, cache write and output tokens. Do not estimate.
+- `findings`: for each finding (including declined ones), the id, the claim,
+  the finders with the severity each one gave, your final severity, the outcome,
+  and `unique: true` when one model found it.
+
+In the report, add one line per model: the P0/P1 count it found, its unique
+P0/P1 count, its P2 count, the P2s you declined, and its review time.
