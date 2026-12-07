@@ -106,6 +106,7 @@ class Finding:
     title: str
     body: str
     found_by: list[str] = field(default_factory=list)
+    finder_severity: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -113,6 +114,39 @@ class RoundInput:
     findings: list[Finding]
     resolved: list[str]
     note: str
+    outcomes: dict[str, str] = field(default_factory=dict)   # resolved id -> fixed / declined / disagree
+    declined: list[dict] = field(default_factory=list)       # declined, never mirrored; record only
+    kind: str = "fix"
+    reviews: list[dict] = field(default_factory=list)        # optional per-reviewer details; record only
+
+
+OUTCOMES = ("fixed", "declined", "disagree")
+KINDS = ("fix", "confirm")
+
+
+def parse_found_by(value: Any, where: str) -> tuple[list[str], dict[str, str]]:
+    """found_by is a list of model names, or of {"model": name, "severity": "P1"} objects."""
+    if isinstance(value, (str, dict)):
+        value = [value]
+    if not isinstance(value, list):
+        raise CliError(f"{where}.found_by must be a list of model names")
+    names: list[str] = []
+    sev: dict[str, str] = {}
+    for m in value:
+        given = None
+        if isinstance(m, dict):
+            given = m.get("severity")
+            m = m.get("model")
+            if given is not None and given not in SEVERITIES:
+                raise CliError(f"{where}.found_by severity must be one of {', '.join(SEVERITIES)}")
+        if not isinstance(m, str) or not m.strip():
+            raise CliError(f"{where}.found_by must be a list of model names")
+        m = " ".join(m.split())
+        if m not in names:
+            names.append(m)
+        if given and m not in sev:
+            sev[m] = given
+    return names, sev
 
 
 def load_round_input(data: Any) -> RoundInput:
@@ -148,22 +182,53 @@ def load_round_input(data: Any) -> RoundInput:
         body = f.get("body", "")
         if not isinstance(body, str):
             raise CliError(f"{where}.body must be a string")
-        found_by = f.get("found_by", [])
-        if isinstance(found_by, str):
-            found_by = [found_by]
-        if not isinstance(found_by, list) or not all(isinstance(m, str) and m.strip() for m in found_by):
-            raise CliError(f"{where}.found_by must be a list of model names")
-        found_by = list(dict.fromkeys(" ".join(m.split()) for m in found_by))
+        found_by, finder_sev = parse_found_by(f.get("found_by", []), where)
         findings.append(Finding(fid, sev, path.strip().lstrip("/"), line,
-                                " ".join(title.split()), body.strip(), found_by))
-    resolved = data.get("resolved", [])
-    if not isinstance(resolved, list) or not all(isinstance(r, str) and ID_RE.match(r) for r in resolved):
+                                " ".join(title.split()), body.strip(), found_by, finder_sev))
+    raw_resolved = data.get("resolved", [])
+    if not isinstance(raw_resolved, list):
         raise CliError("input 'resolved' must be a list of finding ids")
-    resolved = [r for r in dict.fromkeys(resolved) if r not in seen]
+    resolved: list[str] = []
+    outcomes: dict[str, str] = {}
+    for r in raw_resolved:
+        outcome = None
+        if isinstance(r, dict):
+            outcome = r.get("outcome")
+            if outcome is not None and outcome not in OUTCOMES:
+                raise CliError(f"input 'resolved' outcome must be one of {', '.join(OUTCOMES)}")
+            r = r.get("id")
+        if not isinstance(r, str) or not ID_RE.match(r):
+            raise CliError("input 'resolved' must be a list of finding ids")
+        if r in seen or r in resolved:
+            continue
+        resolved.append(r)
+        if outcome:
+            outcomes[r] = outcome
     note = data.get("note") or ""
     if not isinstance(note, str):
         raise CliError("input 'note' must be a string")
-    return RoundInput(findings, resolved, " ".join(note.split()))
+    declined = []
+    raw_declined = data.get("declined", [])
+    if not isinstance(raw_declined, list):
+        raise CliError("input 'declined' must be a list")
+    for i, d in enumerate(raw_declined):
+        where = f"declined[{i}]"
+        if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not ID_RE.match(d["id"]):
+            raise CliError(f"{where} needs an id that matches {ID_RE.pattern}")
+        if d.get("severity") is not None and d["severity"] not in SEVERITIES:
+            raise CliError(f"{where}.severity must be one of {', '.join(SEVERITIES)}")
+        names, finder_sev = parse_found_by(d.get("found_by", []), where)
+        declined.append({"id": d["id"], "title": " ".join(str(d.get("title") or "").split()),
+                         "severity": d.get("severity"), "reason": " ".join(str(d.get("reason") or "").split()),
+                         "found_by": names, "finder_severity": finder_sev})
+    kind = data.get("kind") or "fix"
+    if kind not in KINDS:
+        raise CliError(f"input 'kind' must be one of {', '.join(KINDS)}")
+    reviews = data.get("reviews", [])
+    if not isinstance(reviews, list) or not all(isinstance(r, dict) and isinstance(r.get("model"), str)
+                                                for r in reviews):
+        raise CliError("input 'reviews' must be a list of objects with a \"model\"")
+    return RoundInput(findings, resolved, " ".join(note.split()), outcomes, declined, kind, reviews)
 
 
 # --------------------------------------------------------------------------- scoring
@@ -797,10 +862,173 @@ def split_repo(value: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
+# --------------------------------------------------------------------------- review records
+
+REVIEWER_RE = re.compile(r"^(.*?)\s*\(([^()]*)\)$")
+
+
+def norm_model(name: str) -> str:
+    """'GPT-6.2 Sol' and 'gpt-6.2-sol' both become 'gpt62sol'."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def parse_reviewers(text: str) -> list[tuple[str, str | None]]:
+    """'GPT-6.2 Sol (high), Claude Fable 5.2' -> [('GPT-6.2 Sol', 'high'), ('Claude Fable 5.2', None)]."""
+    out = []
+    for part in text.split(","):
+        part = " ".join(part.split())
+        if not part or part == "unknown":
+            continue
+        m = REVIEWER_RE.match(part)
+        out.append((m.group(1), m.group(2).strip() or None) if m else (part, None))
+    return out
+
+
+def record_name(repo: str, pr: int | None, branch: str | None) -> str:
+    stem = f"{repo}-pr{pr}" if pr is not None else f"{repo}-{branch}"
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.") + ".json"
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k: int, sha: str,
+                 score: int, reviewers: str, inp: RoundInput, sessions: list[dict], runs: list[str],
+                 when: str, source: str = "crossfire") -> dict:
+    """Add one round to a review record. Running the same round again replaces it."""
+    rec = dict(rec)
+    rec["repo"] = repo
+    rec["pr"] = pr
+    if branch:
+        rec["branch"] = branch
+    rec["record_version"] = 2
+
+    rounds = [r for r in rec.get("rounds") or [] if not (r.get("round") == k and r.get("head") == sha)]
+    entry: dict[str, Any] = {"round": k, "kind": inp.kind, "head": sha, "score": score,
+                             "reviewers": reviewers, "open": [f.id for f in inp.findings],
+                             "resolved": inp.resolved, "recorded_at": when, "source": source}
+    if inp.note:
+        entry["note"] = inp.note
+    if runs:
+        entry["runs"] = runs
+
+    # Token counts: each reviewer session found by run id is matched to a reviewer by model name.
+    by_model: dict[str, dict[str, int]] = {}
+    for sess in sessions:
+        key = norm_model(sess.get("model") or "")
+        tot = by_model.setdefault(key, dict.fromkeys(TOKEN_KEYS, 0))
+        for t in TOKEN_KEYS:
+            tot[t] += int(sess.get(t) or 0)
+    reviews = [r for r in rec.get("reviews") or []
+               if not (r.get("round") == k and r.get("source") in ("crossfire", "backfill"))]
+    listed = inp.reviews or [{"model": m, **({"effort": e} if e else {})} for m, e in parse_reviewers(reviewers)]
+    for r in listed:
+        model = " ".join(r["model"].split())
+        opts = dict(r.get("options") or {})
+        if r.get("effort"):
+            opts["effort"] = r["effort"]
+        review = {"round": k, "kind": r.get("kind") or inp.kind, "model": model, "options": opts}
+        for t in ("start", "end"):
+            if r.get(t):
+                review[t] = r[t]
+        tokens = r.get("tokens") or by_model.pop(norm_model(model), None)
+        if tokens:
+            review["tokens"] = tokens
+        review["source"] = source
+        reviews.append(review)
+    if by_model:
+        entry["unmatched_sessions"] = [{"model": s.get("model"), **{t: s.get(t) for t in TOKEN_KEYS}}
+                                       for s in sessions if norm_model(s.get("model") or "") in by_model]
+    rounds.append(entry)
+    rounds.sort(key=lambda r: (r.get("round") or 0, r.get("recorded_at") or ""))
+    rec["rounds"] = rounds
+    rec["reviews"] = sorted(reviews, key=lambda r: r.get("round") or 0)
+
+    findings = {f["id"]: dict(f) for f in rec.get("findings") or [] if isinstance(f, dict) and f.get("id")}
+
+    def add_finders(ent: dict, names: list[str], sev: dict[str, str]) -> None:
+        finders = [dict(x) for x in ent.get("finders") or []]
+        for m in names:
+            hit = next((x for x in finders if norm_model(x.get("model") or "") == norm_model(m)), None)
+            if hit is None:
+                finders.append({"model": m, "severity": sev.get(m)})
+            elif hit.get("severity") is None and sev.get(m):
+                hit["severity"] = sev[m]
+        ent["finders"] = finders
+
+    for f in inp.findings:
+        ent = findings.setdefault(f.id, {"id": f.id, "first_round": k})
+        ent.update({"claim": f.title, "file": f.file, "line": f.line, "final": f.severity,
+                    "outcome": "open", "last_round": k})
+        ent.pop("resolved_round", None)
+        add_finders(ent, f.found_by, f.finder_severity)
+    for rid in inp.resolved:
+        ent = findings.setdefault(rid, {"id": rid})
+        ent["outcome"] = inp.outcomes.get(rid) or (ent["outcome"] if ent.get("outcome") in OUTCOMES else "resolved")
+        ent["resolved_round"] = k
+    for d in inp.declined:
+        ent = findings.setdefault(d["id"], {"id": d["id"], "first_round": k})
+        if d["title"]:
+            ent["claim"] = d["title"]
+        if d["severity"]:
+            ent["final"] = d["severity"]
+        ent["outcome"] = "declined"
+        if d["reason"]:
+            ent["reason"] = d["reason"]
+        ent["resolved_round"] = k
+        add_finders(ent, d["found_by"], d["finder_severity"])
+    for ent in findings.values():
+        ent["unique"] = len(ent.get("finders") or []) == 1
+    rec["findings"] = list(findings.values())
+    last = rounds[-1]
+    rec["final_score"] = last["score"]
+    rec["final_head"] = last["head"]
+    rec["updated_at"] = when
+    return rec
+
+
+def write_record(path: Path, update) -> None:
+    """Read, update and atomically replace one record file."""
+    rec: dict = {}
+    if path.is_file():
+        rec = _load_json(path)
+    rec = update(rec)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | None, branch: str | None,
+                 sha: str, score: int, reviewers: str, inp: RoundInput, warnings: list[str],
+                 required: bool = False) -> str | None:
+    """Write the round to the config's record_dir. A failure is a warning, never a failed round."""
+    try:
+        cfg = cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"]
+        record_dir = cfg.get("record_dir")
+        if not record_dir:
+            if required:
+                raise CliError("the config sets no record_dir")
+            return None
+        runs = [r for r in getattr(args, "run", None) or [] if RUN_RE.match(r)]
+        sessions = find_run_sessions(runs, 48.0) if runs else []
+        path = Path(os.path.expanduser(str(record_dir))) / record_name(repo, pr, branch)
+        write_record(path, lambda rec: merge_record(
+            rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
+            reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso()))
+        return str(path)
+    except (CliError, OSError) as e:
+        if required:
+            raise CliError(f"could not write the review record: {e}") from None
+        warnings.append(f"could not write the review record: {e}")
+        return None
+
+
 # --------------------------------------------------------------------------- commands
 
 
-def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
+def read_round_args(args: argparse.Namespace) -> tuple[str, str, RoundInput, str]:
     owner, repo = split_repo(args.repo)
     if args.round < 1:
         raise CliError("--round must be 1 or more")
@@ -814,6 +1042,37 @@ def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         raise CliError(f"--input is not valid JSON: {e}") from None
     inp = load_round_input(data)
     reviewers = ", ".join(r.strip() for r in args.reviewers.split(",") if r.strip()) or "unknown"
+    return owner, repo, inp, reviewers
+
+
+def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
+    owner, repo, inp, reviewers = read_round_args(args)
+    res = post_round(args, auth, owner, repo, inp, reviewers)
+    path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=None, sha=res["sha"],
+                        score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"])
+    if path:
+        res["record"] = path
+    return res
+
+
+def cmd_record(args: argparse.Namespace) -> dict:
+    """Record a round without posting it (local mode, or a PR round recorded later)."""
+    owner, repo, inp, reviewers = read_round_args(args)
+    if (args.pr is None) == (args.branch is None):
+        raise CliError("give exactly one of --pr and --branch")
+    if args.pr is not None and args.pr < 1:
+        raise CliError("--pr must be 1 or more")
+    sha = args.head.lower()
+    score = compute_score(inp.findings)
+    warnings: list[str] = []
+    path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,
+                        reviewers=reviewers, inp=inp, warnings=warnings, required=True)
+    return {"status": "recorded", "round": args.round, "sha": sha, "score": score, "record": path,
+            "warnings": warnings}
+
+
+def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: str,
+               inp: RoundInput, reviewers: str) -> dict:
     auth = auth or resolve_auth(owner, repo)
     gh = auth.client
     base = f"/repos/{owner}/{repo}"
@@ -1092,7 +1351,20 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--round", required=True, type=int)
     r.add_argument("--reviewers", required=True)
     r.add_argument("--input", required=True)
-    r.add_argument("--run", action="append", default=[], help=argparse.SUPPRESS)  # old skill text; ignored
+    r.add_argument("--run", action="append", default=[],
+                   help="run id of this round's reviewer briefs; the review record gets their token counts")
+    r.add_argument("--repo-dir", default=".", help="folder inside the repo, for the config (default: .)")
+
+    rc = sub.add_parser("record", help="write a round to the review record without posting it")
+    rc.add_argument("--repo", required=True)
+    rc.add_argument("--pr", type=int)
+    rc.add_argument("--branch")
+    rc.add_argument("--head", required=True)
+    rc.add_argument("--round", required=True, type=int)
+    rc.add_argument("--reviewers", required=True)
+    rc.add_argument("--input", required=True)
+    rc.add_argument("--run", action="append", default=[])
+    rc.add_argument("--repo-dir", default=".")
 
     y = sub.add_parser("reply", help="reply in a finding thread from the user's account")
     y.add_argument("--repo", required=True)
@@ -1120,7 +1392,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         result = {"round": cmd_round, "reply": cmd_reply, "status": cmd_status, "tokens": cmd_tokens,
-                  "config": cmd_config}[args.command](args)
+                  "config": cmd_config, "record": cmd_record}[args.command](args)
     except CliError as e:
         print(f"crossfire: {e}", file=sys.stderr)
         return 1

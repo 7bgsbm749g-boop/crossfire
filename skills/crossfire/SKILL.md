@@ -231,9 +231,9 @@ approval: stop that reviewer, then start it again with the ledger.
 **Run id.** Give every round (fix or confirmation) one run id, for example
 `<repo>-pr<N>-r<K>-<4 random hex>` (`myapp-pr52-r2-7f3a`; letters, digits, `.`,
 `_`, `-`). Its line `Crossfire run: <run id>` is the **first line of every
-brief** in that round. `crossfire tokens` uses it to find the reviewers'
-session logs for the review records (step 6). Nothing about tokens goes on the
-PR.
+brief** in that round. Pass it to `crossfire round` (or `crossfire record`)
+as `--run <run id>`: the review record then gets each reviewer's token counts
+from its session log (step 6). Nothing about tokens goes on the PR.
 
 Round 1 brief (children get no history):
 
@@ -309,15 +309,20 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
 1. After you have checked the round's findings (step 3), write the open
    findings (new and carried over, with your final severities) and the ids
    resolved since the last round to a JSON file. Give each finding
-   `"found_by": ["<model name>", ...]` with its finders' display names (for
-   example `"GPT-6.2 Sol"`, `"Claude Fable 5.2"`). The mirror shows "Found by A
-   and B" under each finding. Then run
+   `"found_by": [{"model": "<model name>", "severity": "<what it said>"}, ...]`
+   with its finders' display names (for example `"GPT-6.2 Sol"`,
+   `"Claude Fable 5.2"`) and the severity each one gave. The mirror shows
+   "Found by A and B" under each finding. Give each resolved id its outcome:
+   `"resolved": [{"id": "S1", "outcome": "fixed"}]` (`fixed`, `declined` or
+   `disagree`). Put findings you declined as not-a-finding under `"declined"`
+   (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
+   mirrored. Add `"kind": "confirm"` for a P2 confirmation round. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
-   --round K --reviewers "<models with effort>" --input <file>`.
+   --round K --reviewers "<models with effort>" --run <run id> --input <file>`
+   from inside the repo.
    `--reviewers` names each reviewer of this round with its reasoning level
    (the config's `name` and `effort`), for example
    `"GPT-6.2 Sol (high), Claude Fable 5.2 (high)"`.
-   Leave out findings you declined as not-a-finding.
 2. Fix, commit and **push** the fixes.
 3. Answer each mirrored finding in its thread from the user's account:
    `crossfire reply --repo OWNER/REPO --pr N --finding ID --model "<your
@@ -412,16 +417,15 @@ levels, final score, every P0, fixed and declined findings with reasons
 mirror posted.
 
 **Review records (only when the config sets `record_dir`).** They let the
-user compare reviewer models over time. Write one JSON file per PR or local
-review to `<record_dir>/<repo>-pr<N>.json` (`<repo>-<branch>` for a local
-review). Put in it:
-- `reviews`: for each review, the round, its kind (`fix` or `confirm`), model,
-  options, start and end time, and its tokens: `crossfire tokens --run
-  <run id>` lists each reviewer session with its model and its input, cache
-  read, cache write and output tokens. Do not estimate.
-- `findings`: for each finding (including declined ones), the id, the claim,
-  the finders with the severity each one gave, your final severity, the outcome,
-  and `unique: true` when one model found it.
+user compare reviewer models over time. Do not write them by hand: every
+`crossfire round` adds its round to `<record_dir>/<repo>-pr<N>.json` (the
+reviewers, the findings with their finders and outcomes, the score, and the
+token counts of the `--run` sessions). The result shows the file as `record`;
+a write failure is only a warning. In local mode there is no mirror, so after
+step 3 of each round run `crossfire record` with the same arguments, but
+`--branch <branch>` instead of `--pr N` (file `<repo>-<branch>.json`). Every
+round must be recorded, including confirmation rounds and a round that only
+declines the last P2s.
 
 In the report, add one line per model: the P0/P1 count it found, its unique
 P0/P1 count, its P2 count, the P2s you declined, and its review time.

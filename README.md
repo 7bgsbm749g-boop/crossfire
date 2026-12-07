@@ -201,7 +201,9 @@ tool allowlist): reviewers must never edit your code.
 | `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. |
 
 `record_dir` (default `null`): a folder for one JSON record per reviewed PR
-(reviewers, findings, finders, tokens) to compare reviewer models over time.
+(rounds, scores, reviewers, findings with their finders and outcomes, tokens)
+to compare reviewer models over time. `crossfire round` writes it on every
+round; local reviews use `crossfire record`.
 
 ## GitHub App (optional, recommended)
 
@@ -254,7 +256,8 @@ and exits with status 1.
 
 ```sh
 crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
-  --round 2 --reviewers "GPT-6.2 Sol (high), Claude Fable 5.2 (high)" --input round-2.json
+  --round 2 --reviewers "GPT-6.2 Sol (high), Claude Fable 5.2 (high)" \
+  --run myapp-pr12-r2-7f3a --input round-2.json
 ```
 
 ```json
@@ -263,16 +266,24 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
     {"id": "S1", "severity": "P1", "file": "src/app.py", "line": 42,
      "title": "Token refresh races the retry loop",
      "body": "Markdown explanation and the fix.",
-     "found_by": ["GPT-6.2 Sol", "Claude Fable 5.2"]}
+     "found_by": [{"model": "GPT-6.2 Sol", "severity": "P0"}, "Claude Fable 5.2"]}
   ],
-  "resolved": ["S0"],
+  "resolved": [{"id": "S0", "outcome": "fixed"}],
+  "declined": [{"id": "S4", "title": "Signers file named 'conditional'", "severity": "P1",
+                "reason": "Invented input", "found_by": ["GPT-6.2 Sol"]}],
   "note": "One real race left; the rest is polish."
 }
 ```
 
-`findings` is every finding still open after the round (new and carried over);
-`resolved` lists the ids fixed since the last round; `note` is an optional
-one-line verdict. Each round posts exactly one score card ("Confidence Score:
+`findings` is every finding still open after the round (new and carried over).
+`found_by` entries are model names, or objects with the severity that model
+gave. `resolved` lists the ids closed since the last round, as plain ids or
+with an outcome (`fixed`, `declined`, `disagree`). `declined` (optional) holds
+findings you rejected as not-a-finding: they go to the review record only.
+`note` is an optional one-line verdict, and `"kind": "confirm"` marks a P2
+confirmation round. `--run` (optional, repeatable) is the round's run id; the
+review record gets the token counts of the reviewer sessions whose brief starts
+with `Crossfire run: <id>`. Each round posts exactly one score card ("Confidence Score:
 N/5", the open findings linked to their threads, "Resolved since last round",
 and a footer with the round, commit and reviewers):
 
@@ -285,7 +296,19 @@ Findings that already have a thread are linked, not posted again; findings
 outside the diff appear only in the card. A round with open findings dismisses
 the bot's earlier approval. The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
-that failed half way can simply run again.
+that failed half way can simply run again. When the config sets `record_dir`,
+the round is also added to the review record (see [`record`](#record)).
+
+### `record`
+
+```sh
+crossfire record --repo OWNER/REPO (--pr 12 | --branch feat/x) --head SHA \
+  --round 1 --reviewers "GPT-6.2 Sol (high)" [--run ID] --input round-1.json
+```
+
+Adds a round to `<record_dir>/<repo>-pr<N>.json` (or `<repo>-<branch>.json`)
+without posting anything. Same input as `round`. Use it for local reviews;
+`round` already records PR rounds. Running a round again replaces it.
 
 ### `reply`
 
@@ -323,7 +346,8 @@ crossfire tokens --run myapp-pr52-r2-7f3a [--run ...] [--since-hours 72]
 
 Finds the reviewer sessions whose brief starts with `Crossfire run: <id>` in the
 local Codex and Claude Code session logs, and prints each session's model and
-token counts. Used for `record_dir` records only; nothing about tokens is posted.
+token counts. `round` and `record` use the same lookup for `--run`; nothing
+about tokens is posted.
 
 ### Environment
 

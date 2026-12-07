@@ -22,6 +22,20 @@ ppr = importlib.util.module_from_spec(_spec)
 sys.modules["crossfire"] = ppr
 _loader.exec_module(ppr)
 
+_ISOLATED = tempfile.TemporaryDirectory()
+_ENV = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": _ISOLATED.name})
+
+
+def setUpModule():
+    # Never read the real user config: it may set record_dir and the tests would write there.
+    _ENV.start()
+
+
+def tearDownModule():
+    _ENV.stop()
+    _ISOLATED.cleanup()
+
+
 SHA = "a" * 40
 SHA2 = "b" * 40
 PATCH = "@@ -1,3 +1,4 @@\n line1\n-old\n+new2\n+new3\n line4\n@@ -20,2 +21,2 @@\n ctx21\n-gone\n+here22\n\\ No newline at end of file"
@@ -729,6 +743,114 @@ class TestConfig(Base):
     def test_badges_use_the_asset_base(self):
         self.assertTrue(ppr.ASSET_BASE.endswith("/assets/"))
         self.assertIn(ppr.ASSET_BASE + "badges/p0.svg", ppr.badge("P0"))
+
+
+class TestRecord(Base):
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.tmp.name) / "user"
+        self.user.mkdir()
+        self.records = Path(self.tmp.name) / "records"
+        (self.user / "config.json").write_text(json.dumps({"record_dir": str(self.records)}), encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def load(self, name="r-pr1.json"):
+        return json.loads((self.records / name).read_text(encoding="utf-8"))
+
+    def test_no_record_dir_writes_nothing(self):
+        (self.user / "config.json").write_text("{}", encoding="utf-8")
+        res = self.run_round(FakeGitHub(), {"findings": [F()]})
+        self.assertNotIn("record", res)
+        self.assertFalse(self.records.exists())
+
+    def test_round_writes_and_merges_the_record(self):
+        gh = FakeGitHub()
+        f1 = F("S1", "P1")
+        f1["found_by"] = [{"model": "Model A", "severity": "P0"}, "Model B"]
+        f2 = F("S2", "P2", line=3)
+        f2["found_by"] = ["Model B"]
+        res = self.run_round(gh, {"findings": [f1, f2], "declined": [
+            {"id": "S3", "title": "Invented input", "severity": "P1", "reason": "not reachable",
+             "found_by": [{"model": "Model A", "severity": "P1"}]}]})
+        self.assertEqual(res["record"], str(self.records / "r-pr1.json"))
+        rec = self.load()
+        self.assertEqual((rec["repo"], rec["pr"], rec["final_score"]), ("o/r", 1, 3))
+        self.assertEqual([(r["round"], r["model"], r["options"]) for r in rec["reviews"]],
+                         [(1, "Model A", {}), (1, "Model B", {})])
+        by = {f["id"]: f for f in rec["findings"]}
+        self.assertEqual(by["S1"]["finders"], [{"model": "Model A", "severity": "P0"},
+                                               {"model": "Model B", "severity": None}])
+        self.assertEqual((by["S1"]["final"], by["S1"]["outcome"], by["S1"]["unique"]), ("P1", "open", False))
+        self.assertTrue(by["S2"]["unique"])
+        self.assertEqual((by["S3"]["outcome"], by["S3"]["reason"]), ("declined", "not reachable"))
+
+        # Round 2: S1 fixed, S2 still open; running the same round twice keeps one entry.
+        data = {"findings": [f2], "resolved": [{"id": "S1", "outcome": "fixed"}], "kind": "fix"}
+        self.run_round(gh, data, k=2, head=SHA2)
+        self.run_round(gh, data, k=2, head=SHA2)
+        rec = self.load()
+        self.assertEqual([(r["round"], r["score"]) for r in rec["rounds"]], [(1, 3), (2, 4)])
+        self.assertEqual(len(rec["reviews"]), 4)
+        by = {f["id"]: f for f in rec["findings"]}
+        self.assertEqual((by["S1"]["outcome"], by["S1"]["resolved_round"]), ("fixed", 2))
+        self.assertEqual(by["S1"]["finders"][0]["severity"], "P0")
+        self.assertEqual(rec["final_head"], SHA2)
+
+    def test_keeps_older_hand_written_entries(self):
+        self.records.mkdir()
+        (self.records / "r-pr1.json").write_text(json.dumps({
+            "repo": "o/r", "pr": 1, "reviews": [{"round": 1, "kind": "fix", "model": "old"}],
+            "findings": [{"id": "S0", "claim": "x", "finders": [], "final": "P2", "outcome": "fixed"}]}),
+            encoding="utf-8")
+        self.run_round(FakeGitHub(), {"findings": [], "resolved": ["S0"]}, k=2)
+        rec = self.load()
+        self.assertEqual(rec["reviews"][0]["model"], "old")
+        self.assertEqual({f["id"]: f["outcome"] for f in rec["findings"]}, {"S0": "fixed"})
+        self.assertEqual(rec["final_score"], 5)
+
+    def test_parse_reviewers_and_tokens_match(self):
+        self.assertEqual(ppr.parse_reviewers("GPT-6.2 Sol (high), Claude Fable 5.2, unknown"),
+                         [("GPT-6.2 Sol", "high"), ("Claude Fable 5.2", None)])
+        inp = ppr.load_round_input({"findings": []})
+        rec = ppr.merge_record({}, repo="o/r", pr=1, branch=None, k=1, sha=SHA, score=5,
+                               reviewers="GPT-6.2 Sol (high), Claude Fable 5.2 (max)", inp=inp,
+                               sessions=[{"model": "gpt-6.2-sol", "input": 5, "output": 1},
+                                         {"model": "claude-fable-5-2", "input": 2, "cache_read": 9},
+                                         {"model": "other-model", "input": 1}],
+                               runs=["x-r1-abcd"], when="t")
+        tokens = {r["model"]: r.get("tokens") for r in rec["reviews"]}
+        self.assertEqual(tokens["GPT-6.2 Sol"]["input"], 5)
+        self.assertEqual(tokens["Claude Fable 5.2"]["cache_read"], 9)
+        self.assertEqual(rec["reviews"][1]["options"], {"effort": "max"})
+        self.assertEqual(rec["rounds"][0]["unmatched_sessions"][0]["model"], "other-model")
+
+    def test_record_command_for_local_mode(self):
+        inp = self.write("in.json", {"findings": [F(sev="P2")]})
+        ns = lambda **kw: argparse.Namespace(**{"repo": "o/my.repo", "pr": None, "branch": "feat/x", "head": SHA,
+                                               "round": 1, "reviewers": "Model A (high)", "input": inp,
+                                               "run": [], "repo_dir": ".", **kw})
+        res = ppr.cmd_record(ns())
+        self.assertEqual((res["score"], Path(res["record"]).name), (4, "my.repo-feat-x.json"))
+        with self.assertRaises(ppr.CliError):
+            ppr.cmd_record(ns(pr=3))
+        (self.user / "config.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ppr.CliError):
+            ppr.cmd_record(ns())
+
+    def test_unwritable_record_is_a_warning(self):
+        self.records.write_text("not a folder", encoding="utf-8")
+        res = self.run_round(FakeGitHub(), {"findings": []})
+        self.assertEqual(res["status"], "posted")
+        self.assertTrue(any("review record" in w for w in res["warnings"]))
+
+    def test_bad_record_input(self):
+        for bad in ({"resolved": [{"id": "S1", "outcome": "maybe"}]}, {"kind": "other"},
+                    {"declined": [{"title": "no id"}]}, {"reviews": [{"effort": "high"}]},
+                    {"findings": [dict(F(), found_by=[{"model": "A", "severity": "P5"}])]}):
+            with self.assertRaises(ppr.CliError):
+                ppr.load_round_input(bad)
 
 
 class TestMain(Base):
