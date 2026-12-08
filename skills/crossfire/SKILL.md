@@ -350,7 +350,10 @@ Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
 severity each one gave. A finding from CI or from you has no reviewer finder;
 note its source. Never guess usage numbers.
 
-Re-run checks and `git diff --shortstat <base>` after fixes.
+After fixes, re-run the checks that cover the fixed code (typecheck and the related
+tests) and `git diff --shortstat <base>`. Do not re-run full test suites, benchmarks
+or simulations after each round unless the project's own rules ask for it: numbers
+measured on an earlier commit stay valid unless a fix changes the measured work.
 
 ## 4. Mirror the round (PR mode only)
 
