@@ -62,6 +62,8 @@ class FakeGitHub(ppr.Client):
         self.dismissals: list[tuple[int, dict]] = []
         self.next_id = 100
         self.refuse_approve = False
+        self.compare: dict[tuple[str, str], int] = {}   # (from sha, to sha) -> changed lines in src/app.py
+        self.lockfile_lines = 0
 
     def _id(self):
         self.next_id += 1
@@ -82,6 +84,13 @@ class FakeGitHub(ppr.Client):
             c["html_url"] = f"https://gh/pr/1#issuecomment-{c['id']}"
             self.issue_comments.append(c)
             return c
+        m = re.fullmatch(rf"{self.base}/compare/([0-9a-f]+)\.\.\.([0-9a-f]+)", clean)
+        if method == "GET" and m:
+            if (m.group(1), m.group(2)) not in self.compare:
+                raise ppr.ApiError(404, "Not Found")
+            return {"files": [{"filename": "src/app.py", "additions": self.compare[(m.group(1), m.group(2))],
+                               "deletions": 0},
+                              {"filename": "web/package-lock.json", "additions": self.lockfile_lines, "deletions": 0}]}
         if method == "GET" and clean == f"{pr}/files":
             return list(self.files) if page == 1 else []
         if method == "GET" and clean == f"{pr}/reviews":
@@ -167,9 +176,10 @@ class Base(unittest.TestCase):
         p.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
         return str(p)
 
-    def run_round(self, gh, data, k=1, head=SHA, auth_mode="app", login="bot[bot]"):
-        args = argparse.Namespace(repo="o/r", pr=1, head=head, round=k, reviewers="Model A, Model B",
-                                  input=self.write(f"in{k}.json", data))
+    def run_round(self, gh, data, k=1, head=SHA, auth_mode="app", login="bot[bot]", **kw):
+        args = argparse.Namespace(**{"repo": "o/r", "pr": 1, "head": head, "round": k,
+                                     "reviewers": "Model A, Model B", "input": self.write(f"in{k}.json", data),
+                                     **kw})
         auth = ppr.Auth(gh, auth_mode, login, "App not installed on o/r" if auth_mode == "gh" else "")
         return ppr.cmd_round(args, auth)
 
@@ -851,6 +861,127 @@ class TestRecord(Base):
                     {"findings": [dict(F(), found_by=[{"model": "A", "severity": "P5"}])]}):
             with self.assertRaises(ppr.CliError):
                 ppr.load_round_input(bad)
+
+
+SHA3 = "c" * 40
+
+
+class TestCoverage(Base):
+    """A 5/5 approval needs every round 1 reviewer to have reviewed the final code."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh = FakeGitHub()
+        self.run_round(self.gh, {"findings": [F()]}, reviewers="Model A (high), Model B (high)")
+
+    def posted(self):
+        return len(self.gh.reviews) + len(self.gh.issue_comments)
+
+    def test_footer_roles_round_trip(self):
+        body = ppr.render_round_comment(k=3, sha=SHA, score=5, note="", reviewers="A (high)", findings=[],
+                                        links={}, inline=set(), resolved=[], resolved_info={},
+                                        confirmers="C (high)", coverage="B (max)")
+        self.assertIn("reviewed by A (high) · coverage review by B (max) · confirmed by C (high) · crossfire", body)
+        self.assertEqual(ppr.parse_footer(body), {"reviewed": ["A"], "coverage": ["B"], "confirmed": ["C"]})
+        old = "<sub>Round 1 · `aaaaaaa` · reviewed by A (high), B (high) · crossfire</sub><br>\n<sub>Tokens</sub>"
+        self.assertEqual(ppr.parse_footer(old)["reviewed"], ["A", "B"])
+
+    def test_small_change_missed_is_fine(self):
+        self.gh.compare[(SHA, SHA2)] = 150
+        self.gh.lockfile_lines = 5000   # lockfiles never count
+        res = self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A")
+        self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (5, "APPROVE", []))
+
+    def test_large_change_missed_blocks_approval(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        before = self.posted()
+        with self.assertRaises(ppr.CliError) as e:
+            self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A")
+        self.assertIn("Model B has not reviewed 250 changed lines since round 1", str(e.exception))
+        self.assertEqual(self.posted(), before)   # nothing posted
+
+    def test_gap_is_reported_before_approval_and_a_coverage_review_clears_it(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        res = self.run_round(self.gh, {"findings": [F("S2")], "resolved": ["S1"]}, k=2, head=SHA2,
+                             reviewers="Model A")
+        self.assertEqual(res["score"], 3)
+        self.assertEqual([(g["reviewer"], g["changed_lines"], g["since_sha"], g["missed_rounds"])
+                          for g in res["coverage_gaps"]], [("Model B", 250, SHA, [2])])
+        # Fix round 3 by Model A only, plus Model B catching up on everything since round 1.
+        self.gh.compare[(SHA2, SHA3)] = 40
+        res = self.run_round(self.gh, {"findings": [], "resolved": ["S2"]}, k=3, head=SHA3,
+                             reviewers="Model A (high)", coverage="Model B (high)")
+        self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (5, "APPROVE", []))
+        self.assertIn("coverage review by Model B (high)", self.gh.reviews[-1]["body"])
+
+    def test_coverage_review_on_the_same_head(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        self.run_round(self.gh, {"findings": [F(sev="P2")], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A")
+        res = self.run_round(self.gh, {"findings": [], "resolved": ["S1"], "kind": "confirm"}, k=3, head=SHA2,
+                             reviewers="Model A", coverage="Model B")
+        self.assertEqual(res["event"], "APPROVE")
+
+    def test_a_fix_round_review_does_not_clear_an_earlier_gap(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        self.gh.compare[(SHA2, SHA3)] = 10
+        self.run_round(self.gh, {"findings": [F("S2")], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A")
+        with self.assertRaises(ppr.CliError):
+            self.run_round(self.gh, {"findings": [], "resolved": ["S2"]}, k=3, head=SHA3,
+                           reviewers="Model A, Model B")
+
+    def test_confirmers_do_not_count_as_review(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        self.run_round(self.gh, {"findings": [F(sev="P2")], "resolved": ["S1"]}, k=2, head=SHA2,
+                       reviewers="Model A, Model B")
+        self.gh.compare[(SHA2, SHA3)] = 300
+        # The old way: a confirmation round lists its confirmers in --reviewers with kind "confirm".
+        with self.assertRaises(ppr.CliError) as e:
+            self.run_round(self.gh, {"findings": [], "resolved": ["S1"], "kind": "confirm"}, k=3, head=SHA3,
+                           reviewers="Model A")
+        self.assertIn("Model A has not reviewed 300", str(e.exception))
+        self.assertIn("Model B has not reviewed 300", str(e.exception))
+
+    def test_accept_stale_approves_and_says_so(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        res = self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A",
+                             accept_stale="The user chose to stop.")
+        self.assertEqual(res["event"], "APPROVE")
+        body = self.gh.reviews[-1]["body"]
+        self.assertIn("Approved without a final review by every round 1 reviewer", body)
+        self.assertIn("Model B has not reviewed 250 changed lines since round 1", body)
+        self.assertIn("Reason: The user chose to stop.", body)
+
+    def test_unknown_size_counts_as_a_gap(self):
+        res = self.run_round(self.gh, {"findings": [F("S2")]}, k=2, head=SHA2, reviewers="Model A")
+        self.assertEqual(res["coverage_gaps"][0]["changed_lines"], None)
+
+    def test_status_lists_gaps(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        self.run_round(self.gh, {"findings": [F("S2")], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A")
+        res = ppr.cmd_status(argparse.Namespace(repo="o/r", pr=1), self.gh)
+        self.assertEqual([g["reviewer"] for g in res["coverage_gaps"]], ["Model B"])
+
+    def test_limit_comes_from_the_config(self):
+        user = Path(self.tmp.name) / "user"
+        user.mkdir()
+        (user / "config.json").write_text(json.dumps({"limits": {"new_change_lines": 300}}), encoding="utf-8")
+        self.gh.compare[(SHA, SHA2)] = 250
+        with mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(user)}):
+            res = self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2,
+                                 reviewers="Model A")
+        self.assertEqual(res["event"], "APPROVE")
+
+    def test_record_lists_roles(self):
+        user = Path(self.tmp.name) / "user2"
+        user.mkdir()
+        rec_dir = Path(self.tmp.name) / "rec"
+        (user / "config.json").write_text(json.dumps({"record_dir": str(rec_dir)}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(user)}):
+            self.run_round(self.gh, {"findings": [F(sev="P2")], "resolved": ["S1"]}, k=2, head=SHA,
+                           reviewers="Model A (high)", coverage="Model B (max)", confirmers="Model C")
+        rec = json.loads((rec_dir / "r-pr1.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r["model"], r["kind"]) for r in rec["reviews"] if r["round"] == 2],
+                         [("Model A", "fix"), ("Model B", "coverage"), ("Model C", "confirm")])
 
 
 class TestMain(Base):

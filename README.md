@@ -68,7 +68,12 @@ next step (see [Roadmap](#roadmap)).
 5. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
    on the code that changed. When only P2s are left, one confirmation round
    checks the P2 fixes.
-6. **Done** at 5/5 (the bot approves), or when you decide at a checkpoint:
+6. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
+   lines (it sat out rounds while the fixes grew) gets one coverage review of
+   everything since it last looked, run alongside the next round. The bot
+   refuses to approve until then, so a 5/5 means the whole panel reviewed the
+   code that merges.
+7. **Done** at 5/5 (the bot approves), or when you decide at a checkpoint:
    continue, merge with follow-ups, or rethink the design.
 
 After every round the agent shows you a status card: the goal, the state before
@@ -194,7 +199,7 @@ tool allowlist): reviewers must never edit your code.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `sensitive_lines` | 400 | Changed lines above which a change counts as sensitive. |
-| `new_change_lines` | 200 | A fix larger than this gets the full round 1 panel again. |
+| `new_change_lines` | 200 | Changed lines a round 1 reviewer may miss before it needs a coverage review; no approval until then. |
 | `checkpoint_every` | 4 | Ask you whether to continue every N fix rounds. There is no hard cap. |
 | `convergence_guard` | 3 | Rounds in a row of fixing the previous fix before the agent questions the design with you. |
 | `same_weakness` | 2 | Fix rounds on one weakness before the approach must change. |
@@ -281,7 +286,10 @@ gave. `resolved` lists the ids closed since the last round, as plain ids or
 with an outcome (`fixed`, `declined`, `disagree`). `declined` (optional) holds
 findings you rejected as not-a-finding: they go to the review record only.
 `note` is an optional one-line verdict, and `"kind": "confirm"` marks a P2
-confirmation round. `--run` (optional, repeatable) is the round's run id; the
+confirmation round. `--reviewers` lists who reviewed this round's change,
+`--coverage` who reviewed everything since they last looked (coverage review),
+and `--confirmers` who only checked named fixes; the card footer shows all
+three. `--run` (optional, repeatable) is the round's run id; the
 review record gets the token counts of the reviewer sessions whose brief starts
 with `Crossfire run: <id>`. Each round posts exactly one score card ("Confidence Score:
 N/5", the open findings linked to their threads, "Resolved since last round",
@@ -294,7 +302,15 @@ and a footer with the round, commit and reviewers):
 
 Findings that already have a thread are linked, not posted again; findings
 outside the diff appear only in the card. A round with open findings dismisses
-the bot's earlier approval. The command is idempotent: hidden
+the bot's earlier approval.
+
+Every result lists `coverage_gaps`: round 1 reviewers that have not reviewed
+more than `new_change_lines` changed lines of this head (lockfiles excluded),
+counted from the rounds they were not in, with the commit they last reviewed.
+A 5/5 round with a gap is refused and posts nothing. `--accept-stale REASON`
+approves anyway and puts the gap and the reason on the card.
+
+The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
 that failed half way can simply run again. When the config sets `record_dir`,
 the round is also added to the review record (see [`record`](#record)).
@@ -326,8 +342,8 @@ the model, and resolves the thread with `--resolve`.
 crossfire status --repo OWNER/REPO --pr 12
 ```
 
-The bot's finding threads, open ids, every round with its score, and the latest
-round.
+The bot's finding threads, open ids, every round with its score, the latest
+round, and the current `coverage_gaps`.
 
 ### `config`
 

@@ -44,6 +44,11 @@ REVIEW_MARKER_RE = re.compile(r"<!-- crossfire:review:(\d+):([0-9a-f]{40}) -->")
 FINDING_MARKER_RE = re.compile(r"<!-- crossfire:finding:([A-Za-z0-9][A-Za-z0-9_.\-]{0,63}) -->")
 SCORE_RE = re.compile(r"Confidence Score: (\d)/5")
 TITLE_RE = re.compile(r"\*\*(.+?)\*\*")
+FOOTER_RE = re.compile(r"<sub>Round (\d+) · `[0-9a-f]{7,40}` · (.+?) · crossfire</sub>")
+# Generated files that never count as changed lines for review coverage.
+LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
+             "Cargo.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "go.sum", "composer.lock", "Gemfile.lock",
+             "flake.lock", "packages.lock.json"}
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
@@ -121,7 +126,7 @@ class RoundInput:
 
 
 OUTCOMES = ("fixed", "declined", "disagree")
-KINDS = ("fix", "confirm")
+KINDS = ("fix", "confirm", "coverage")
 
 
 def parse_found_by(value: Any, where: str) -> tuple[list[str], dict[str, str]]:
@@ -329,10 +334,39 @@ def render_inline(f: Finding, k: int, prefix: str = "") -> str:
     return "\n\n".join(parts)
 
 
+FOOTER_ROLES = (("reviewed", "reviewed by "), ("coverage", "coverage review by "), ("confirmed", "confirmed by "))
+
+
+def footer_people(reviewers: str, confirmers: str = "", coverage: str = "") -> str:
+    """Who reviewed the round's change, who reviewed everything since they last saw the code
+    (coverage review), and who only checked named fixes (confirmation)."""
+    parts = []
+    if reviewers or not (confirmers or coverage):
+        parts.append(f"reviewed by {reviewers or 'unknown'}")
+    if coverage:
+        parts.append(f"coverage review by {coverage}")
+    if confirmers:
+        parts.append(f"confirmed by {confirmers}")
+    return " · ".join(parts)
+
+
+def parse_footer(body: str | None) -> dict[str, list[str]]:
+    """Reviewer names (without effort) of a round card, by role: reviewed, coverage, confirmed."""
+    out: dict[str, list[str]] = {role: [] for role, _ in FOOTER_ROLES}
+    m = FOOTER_RE.search(body or "")
+    if m:
+        for part in m.group(2).split(" · "):
+            for role, label in FOOTER_ROLES:
+                if part.startswith(label):
+                    out[role] += [n for n, _ in parse_reviewers(part[len(label):])]
+    return out
+
+
 def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: str,
                          findings: list[Finding], links: dict[str, str], inline: set[str],
                          resolved: list[str], resolved_info: dict[str, dict],
-                         prefix: str = "") -> str:
+                         prefix: str = "", confirmers: str = "", coverage: str = "",
+                         coverage_note: str = "") -> str:
     out = [prefix + f"### Confidence Score: {score}/5"]
     if note:
         out.append(note)
@@ -366,7 +400,9 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             label = f"{rid} · {md_text(title)}" if title else rid
             rows.append(f"- ✅ [{label}]({info['url']})" if info.get("url") else f"- ✅ {label}")
         out.append("\n".join(rows))
-    out.append(f"<sub>Round {k} · `{sha[:7]}` · reviewed by {reviewers} · crossfire</sub>\n"
+    if coverage_note:
+        out.append(coverage_note)
+    out.append(f"<sub>Round {k} · `{sha[:7]}` · {footer_people(reviewers, confirmers, coverage)} · crossfire</sub>\n"
                f"{round_marker(k, sha)}")
     return "\n\n".join(out)
 
@@ -846,13 +882,89 @@ def round_comments(client: Client, owner: str, repo: str, pr: int) -> list[dict]
         mk = parse_round_marker(c.get("body"))
         if mk:
             rounds.append({"round": mk[0], "sha": mk[1], "url": c.get("html_url"), "id": c.get("id"),
-                           "score": parse_score(c.get("body")), "created_at": c.get("created_at")})
+                           "score": parse_score(c.get("body")), "created_at": c.get("created_at"),
+                           **parse_footer(c.get("body"))})
     for r in client.paginate(f"/repos/{owner}/{repo}/pulls/{pr}/reviews"):
         mk = parse_round_marker(r.get("body"))
         if mk:
             rounds.append({"round": mk[0], "sha": mk[1], "url": r.get("html_url"), "id": r.get("id"),
-                           "score": parse_score(r.get("body")), "created_at": r.get("submitted_at")})
+                           "score": parse_score(r.get("body")), "created_at": r.get("submitted_at"),
+                           **parse_footer(r.get("body"))})
     return rounds
+
+
+# --------------------------------------------------------------------------- review coverage
+
+
+def changed_lines(gh: Client, base: str, a: str, b: str) -> int | None:
+    """Added plus deleted lines from commit a to commit b (lockfiles excluded); None if GitHub cannot compare."""
+    if a == b:
+        return 0
+    try:
+        res = gh.request("GET", f"{base}/compare/{a}...{b}")
+    except CliError:
+        return None
+    return sum(int(f.get("additions") or 0) + int(f.get("deletions") or 0)
+               for f in (res or {}).get("files") or [] if Path(f.get("filename") or "").name not in LOCKFILES)
+
+
+def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current: dict | None = None) -> list[dict]:
+    """Round 1 reviewers that have not reviewed more than `limit` changed lines of the latest head.
+
+    A reviewer covers a round's change (from the previous round's head to this round's head) when it
+    is listed as "reviewed by" on that round. A coverage review covers everything up to that round's
+    head. Confirmation-only reviewers cover nothing."""
+    seq = sorted(cards, key=lambda r: (r["round"], r.get("created_at") or ""))
+    if current:
+        seq = [r for r in seq if not (r["round"] == current["round"] and r["sha"] == current["sha"])] + [current]
+    first = next((r for r in seq if r["round"] == 1), None)
+    if first is None:
+        return []
+    later = seq[seq.index(first) + 1:]
+    cache: dict[tuple[str, str], int | None] = {}
+    gaps = []
+    for name in dict.fromkeys(first.get("reviewed") or []):
+        key = norm_model(name)
+        prev_sha, prev_round = first["sha"], first["round"]
+        missed = []
+        for r in later:
+            if key in {norm_model(n) for n in r.get("coverage") or []}:
+                missed = []
+                prev_sha, prev_round = r["sha"], r["round"]
+                continue
+            if r["sha"] == prev_sha:
+                continue
+            if key not in {norm_model(n) for n in r.get("reviewed") or []}:
+                pair = (prev_sha, r["sha"])
+                if pair not in cache:
+                    cache[pair] = changed_lines(gh, base, *pair)
+                missed.append({"round": r["round"], "from_round": prev_round, "from": prev_sha, "lines": cache[pair]})
+            prev_sha, prev_round = r["sha"], r["round"]
+        if not missed:
+            continue
+        unknown = any(m["lines"] is None for m in missed)
+        total = sum(m["lines"] or 0 for m in missed)
+        if unknown or total > limit:
+            gaps.append({"reviewer": name, "changed_lines": None if unknown else total,
+                         "since_round": missed[0]["from_round"], "since_sha": missed[0]["from"],
+                         "missed_rounds": [m["round"] for m in missed]})
+    return gaps
+
+
+def gap_text(g: dict) -> str:
+    n = "an unknown number of" if g["changed_lines"] is None else str(g["changed_lines"])
+    rounds = ", ".join(str(r) for r in g["missed_rounds"])
+    return (f"{g['reviewer']} has not reviewed {n} changed lines since round {g['since_round']} "
+            f"(`{g['since_sha'][:7]}`; missed round{'s' if len(g['missed_rounds']) > 1 else ''} {rounds})")
+
+
+def coverage_limit(args: argparse.Namespace, warnings: list[str]) -> int:
+    try:
+        cfg = cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"]
+        return int((cfg.get("limits") or {}).get("new_change_lines") or 200)
+    except CliError as e:
+        warnings.append(f"could not read the config ({e}); review coverage uses 200 lines")
+        return 200
 
 
 def split_repo(value: str) -> tuple[str, str]:
@@ -895,7 +1007,7 @@ def now_iso() -> str:
 
 def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k: int, sha: str,
                  score: int, reviewers: str, inp: RoundInput, sessions: list[dict], runs: list[str],
-                 when: str, source: str = "crossfire") -> dict:
+                 when: str, source: str = "crossfire", confirmers: str = "", coverage: str = "") -> dict:
     """Add one round to a review record. Running the same round again replaces it."""
     rec = dict(rec)
     rec["repo"] = repo
@@ -907,6 +1019,8 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
     rounds = [r for r in rec.get("rounds") or [] if not (r.get("round") == k and r.get("head") == sha)]
     entry: dict[str, Any] = {"round": k, "kind": inp.kind, "head": sha, "score": score,
                              "reviewers": reviewers, "open": [f.id for f in inp.findings],
+                             **({"confirmers": confirmers} if confirmers else {}),
+                             **({"coverage": coverage} if coverage else {}),
                              "resolved": inp.resolved, "recorded_at": when, "source": source}
     if inp.note:
         entry["note"] = inp.note
@@ -922,7 +1036,11 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
             tot[t] += int(sess.get(t) or 0)
     reviews = [r for r in rec.get("reviews") or []
                if not (r.get("round") == k and r.get("source") in ("crossfire", "backfill"))]
-    listed = inp.reviews or [{"model": m, **({"effort": e} if e else {})} for m, e in parse_reviewers(reviewers)]
+    listed = inp.reviews or [
+        {"model": m, "kind": kind, **({"effort": e} if e else {})}
+        for text, kind in ((reviewers, "fix" if inp.kind == "confirm" else inp.kind),
+                           (coverage, "coverage"), (confirmers, "confirm"))
+        for m, e in parse_reviewers(text)]
     for r in listed:
         model = " ".join(r["model"].split())
         opts = dict(r.get("options") or {})
@@ -1016,7 +1134,8 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
         path = Path(os.path.expanduser(str(record_dir))) / record_name(repo, pr, branch)
         write_record(path, lambda rec: merge_record(
             rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
-            reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso()))
+            reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
+            confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or ""))
         return str(path)
     except (CliError, OSError) as e:
         if required:
@@ -1041,7 +1160,15 @@ def read_round_args(args: argparse.Namespace) -> tuple[str, str, RoundInput, str
     except ValueError as e:
         raise CliError(f"--input is not valid JSON: {e}") from None
     inp = load_round_input(data)
-    reviewers = ", ".join(r.strip() for r in args.reviewers.split(",") if r.strip()) or "unknown"
+    clean = lambda v: ", ".join(r.strip() for r in (v or "").split(",") if r.strip())
+    reviewers, confirmers = clean(args.reviewers), clean(getattr(args, "confirmers", ""))
+    coverage = clean(getattr(args, "coverage", ""))
+    if inp.kind == "confirm" and not confirmers:
+        # A confirmation round's reviewers only checked named fixes: they did not review the code.
+        reviewers, confirmers = "", reviewers
+    if not (reviewers or confirmers or coverage):
+        reviewers = "unknown"
+    args.confirmers, args.coverage = confirmers, coverage
     return owner, repo, inp, reviewers
 
 
@@ -1087,7 +1214,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         warnings.append(f"PR head is {pull['head']['sha'][:7]}, not {sha[:7]}")
 
     # Idempotency: the round comment is written last, so its marker means "done".
-    for c in round_comments(gh, owner, repo, args.pr):
+    cards = round_comments(gh, owner, repo, args.pr)
+    for c in cards:
         if c["round"] == k and c["sha"] == sha:
             threads = finding_threads(gh, owner, repo, args.pr)
             return {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
@@ -1097,6 +1225,25 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
 
     score = compute_score(inp.findings)
     event = review_event(score)
+    confirmers = getattr(args, "confirmers", "") or ""
+    coverage = getattr(args, "coverage", "") or ""
+
+    # Review coverage: every round 1 reviewer must have reviewed the final code, except at most
+    # new_change_lines changed lines. A 5/5 round is refused until then (or the user accepts it).
+    current = {"round": k, "sha": sha, "created_at": "\uffff",
+               "reviewed": [n for n, _ in parse_reviewers(reviewers)],
+               "coverage": [n for n, _ in parse_reviewers(coverage)]}
+    gaps = coverage_gaps(gh, base, cards, coverage_limit(args, warnings), current)
+    coverage_note = ""
+    if gaps and score == 5:
+        reason = " ".join((getattr(args, "accept_stale", None) or "").split())
+        if not reason:
+            raise CliError("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
+                           + ". Run a coverage review with each of them on `git diff <since sha>..HEAD`"
+                           " and list them in --coverage, or pass --accept-stale REASON if the user"
+                           " agrees to approve without it.")
+        coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
+                         + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
     threads = finding_threads(gh, owner, repo, args.pr)
     diff = diff_line_map(gh.paginate(f"{base}/pulls/{args.pr}/files"))
 
@@ -1124,7 +1271,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         # A clean round: the score comment IS the approval (one review, no separate comment).
         body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                     findings=inp.findings, links=links, inline=inline,
-                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix())
+                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                                    confirmers=confirmers, coverage=coverage, coverage_note=coverage_note)
         body += "\n" + review_marker(k, sha)
         payload = {"commit_id": sha, "event": "APPROVE", "comments": [], "body": body}
         try:
@@ -1141,7 +1289,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         return {
             "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": event,
             "comment_url": url, "review_url": url, "findings": [],
-            "resolved": inp.resolved, "dismissed_reviews": [], "warnings": warnings,
+            "resolved": inp.resolved, "dismissed_reviews": [], "coverage_gaps": gaps, "warnings": warnings,
         }
 
     pending = existing_review if (existing_review or {}).get("state") == "PENDING" else None
@@ -1162,7 +1310,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
         body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                     findings=inp.findings, links=links, inline=inline,
-                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix())
+                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                                    confirmers=confirmers, coverage=coverage, coverage_note=coverage_note)
         body += "\n" + review_marker(k, sha)
         res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
                          {"event": "COMMENT", "body": body})
@@ -1173,7 +1322,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
                           "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
                          for f in inp.findings],
-            "resolved": inp.resolved, "dismissed_reviews": dismissed, "warnings": warnings,
+            "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps,
+            "warnings": warnings,
         }
     if existing_review is not None:
         # A review from an older version of this script, whose round comment was never posted.
@@ -1182,7 +1332,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
     body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                 findings=inp.findings, links=links, inline=inline,
-                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix())
+                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                                confirmers=confirmers, coverage=coverage, coverage_note=coverage_note)
     comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
     return {
         "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
@@ -1191,7 +1342,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
                       "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
                      for f in inp.findings],
-        "resolved": inp.resolved, "dismissed_reviews": dismissed, "warnings": warnings,
+        "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps,
+        "warnings": warnings,
     }
 
 
@@ -1248,6 +1400,8 @@ def cmd_status(args: argparse.Namespace, client: Client | None = None) -> dict:
     threads = finding_threads(client, owner, repo, args.pr)
     rounds = round_comments(client, owner, repo, args.pr)
     latest = max(rounds, key=lambda r: (r["round"], r["created_at"] or "")) if rounds else None
+    warnings: list[str] = []
+    gaps = coverage_gaps(client, f"/repos/{owner}/{repo}", rounds, coverage_limit(args, warnings)) if rounds else []
     return {
         "auth": mode,
         "findings": [{"id": t["id"], "url": t["url"], "resolved": t["resolved"], "outdated": t["outdated"],
@@ -1256,6 +1410,8 @@ def cmd_status(args: argparse.Namespace, client: Client | None = None) -> dict:
         "rounds": [{k: r[k] for k in ("round", "sha", "score", "url")} for r in rounds],
         "latest_round": latest["round"] if latest else None,
         "latest_score": latest["score"] if latest else None,
+        "coverage_gaps": gaps,
+        "warnings": warnings,
     }
 
 
@@ -1349,11 +1505,17 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--pr", required=True, type=int)
     r.add_argument("--head", required=True)
     r.add_argument("--round", required=True, type=int)
-    r.add_argument("--reviewers", required=True)
+    r.add_argument("--reviewers", default="", help="reviewers of this round's change (round 1, fix rounds)")
     r.add_argument("--input", required=True)
     r.add_argument("--run", action="append", default=[],
                    help="run id of this round's reviewer briefs; the review record gets their token counts")
     r.add_argument("--repo-dir", default=".", help="folder inside the repo, for the config (default: .)")
+    r.add_argument("--coverage", default="",
+                   help="reviewers that reviewed all code changed since they last reviewed it (coverage review)")
+    r.add_argument("--confirmers", default="",
+                   help="reviewers that only confirmed named fixes this round (they did not review the code)")
+    r.add_argument("--accept-stale", metavar="REASON",
+                   help="approve although a round 1 reviewer has not reviewed the final code; shown on the card")
 
     rc = sub.add_parser("record", help="write a round to the review record without posting it")
     rc.add_argument("--repo", required=True)
@@ -1361,10 +1523,12 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--branch")
     rc.add_argument("--head", required=True)
     rc.add_argument("--round", required=True, type=int)
-    rc.add_argument("--reviewers", required=True)
+    rc.add_argument("--reviewers", default="")
     rc.add_argument("--input", required=True)
     rc.add_argument("--run", action="append", default=[])
     rc.add_argument("--repo-dir", default=".")
+    rc.add_argument("--confirmers", default="")
+    rc.add_argument("--coverage", default="")
 
     y = sub.add_parser("reply", help="reply in a finding thread from the user's account")
     y.add_argument("--repo", required=True)
@@ -1382,9 +1546,10 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("config", help="print the reviewer config: defaults, then user, then repo")
     c.add_argument("--repo-dir", default=".", help="folder inside the repo under review (default: .)")
 
-    s = sub.add_parser("status", help="show finding threads, rounds and the latest score")
+    s = sub.add_parser("status", help="show finding threads, rounds, the latest score and review coverage")
     s.add_argument("--repo", required=True)
     s.add_argument("--pr", required=True, type=int)
+    s.add_argument("--repo-dir", default=".", help="folder inside the repo, for the config (default: .)")
     return p
 
 

@@ -57,7 +57,8 @@ bypassing a harness approval prompt.
    behaviour, run one more crossfire round on the changed code.
 6. **Gate.** All true on the latest head:
    - crossfire's last round is 5/5 and the bot approved it (every P2 fixed and
-     confirmed, or declined with a reason), or the user chose "merge with
+     confirmed, or declined with a reason, and every round 1 reviewer reviewed
+     the final code), or the user chose "merge with
      follow-ups" at a crossfire question (the open findings are listed as
      follow-ups in the PR body), or crossfire was skipped by a decision
      recorded in the PR body (see "Deciding on crossfire");

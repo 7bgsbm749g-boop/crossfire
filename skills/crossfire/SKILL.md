@@ -103,6 +103,11 @@ The score is computed from the open findings, never chosen by a model:
   It checks only that the P2 fixes work, and takes the score to 5.
 - **Approval needs 5/5.** The bot approves only a round with no open findings,
   and the approval is that round's score comment.
+- **Approval also needs coverage.** Every round 1 reviewer must have reviewed
+  the final code, except at most about 200 [`new_change_lines`] changed lines.
+  A reviewer that has missed more gets one **coverage review** (step 5) before
+  the approval. `crossfire round` checks this and refuses a 5/5 round with a
+  gap, so a 5/5 always means the whole panel saw the code that merges.
 
 ## Rules that stop runaway loops
 
@@ -318,11 +323,18 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
    mirrored. Add `"kind": "confirm"` for a P2 confirmation round. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
-   --round K --reviewers "<models with effort>" --run <run id> --input <file>`
-   from inside the repo.
-   `--reviewers` names each reviewer of this round with its reasoning level
-   (the config's `name` and `effort`), for example
-   `"GPT-6.2 Sol (high), Claude Fable 5.2 (high)"`.
+   --round K --reviewers "<models with effort>" [--coverage "<models>"]
+   [--confirmers "<models>"] --run <run id> --input <file>` from inside the repo.
+   Name each reviewer with its reasoning level (the config's `name` and
+   `effort`), for example `"GPT-6.2 Sol (high), Claude Fable 5.2 (high)"`, in
+   the list for what it did this round:
+   - `--reviewers`: reviewed this round's change (round 1, fix rounds);
+   - `--coverage`: did a coverage review (everything since it last reviewed);
+   - `--confirmers`: only checked named fixes (P2 confirmation).
+   The result's `coverage_gaps` lists each round 1 reviewer that has missed
+   more than [`new_change_lines`] changed lines, with the commit it last
+   reviewed (`since_sha`). Give each one a coverage review in the next round.
+   A 5/5 round with a gap is refused and posts nothing; see "Coverage review".
 2. Fix, commit and **push** the fixes.
 3. Answer each mirrored finding in its thread from the user's account:
    `crossfire reply --repo OWNER/REPO --pr N --finding ID --model "<your
@@ -336,7 +348,7 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    **Approved** review. Otherwise it is a plain comment. A later round with open
    findings dismisses the bot's earlier approval.
 
-`crossfire status` lists the bot's threads and rounds.
+`crossfire status` lists the bot's threads, rounds and `coverage_gaps`.
 
 ## 5. Next round
 
@@ -351,9 +363,13 @@ finders:
    the one with the shortest round 1 review time in this PR.
 3. A fixed P0/P1 with no reviewer finder (CI or you): the cheapest round 1
    reviewer checks it.
-4. A fix that adds a new design (a new protocol, crypto, auth flow or storage
-   format) or more than about 200 [`new_change_lines`] changed lines is a new
-   change. Run the full round 1 panel on it.
+4. Coverage: before you start the round, count the changed lines each round 1
+   reviewer has not reviewed: the rounds it was not in, plus this fix
+   (`git diff --shortstat <last round head>..HEAD`), or read `coverage_gaps`
+   from the last round's result. A reviewer over about 200
+   [`new_change_lines`] lines gets a coverage review in this round. A fix that
+   adds a new design (a new protocol, crypto, auth flow or storage format) gets
+   coverage reviews from the whole round 1 panel, whatever its size.
 
 Use the same model and options each reviewer had in round 1. A P2 fix never
 adds a reviewer to a fix round.
@@ -363,6 +379,23 @@ ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
 command, and the diff since the last round. Tell the reviewer: check the open
 ids and the changed code only; mark each old id `resolved` or `still open:
 <reason>`; new findings only in changed code.
+
+**Coverage review.** One review by a round 1 reviewer of all the code that
+changed since it last reviewed, so that the final code is reviewed by the whole
+panel. Run it in the same round as the next fix or confirmation round, in
+parallel, so it adds no round of its own. Use the reviewer's round 1 model,
+options and runner, and the round 1 brief, with these lines added after it:
+```
+Coverage review: you reviewed this change at <since sha7> (round <K>). It has changed since.
+Review all code changed since then: git diff <since sha>..HEAD, in the context of the whole
+change (git diff <base>). Findings so far, with their outcomes: <ledger>.
+Report new findings in that code only; do not re-report ledger ids.
+```
+Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
+`--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
+after you showed the gap, or the reviewer cannot run at all (no runner works,
+or its model is not available). Then pass `--accept-stale "<reason>"`: the
+card says who did not review how many lines, and why.
 
 **P2 confirmation round.** When the last round has no P0/P1 but open P2s
 (score 4):
@@ -389,9 +422,10 @@ ids and the changed code only; mark each old id `resolved` or `still open:
    Reply with only this JSON:
    {"resolved":["S3"],"still_open":[{"id":"S4","reason":"..."}]}
    ```
-3. Mirror the result as the next round: `resolved` lists the confirmed and the
-   declined ids; open findings are the `still_open` ones. No open findings means
-   5/5 and the approval.
+3. Mirror the result as the next round, with its reviewers in `--confirmers`
+   (and any coverage reviewers of this round in `--coverage`): `resolved` lists
+   the confirmed and the declined ids; open findings are the `still_open` ones.
+   No open findings means 5/5 and the approval, if coverage is complete.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
    with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
    follow-up, mirror, and report it.
@@ -402,7 +436,9 @@ ids and the changed code only; mark each old id `resolved` or `still open:
 ## 6. Stop and report
 
 Done: the last round is 5/5 on the current head (in PR mode the bot approved
-it) and you have no P0/P1 concern of your own. Stuck: a P1 stays disputed after
+it), every round 1 reviewer reviewed the final code (coverage), and you have no
+P0/P1 concern of your own. In local mode nothing checks coverage for you: count
+it with `git diff --shortstat` per reviewer, as in step 5, before you stop. Stuck: a P1 stays disputed after
 two replies, a P0 is disputed, or the user chose to stop at a convergence
 guard, 4-round checkpoint or common-sense question; show both sides in 2-3
 lines each and let the user decide. Merge with follow-ups: the user chose it at
@@ -411,8 +447,9 @@ in the PR body.
 
 In local mode, do not push unless the user or the shipping skill asked.
 
-Report: rounds (fix and confirmation), reviewer models with their reasoning
-levels, final score, every P0, fixed and declined findings with reasons
+Report: rounds (fix, coverage and confirmation), reviewer models with their
+reasoning levels, final score, any coverage gap approved with `--accept-stale`
+and its reason, every P0, fixed and declined findings with reasons
 (declined P2s are follow-ups), diff size before and after, and whether the PR
 mirror posted.
 
