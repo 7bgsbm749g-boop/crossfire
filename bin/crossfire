@@ -119,13 +119,14 @@ class RoundInput:
     findings: list[Finding]
     resolved: list[str]
     note: str
-    outcomes: dict[str, str] = field(default_factory=dict)   # resolved id -> fixed / declined / disagree
+    outcomes: dict[str, str] = field(default_factory=dict)   # resolved id -> fixed / declined / disagree / narrowed
     declined: list[dict] = field(default_factory=list)       # declined, never mirrored; record only
     kind: str = "fix"
     reviews: list[dict] = field(default_factory=list)        # optional per-reviewer details; record only
+    narrowed: dict[str, str] = field(default_factory=dict)   # resolved id -> what users lose (user approved)
 
 
-OUTCOMES = ("fixed", "declined", "disagree")
+OUTCOMES = ("fixed", "declined", "disagree", "narrowed")
 KINDS = ("fix", "confirm", "coverage")
 
 
@@ -195,12 +196,19 @@ def load_round_input(data: Any) -> RoundInput:
         raise CliError("input 'resolved' must be a list of finding ids")
     resolved: list[str] = []
     outcomes: dict[str, str] = {}
+    narrowed: dict[str, str] = {}
     for r in raw_resolved:
         outcome = None
+        lost = ""
         if isinstance(r, dict):
             outcome = r.get("outcome")
             if outcome is not None and outcome not in OUTCOMES:
                 raise CliError(f"input 'resolved' outcome must be one of {', '.join(OUTCOMES)}")
+            if outcome == "narrowed":
+                lost = " ".join(str(r.get("narrowed") or "").split())
+                if not lost:
+                    raise CliError("a 'narrowed' outcome needs \"narrowed\": what users lose, and where "
+                                   "the user agreed to it")
             r = r.get("id")
         if not isinstance(r, str) or not ID_RE.match(r):
             raise CliError("input 'resolved' must be a list of finding ids")
@@ -209,6 +217,8 @@ def load_round_input(data: Any) -> RoundInput:
         resolved.append(r)
         if outcome:
             outcomes[r] = outcome
+        if lost:
+            narrowed[r] = lost
     note = data.get("note") or ""
     if not isinstance(note, str):
         raise CliError("input 'note' must be a string")
@@ -233,7 +243,7 @@ def load_round_input(data: Any) -> RoundInput:
     if not isinstance(reviews, list) or not all(isinstance(r, dict) and isinstance(r.get("model"), str)
                                                 for r in reviews):
         raise CliError("input 'reviews' must be a list of objects with a \"model\"")
-    return RoundInput(findings, resolved, " ".join(note.split()), outcomes, declined, kind, reviews)
+    return RoundInput(findings, resolved, " ".join(note.split()), outcomes, declined, kind, reviews, narrowed)
 
 
 # --------------------------------------------------------------------------- scoring
@@ -366,7 +376,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
                          findings: list[Finding], links: dict[str, str], inline: set[str],
                          resolved: list[str], resolved_info: dict[str, dict],
                          prefix: str = "", confirmers: str = "", coverage: str = "",
-                         coverage_note: str = "") -> str:
+                         coverage_note: str = "", narrowed: dict[str, str] | None = None) -> str:
     out = [prefix + f"### Confidence Score: {score}/5"]
     if note:
         out.append(note)
@@ -398,7 +408,12 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             info = resolved_info.get(rid) or {}
             title = info.get("title")
             label = f"{rid} · {md_text(title)}" if title else rid
-            rows.append(f"- ✅ [{label}]({info['url']})" if info.get("url") else f"- ✅ {label}")
+            lost = (narrowed or {}).get(rid)
+            mark = "⚠️" if lost else "✅"
+            row = f"- {mark} [{label}]({info['url']})" if info.get("url") else f"- {mark} {label}"
+            if lost:
+                row += f" — **narrowed with the user's approval:** {md_text(lost)}"
+            rows.append(row)
         out.append("\n".join(rows))
     if coverage_note:
         out.append(coverage_note)
@@ -1084,6 +1099,8 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
     for rid in inp.resolved:
         ent = findings.setdefault(rid, {"id": rid})
         ent["outcome"] = inp.outcomes.get(rid) or (ent["outcome"] if ent.get("outcome") in OUTCOMES else "resolved")
+        if rid in inp.narrowed:
+            ent["narrowed"] = inp.narrowed[rid]
         ent["resolved_round"] = k
     for d in inp.declined:
         ent = findings.setdefault(d["id"], {"id": d["id"], "first_round": k})
@@ -1271,7 +1288,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         # A clean round: the score comment IS the approval (one review, no separate comment).
         body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                     findings=inp.findings, links=links, inline=inline,
-                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
                                     confirmers=confirmers, coverage=coverage, coverage_note=coverage_note)
         body += "\n" + review_marker(k, sha)
         payload = {"commit_id": sha, "event": "APPROVE", "comments": [], "body": body}
@@ -1310,7 +1327,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
         body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                     findings=inp.findings, links=links, inline=inline,
-                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
                                     confirmers=confirmers, coverage=coverage, coverage_note=coverage_note)
         body += "\n" + review_marker(k, sha)
         res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
@@ -1332,7 +1349,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
     body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                 findings=inp.findings, links=links, inline=inline,
-                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
                                 confirmers=confirmers, coverage=coverage, coverage_note=coverage_note)
     comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
     return {

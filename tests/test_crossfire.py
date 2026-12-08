@@ -855,6 +855,20 @@ class TestRecord(Base):
         self.assertEqual(res["status"], "posted")
         self.assertTrue(any("review record" in w for w in res["warnings"]))
 
+    def test_narrowed_outcome_shows_on_the_card_and_in_the_record(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]})
+        lost = "the early upload now starts only for notes with a remembered thread (user agreed in the thread)"
+        self.run_round(gh, {"findings": [], "resolved": [{"id": "S1", "outcome": "narrowed", "narrowed": lost}]},
+                       k=2, head=SHA2)
+        body = gh.reviews[-1]["body"]
+        self.assertIn("- ⚠️ [S1", body)
+        self.assertIn("**narrowed with the user's approval:** " + lost, body)
+        by = {f["id"]: f for f in self.load()["findings"]}
+        self.assertEqual((by["S1"]["outcome"], by["S1"]["narrowed"]), ("narrowed", lost))
+        with self.assertRaises(ppr.CliError):                         # what users lose must be named
+            ppr.load_round_input({"resolved": [{"id": "S1", "outcome": "narrowed"}]})
+
     def test_bad_record_input(self):
         for bad in ({"resolved": [{"id": "S1", "outcome": "maybe"}]}, {"kind": "other"},
                     {"declined": [{"title": "no id"}]}, {"reviews": [{"effort": "high"}]},

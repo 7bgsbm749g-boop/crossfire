@@ -56,12 +56,15 @@ next step (see [Roadmap](#roadmap)).
 ## How a review runs
 
 1. **Scope.** The agent finds the base of your branch, states the goal of the
-   change, what already works, and what "done" means.
+   change, your requirements, what already works, and what "done" means.
 2. **Round 1.** The reviewers get the same brief and diff, in parallel, and
    reply with JSON findings (id, severity, file, line, claim, evidence, and where
    the triggering input comes from).
 3. **Answer.** The implementer checks each finding, merges duplicates, fixes the
-   real ones with the smallest change, and disputes the rest with evidence.
+   real ones with the most direct change that keeps your requirements, and
+   disputes the rest with evidence. A fix may not limit, remove or refuse
+   something you asked for unless you agree; reviewers report such a fix as a
+   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
@@ -283,7 +286,10 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
 `findings` is every finding still open after the round (new and carried over).
 `found_by` entries are model names, or objects with the severity that model
 gave. `resolved` lists the ids closed since the last round, as plain ids or
-with an outcome (`fixed`, `declined`, `disagree`). `declined` (optional) holds
+with an outcome (`fixed`, `declined`, `disagree`, `narrowed`). A `narrowed`
+outcome is a fix that took away part of what the user asked for, with the
+user's agreement; it needs `"narrowed": "<what users lose>"`, which the card
+shows next to the id. `declined` (optional) holds
 findings you rejected as not-a-finding: they go to the review record only.
 `note` is an optional one-line verdict, and `"kind": "confirm"` marks a P2
 confirmation round. `--reviewers` lists who reviewed this round's change,

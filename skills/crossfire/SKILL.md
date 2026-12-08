@@ -6,8 +6,8 @@ description: Use when the user says "crossfire", asks to review a change or run 
 # Crossfire
 
 Independent reviewer agents check the change in rounds. You, the implementer,
-verify each finding, fix the real ones with the smallest change, and push back on
-the rest with evidence. When a PR exists, each round is mirrored to the PR with
+verify each finding, fix the real ones with the most direct change that keeps
+what the user asked for, and push back on the rest with evidence. When a PR exists, each round is mirrored to the PR with
 the `crossfire` command, which posts as the user's GitHub App bot (or from the
 user's account), so the PR shows the review history.
 
@@ -77,7 +77,8 @@ needs a named setup and the steps a user takes to reach it, not only "it is
 possible".
 
 **Best-effort guesses.** Code that guesses (a parser of free text, a matcher, a
-heuristic) can never be perfect, and refusing when unsure is correct. In round
+heuristic) can never be perfect, and refusing the input it is unsure of is
+correct (never the whole feature). In round
 1, if the change has such code, build a set of real inputs (observed or
 documented, never invented) and add it as a must-pass test. A finding against
 the guess is P1 only if it acts wrongly on a real input (fills, deletes or
@@ -109,13 +110,48 @@ The score is computed from the open findings, never chosen by a model:
   the approval. `crossfire round` checks this and refuses a 5/5 round with a
   gap, so a 5/5 always means the whole panel saw the code that merges.
 
+## Keep what the user asked for
+
+The PR exists to do what the user asked for. A fix that ends a finding by
+taking part of that away is not a fix. An audit of 1,658 crossfire fixes found
+this was the most common bad fix: limiting a feature, refusing a case that
+worked, or adding a cap on what users can do, only to end a finding.
+
+- **Requirements.** In step 1, write down the user's requirements: what the PR
+  body and the user's messages ask for, decisions the user made in this
+  conversation, and decisions from earlier PRs that this change touches. Every
+  brief carries them. They change only when the user changes them.
+- **A fix keeps every requirement.** Do not limit, remove, disable, gate or make
+  optional a required behaviour to end a finding, and do not turn a case that
+  worked into a refusal. Fix the fault itself:
+  - clean up the side effect (delete the unused copy) instead of limiting when
+    the action runs;
+  - delay or undo a side effect instead of blocking the user's action;
+  - limit the message, payload or storage, not the product (no new caps on what
+    users can do);
+  - refuse only the risky part (the delete, the unsafe input), never the whole
+    feature or every user;
+  - fix the code, not the prompt or the docs, when a small code fix exists.
+- **A reviewer's suggested fix is only a suggestion.** Check that it keeps every
+  requirement before you use it.
+- **If every fix you can find narrows a requirement,** ask the user with the
+  question tool: show the requirement, the finding, the narrowing and what users
+  lose. Without a yes, keep the requirement: disagree with evidence, or move the
+  finding to a follow-up (a P0 goes to the user in any case). With a yes, give
+  the finding the outcome `narrowed` (step 4), so the PR card shows what users
+  lose.
+- **Narrow only your own code.** "Simplify", "revert", "delete" and "narrow" in
+  the rules below apply to code that review rounds added (guards, locks,
+  caches, flags, special cases), never to behaviour the user asked for.
+
 ## Rules that stop runaway loops
 
 - **Stable findings.** A finding keeps its id and severity unless its code
   changed or the reviewer gives new evidence. Reviewers must not re-rate
   unchanged findings.
 - **Convergence guard.** If a P0/P1 is in code that the previous round's fix
-  added, do not add another guard: simplify or revert the previous fix. After 3
+  added, do not add another guard: simplify or revert the previous fix (your
+  own code, never a requirement). After 3
   [`convergence_guard`] rounds in a row of this (usually rounds 2-4), stop and
   question the design with the user before the next round. If the user says
   continue, count again from zero: the guard asks again after 3 more such rounds.
@@ -125,9 +161,11 @@ The score is computed from the open findings, never chosen by a model:
   both apply at the same time, ask one question.
 - **Same-weakness limit.** A weakness is one finding and its variants (the same
   code or rule, a new input that gets past it). After 2 [`same_weakness`] fix
-  rounds on the same weakness, the next round must change approach (simplify, narrow the feature,
-  refuse when unsure) or move the rest of its variants to follow-ups. A variant
-  of a fixed finding is P2 unless it has a real input (see "Real input").
+  rounds on the same weakness, the next round must change approach: replace the
+  stacked fixes with one simpler design, refuse only the unsure input, or move
+  the rest of its variants to follow-ups. Narrowing a requirement still needs
+  the user's yes ("Keep what the user asked for"). A variant of a fixed finding
+  is P2 unless it has a real input (see "Real input").
 - **Common-sense check, before every fix round from round 3.** Answer in the
   status card: Did any real input or real user fail in the last round? Does the
   PR already do what it is for (the goal from step 1)? Are the new findings new
@@ -144,7 +182,8 @@ The score is computed from the open findings, never chosen by a model:
   confirmation rounds do not count toward either limit.
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
-- Prefer delete or narrow over a new lock, cache, helper, option or flag. Do not
+- Prefer deleting code that review rounds added over a new lock, cache, helper,
+  option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
 
 ## Status card (every round)
@@ -161,6 +200,7 @@ Done means: <the realistic boundary from step 1, one line>
 This round: <n> new real bugs · <n> variants of earlier findings · <n> in an earlier
   round's fix · <n> with invented inputs (P0/P1 open: <n>)
 Trend: P0/P1 per round: r1 <n>, r2 <n>, ...
+Requirements: all kept / narrowed with the user's yes: <ids and what users lose>
 Converging on: <what the fixes are moving toward, one line>
 Recommend: continue / merge with follow-ups / change approach, because <reason>
 ```
@@ -181,10 +221,11 @@ Limit review to the change paths if they separate cleanly; otherwise ask.
 
 The change is base to working tree (untracked files included). Use one diff
 command for every round. State intent and out-of-scope in 1-2 sentences. Write
-down, for the status card: the goal (what the PR is for), the state before
-crossfire (what works and is tested now), and what "done" means (the realistic
-boundary: which real inputs and setups must work, and what may stay a safe
-refusal). Run the covering checks; note missing or failing ones in the brief. Read the
+down, for the status card: the goal (what the PR is for), the requirements (see
+"Keep what the user asked for"; read the PR body, the user's messages and the
+earlier PRs this change touches), the state before crossfire (what works and is
+tested now), and what "done" means (the realistic boundary: which real inputs
+and setups must work, and what may stay a safe refusal). Run the covering checks; note missing or failing ones in the brief. Read the
 project's README (and SECURITY.md if present) for who the software is for and
 its documented security model; put one line about it in the brief.
 
@@ -246,6 +287,7 @@ Round 1 brief (children get no history):
 Crossfire run: <run id>
 Review only. Do not edit, commit, push, comment on PRs, or start subagents.
 Repo: <abs path>  Base: <sha>  Intent: <intent>  Out of scope: <scope>  Checks: <results>
+Requirements (every fix must keep them): <the user's requirements, one per line>
 Who it is for: <one line from the README/SECURITY.md: users, supported setups, documented security model>
 See: git diff <base> [-- <paths>]; git status --short (read untracked files).
 Read the surrounding code and callers. Find bugs the change adds or touches.
@@ -263,7 +305,9 @@ P0 = reachable security hole (in-scope attacker gets past a defence), secret lea
 P1 = reachable path this change adds or touches where the user gets a wrong result they rely on (wrong
      data, action on the wrong thing, feature does not work for a realistic group of users, false
      success after a failed write); or user-data loss that needs an earlier failure; or the worst
-     result in developer-only code.
+     result in developer-only code. Also P1: a fix in this change that limits, removes, gates or
+     refuses a behaviour in Requirements, or turns a case that worked into a refusal, unless the
+     ledger says the user approved it.
 P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
@@ -275,9 +319,10 @@ is P1 only if the guess acts wrongly on a real input.
 Not findings: style, theory, "what if", unsupported versions or setups, out-of-scope paths, bugs in code
 the change did not add or touch. Leave them out.
 Report at most the findings that matter; zero findings is a normal answer.
+The fix you suggest must keep every requirement: fix the fault, not the feature.
 Reply with only this JSON:
 {"verdict":"APPROVE|CHANGES","findings":[{"id":"S1","severity":"P0|P1|P2",
- "file":"path","line":123,"title":"short claim","body":"why it breaks, who can reach it, and the smallest fix",
+ "file":"path","line":123,"title":"short claim","body":"why it breaks, who can reach it, and the most direct fix that keeps the requirements",
  "evidence":"file:line or command that shows it",
  "input_source":"observed|documented|attacker|invented|n/a","input_evidence":"where the input comes from"}]}
 APPROVE means no P0 and no P1.
@@ -294,15 +339,16 @@ named attacker and gain is not P0. Mark each finding as a new bug, a variant of
 an earlier finding, or a bug in an earlier round's fix; the status card counts
 them, and the same-weakness limit uses them.
 
-- **Agree:** smallest fix. Add one focused test that fails without the fix when
-  the intent needs it (always for a P0).
+- **Agree:** the most direct fix that keeps every requirement (see "Keep what
+  the user asked for"); among those, the smallest. Add one focused test that
+  fails without the fix when the intent needs it (always for a P0).
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
 - **Not a finding / out of scope:** decline in one line; list as follow-up.
 
 Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
-`open`), evidence, and the finders with the severity each one gave. A finding
-from CI or from you has no reviewer finder; note its source. Never guess usage
-numbers.
+`narrowed` with the user's yes / `open`), evidence, and the finders with the
+severity each one gave. A finding from CI or from you has no reviewer finder;
+note its source. Never guess usage numbers.
 
 Re-run checks and `git diff --shortstat <base>` after fixes.
 
@@ -318,8 +364,9 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    with its finders' display names (for example `"GPT-6.2 Sol"`,
    `"Claude Fable 5.2"`) and the severity each one gave. The mirror shows
    "Found by A and B" under each finding. Give each resolved id its outcome:
-   `"resolved": [{"id": "S1", "outcome": "fixed"}]` (`fixed`, `declined` or
-   `disagree`). Put findings you declined as not-a-finding under `"declined"`
+   `"resolved": [{"id": "S1", "outcome": "fixed"}]` (`fixed`, `declined`,
+   `disagree` or `narrowed`). A `narrowed` entry also needs `"narrowed": "<what
+   users lose; where the user agreed>"`; the card shows it with a ⚠️ mark. Put findings you declined as not-a-finding under `"declined"`
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
    mirrored. Add `"kind": "confirm"` for a P2 confirmation round. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
@@ -378,7 +425,9 @@ Start each reviewer fresh (same runner as in round 1), with the round 1 brief, t
 ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
 command, and the diff since the last round. Tell the reviewer: check the open
 ids and the changed code only; mark each old id `resolved` or `still open:
-<reason>`; new findings only in changed code.
+<reason>`; new findings only in changed code. Also check that each fix keeps
+every requirement: a fix that narrows one is a new P1 finding, unless the ledger
+says the user approved it.
 
 **Coverage review.** One review by a round 1 reviewer of all the code that
 changed since it last reviewed, so that the final code is reviewed by the whole
@@ -450,8 +499,8 @@ In local mode, do not push unless the user or the shipping skill asked.
 Report: rounds (fix, coverage and confirmation), reviewer models with their
 reasoning levels, final score, any coverage gap approved with `--accept-stale`
 and its reason, every P0, fixed and declined findings with reasons
-(declined P2s are follow-ups), diff size before and after, and whether the PR
-mirror posted.
+(declined P2s are follow-ups), every `narrowed` finding with what users lose,
+diff size before and after, and whether the PR mirror posted.
 
 **Review records (only when the config sets `record_dir`).** They let the
 user compare reviewer models over time. Do not write them by hand: every
