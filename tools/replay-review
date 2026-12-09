@@ -6,6 +6,11 @@ reviewer missed: give the commit it reviewed, the base, and the finding's file:l
 
   replay-review --repo-dir DIR --head SHA --base SHA --method opus-review --expect src/a.py:120
   replay-review --event miss-event.json --method opus-review
+  replay-review --event miss-event.json --method opus-review --brief round1-brief.md
+
+With --brief, the reviewer gets the round's real brief (with its requirements), with only its run
+line, a Method line and the repo path changed. Without it, the brief is built from the crossfire
+skill's round 1 template, with no requirements.
 
 The review runs read-only in a temporary git worktree at --head, so the checkout in
 --repo-dir is not touched. Output (brief, transcript, reply, summary) goes to --out.
@@ -125,6 +130,17 @@ def make_brief(*, run_id: str, repo: Path, base: str, intent: str, method: Path 
     return "\n".join(out) + "\n"
 
 
+def adapt_brief(text: str, *, run_id: str, repo: Path, wt: Path, method: Path | None) -> str:
+    """The round's real brief, pointed at the replay worktree, with this replay's run line and method."""
+    lines = text.replace(str(repo), wt.as_posix()).replace(repo.as_posix(), wt.as_posix()).splitlines()
+    lines = [x for x in lines if not x.startswith(("Crossfire run:", "Method:"))]
+    head = [f"Crossfire run: {run_id}"]
+    if method:
+        head.append(f"Method: before you review, read {method.as_posix()} and follow it. "
+                    "This brief's rules and reply format come first.")
+    return "\n".join(head + lines) + "\n"
+
+
 def last_reply(text: str) -> dict | None:
     dec = json.JSONDecoder()
     best = None
@@ -187,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", help="the base commit of the change")
     ap.add_argument("--intent", help="one-line intent (default: the PR title, if known)")
     ap.add_argument("--method", help="skill name in skills/ or a path to a method file; omit for none")
+    ap.add_argument("--brief", help="the round's real brief file (keeps its requirements); default: the template")
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="xhigh")
     ap.add_argument("--expect", action="append", default=[], help="FILE:LINE of the missed finding")
@@ -233,7 +250,11 @@ def main(argv: list[str] | None = None) -> int:
         wt = Path(tempfile.mkdtemp(prefix="replay-wt-")) / repo.name
         git(repo, "worktree", "add", "--detach", "--quiet", str(wt), head)
         try:
-            brief = make_brief(run_id=run_id, repo=wt, base=base, intent=intent, method=method)
+            if a.brief:
+                brief = adapt_brief(Path(a.brief).read_text(encoding="utf-8"), run_id=run_id, repo=repo, wt=wt,
+                                    method=method)
+            else:
+                brief = make_brief(run_id=run_id, repo=wt, base=base, intent=intent, method=method)
             (out / "brief.txt").write_text(brief, encoding="utf-8")
             cmd = [claude, "-p", "--model", a.model, "--effort", a.effort, "--permission-mode", "dontAsk",
                    *ISOLATION, "--output-format", "stream-json", "--verbose"]
@@ -261,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
                     for x in (reply or {}).get("findings") or [] if isinstance(x, dict)]
         summary = {
             "run_id": run_id, "model": a.model, "effort": a.effort,
-            "method": method.as_posix() if method else None,
+            "method": method.as_posix() if method else None, "brief": a.brief,
             "method_commit": git(ROOT, "rev-parse", "--short", "HEAD", check=False) if method else None,
             "repo": repo.as_posix(), "head": head, "base": base, "exit": code, "seconds": seconds,
             "tool_calls": tools, "cost_usd": meta.get("total_cost_usd"), "reply_parsed": reply is not None,

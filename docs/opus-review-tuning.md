@@ -26,7 +26,9 @@ stop.
 
 Run `tools/replay-review --event <event file> --method <method>` on the machine
 in the event's `host` (the clone is at `repo_dir`). Use the same model and effort
-that the panel used. If the reply holds the same bug (same harm, same place),
+that the panel used. If you can find the round's real brief (search the
+reviewer's session logs for the round's run id), pass it with `--brief`: its
+requirements often decide whether the bug can be found. If the reply holds the same bug (same harm, same place),
 log it as found on rerun (the panel miss was chance) and stop.
 
 ## 3. Find why it was missed
