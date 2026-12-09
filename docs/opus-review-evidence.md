@@ -1,7 +1,12 @@
 # Evidence for opus-review (2026-12-09)
 
-Where the rules in `SKILL.md` come from. Only totals are given here. The raw
-reviews, judge verdicts and audit labels are kept privately.
+Where the rules in `skills/opus-review/SKILL.md` come from. Only totals are
+given here. The raw reviews, judge verdicts and audit labels are kept
+privately.
+
+This file is kept out of the skill folder on purpose. The skill holds only
+general rules, never examples from the bugs it is tested on, so that a test
+does not reward the skill for knowing the answers.
 
 ## The test
 
@@ -38,8 +43,12 @@ How they worked (median per review):
 | Reviews that ran tests | 8% | 6% | 44% | 37% |
 
 - Opus opened the file of every confirmed bug that it missed and that a GPT
-  model found (61 bugs, 122 of 122 Claude reviews). The gap is in how much it
-  read and reported, not in which files it opened.
+  model found (61 bugs, 122 of 122 Claude reviews).
+- Opus also had the exact line of the bug in its tool output in 120 of its 122
+  reviews of those bugs, and 59 of the 61 bugs are on changed lines. So the gap
+  is not what Opus read. It read the line and did not question what the line
+  assumes. Astra read whole files, callers and old versions, which is the
+  context that shows whether an assumption is true.
 - About 27% of Opus's findings matched a confirmed bug; for Astra, 30%. When
   Opus reported a bug, it was right as often as Astra.
 
