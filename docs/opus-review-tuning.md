@@ -35,9 +35,11 @@ the event is a miss.
 
 ## 3. Find why it was missed
 
-Read the replay transcript (`stream.jsonl`) and the reply. The transcript has
-no thinking: it shows what the review read and reported, not why. Find the
-first step where the review went wrong:
+First read the real round's own session log, found with the round's run id:
+it often holds the reviewer's thinking, which shows whether it saw the bug and
+why it dropped it. Then read the replay transcript (`stream.jsonl`) and the
+reply. The replay transcript has no thinking: it shows what the review read and
+reported, not why. Find the first step where the review went wrong:
 
 - **Not read:** it did not open the file, the line, or the code that the bug
   depends on (a caller, the other side of an interface, the old version).
@@ -76,8 +78,9 @@ the next. Test each change with repeat runs, started at the same time:
   the event as unresolved and keep nothing that did not pass.
 
 Events from the same review share their runs: one set of runs tests all of that
-review's misses. A run costs about $2-2.50 with Opus at xhigh: the first change
-needs 6 runs in all (about $13), and a second change 3 more.
+review's misses. A run costs about $2-2.50 with Opus at xhigh on a small change
+and $5-6.50 on a large one (30 or more files): the first change needs 6 runs in
+all, and a second change 3 more.
 
 Keep each change as one commit: `tune(<method>): <the general rule, in plain words>`.
 
