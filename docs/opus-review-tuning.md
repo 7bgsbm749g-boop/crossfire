@@ -28,13 +28,16 @@ Run `tools/replay-review --event <event file> --method <method>` on the machine
 in the event's `host` (the clone is at `repo_dir`). Use the same model and effort
 that the panel used. If you can find the round's real brief (search the
 reviewer's session logs for the round's run id), pass it with `--brief`: its
-requirements often decide whether the bug can be found. If the reply holds the same bug (same harm, same place),
-log it as found on rerun (the panel miss was chance) and stop.
+requirements often decide whether the bug can be found. If the reply holds the
+same bug (same harm, same place, at the event's severity or higher), log it as
+found on rerun (the panel miss was chance) and stop. A finding rated lower than
+the event is a miss.
 
 ## 3. Find why it was missed
 
-Read the replay transcript (`stream.jsonl`) and the reply. Find the first step
-where the review went wrong:
+Read the replay transcript (`stream.jsonl`) and the reply. The transcript has
+no thinking: it shows what the review read and reported, not why. Find the
+first step where the review went wrong:
 
 - **Not read:** it did not open the file, the line, or the code that the bug
   depends on (a caller, the other side of an interface, the old version).
@@ -55,11 +58,26 @@ Change the method at the step from 3. Rules for the change:
   each change small (a few lines) and the whole method short.
 - Do not weaken the rules that keep false findings and high severities out.
 
-## 5. Rerun, then keep or revert
+## 5. Test the change, then keep or revert
 
-Rerun with the changed method. If it now finds the bug, keep the change. If not,
-revert it and try a different change. Stop after 3 changes for one event; then
-log it as unresolved and keep nothing that did not help.
+One run proves little: the same method can find a bug in one run and miss it in
+the next. Test each change with repeat runs, started at the same time:
+
+- 3 runs with the changed method, and 2 more runs with the current method (the
+  control; with the run from step 2, the control has 3 runs).
+- A run finds the bug when its reply has the same harm at the same place, at the
+  event's severity or higher. A lower severity is a miss.
+- Keep the change only if it finds the bug in at least 2 of its 3 runs, and in
+  more runs than the control. In the same runs, it must not find the other
+  misses of the same review less often than the control.
+- If the control also finds the bug in 2 of 3 runs, the miss was chance: keep
+  nothing and log it as found on rerun.
+- Try at most 2 changes for one event; they share the control runs. Then log
+  the event as unresolved and keep nothing that did not pass.
+
+Events from the same review share their runs: one set of runs tests all of that
+review's misses. A run costs about $2-2.50 with Opus at xhigh: the first change
+needs 6 runs in all (about $13), and a second change 3 more.
 
 Keep each change as one commit: `tune(<method>): <the general rule, in plain words>`.
 
@@ -67,7 +85,8 @@ Keep each change as one commit: `tune(<method>): <the general rule, in plain wor
 
 Add one line per event to the private tuning ledger (outside the repo): event
 id, date, repo and PR, finding id and severity, wanted or not (with reason),
-each rerun (method commit, found or not, cost), and the commit of the kept
+each rerun (method commit, found or not and at what severity, cost), and the
+commit of the kept
 change. Then send the user a short report: the bug in one sentence, the
 decision, and the rule that changed.
 
