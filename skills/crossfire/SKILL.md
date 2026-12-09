@@ -83,7 +83,9 @@ correct (never the whole feature). In round
 documented, never invented) and add it as a must-pass test. A finding against
 the guess is P1 only if it acts wrongly on a real input (fills, deletes or
 sends the wrong thing) or breaks that test. A missed input that ends in a safe
-refusal is P2.
+refusal is P2. To fix a finding against a guess, do not make the guess cleverer
+(more words, more languages, more rules): first remove or hide what the wrong
+guess exposes, or refuse the unsure input.
 
 **Who the software is for:** judge every finding as it affects the software's
 real users and supported setups, as the project documents them (README,
@@ -342,6 +344,14 @@ them, and the same-weakness limit uses them.
 - **Agree:** the most direct fix that keeps every requirement (see "Keep what
   the user asked for"); among those, the smallest. Add one focused test that
   fails without the fix when the intent needs it (always for a P0).
+- **Size check.** Before you commit a fix, count the code lines it adds (tests
+  not counted). If one finding's fix adds more than about 100, stop and look
+  for a smaller fix that ends the same harm: remove or hide the risky output or
+  action instead of making a guess smarter, or handle only the real inputs. Use
+  the smaller fix if it keeps every requirement; otherwise say in the ledger
+  why the big fix is the only one. In a blind check of 15 large crossfire
+  fixes, most findings were worth fixing, but 3 fixes held 63% of the added
+  code and a much smaller fix would have ended the same harm.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
 - **Not a finding / out of scope:** decline in one line; list as follow-up.
 
