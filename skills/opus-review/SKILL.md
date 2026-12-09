@@ -7,7 +7,7 @@ description: Use when you review a code change as a reviewer (a diff, a branch, 
 
 This skill sets **how you search**. The caller's brief sets the rules, the
 severity definitions and the reply format; follow them. With no brief, reply
-with a list of findings, as in step 5.
+with a list of findings, as in step 6.
 
 **Why.** In 62 reviews of the same PRs, Opus found about 15% of the confirmed
 bugs and GPT-6.2 Astra about 50%. In almost every bug that Opus missed, the
@@ -73,7 +73,25 @@ true: a check, a key, a lock, a filter, a verification, or the behaviour of the
 system on the other side. Read the callers, the other side and the old version
 to find it. If nothing makes the assumption true, you have a candidate bug.
 
-## 4. Confirm
+## 4. Check every promise
+
+List every promise: each requirement in the brief, and each "always", "never",
+"every", "only", "once", "at most" or "within" in the change's docs, comments
+and commit messages. Write the list down. The review is not done until you
+have checked each one:
+
+- Read it exactly as written. Never narrow it to fit the code (by adding a
+  condition such as "usually", "in most cases" or "for each X"). If the code
+  meets it only after you reword it, you have a candidate bug.
+- Pick the inputs at its edges: each part of an "or" on its own, the exact
+  boundary value, a value just past each threshold, and a restart, upgrade or
+  rollback between two steps.
+- Trace the code with each input, or run a small experiment. If one input
+  breaks the promise, you have a candidate bug.
+
+A comment that explains why a choice is safe is a claim to check, not proof.
+
+## 5. Confirm
 
 - Prove each candidate from the code: the path from the trigger to the harm,
   with file and line.
@@ -84,7 +102,7 @@ to find it. If nothing makes the assumption true, you have a candidate bug.
   style or theory with no harm to anyone, or when it is in code that the
   change did not add or touch.
 
-## 5. Report every confirmed bug
+## 6. Report every confirmed bug
 
 - Report every confirmed bug that harms a user or another program, small ones
   too. There is no limit on the number of findings. Do not drop a confirmed
@@ -107,6 +125,9 @@ reasons; avoid them:
 - **A success signal after a failed or partial result is a false success.**
   Rate it as the definitions rate a false success.
 - **Data that the user created and loses without a warning** is at least P1.
+- **A requirement that the code does not meet is not a small harm.** If a
+  stated requirement fails on the normal path, rate it as the definitions rate
+  a feature that does not work, even when each single effect looks small.
 
 ## Severity: do not rate minor bugs too high
 
