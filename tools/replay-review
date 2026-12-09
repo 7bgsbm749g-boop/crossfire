@@ -112,8 +112,8 @@ def make_brief(*, run_id: str, repo: Path, base: str, intent: str, method: Path 
             if method:
                 out.append(f"Method: before you review, read {method.as_posix()} and follow it. "
                            "This brief's rules and reply format come first.")
-        elif line.startswith("Requirements"):
-            continue                                    # the user's requirements are not known in a replay
+        elif line.startswith(("Requirements", "Request")):
+            continue                                    # the user's requirements and request are not known in a replay
         elif line.startswith("Repo:"):
             out.append(f"Repo: {repo.as_posix()}  Base: {base}  Intent: {intent}  Out of scope: not stated  "
                        "Checks: not run in this review")

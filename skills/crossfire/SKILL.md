@@ -231,6 +231,15 @@ and setups must work, and what may stay a safe refusal). Run the covering checks
 project's README (and SECURITY.md if present) for who the software is for and
 its documented security model; put one line about it in the brief.
 
+Copy the request itself into the brief: the task or job text, the issue, or the
+user's messages that asked for the change. Copy it whole when it is short (up
+to about 60 lines); otherwise copy every part that gives a reason, a use or a
+decision. Reviewers see only the brief, and some cannot read files outside the
+repo. A list of requirements drops the reasons behind them, and a severity
+often depends on those reasons. For each output of the change (a message, a
+file, a record, a reply), find who or what acts on it and what it does with
+it, and add that to the brief's "Who it is for" line.
+
 **Mode:** PR mode if a PR exists for the branch, else local mode.
 
 ## 2. Pick reviewers
@@ -298,7 +307,8 @@ Crossfire run: <run id>
 Review only. Do not edit, commit, push, comment on PRs, or start subagents.
 Repo: <abs path>  Base: <sha>  Intent: <intent>  Out of scope: <scope>  Checks: <results>
 Requirements (every fix must keep them): <the user's requirements, one per line>
-Who it is for: <one line from the README/SECURITY.md: users, supported setups, documented security model>
+Request (the task as given): <the task, issue or messages that asked for the change; whole when short>
+Who it is for: <one line from the README/SECURITY.md: users, supported setups, documented security model; and who or what acts on each output of the change, and what it does with it>
 See: git diff <base> [-- <paths>]; git status --short (read untracked files).
 Read the surrounding code and callers. Find bugs the change adds or touches.
 Judge each finding for the software's real users and supported setups as the project documents them,
