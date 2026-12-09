@@ -247,6 +247,14 @@ reviewer's own model and reasoning settings; never substitute another model. If
 a reviewer has no runner that works here, or its model is not available, skip
 it, run the others, and say so in the report.
 
+A reviewer with a `method` (a review skill in this repo; `crossfire config`
+prints its `method_path`) gets this line as the second line of every brief it
+receives (round 1, fix, coverage and confirmation):
+`Method: before you review, read <method_path> and follow it. This brief's rules and reply format come first.`
+
+Run every Claude Opus reviewer at `xhigh` effort or higher; at lower effort it
+misses bugs.
+
 **No configured reviewers** (the default). Reviewers are roles, not fixed
 models. Pick the strongest available model that is **not your own model**,
 from a different company if one is available (in T3 Code, call
@@ -383,7 +391,7 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
    mirrored. Add `"kind": "confirm"` for a P2 confirmation round. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
-   --round K --reviewers "<models with effort>" [--coverage "<models>"]
+   --base <the brief's base sha> --round K --reviewers "<models with effort>" [--coverage "<models>"]
    [--confirmers "<models>"] --run <run id> --input <file>` from inside the repo.
    Name each reviewer with its reasoning level (the config's `name` and
    `effort`), for example `"GPT-6.2 Sol (high), Claude Fable 5.2 (high)"`, in
@@ -525,6 +533,13 @@ step 3 of each round run `crossfire record` with the same arguments, but
 `--branch <branch>` instead of `--pr N` (file `<repo>-<branch>.json`). Every
 round must be recorded, including confirmation rounds and a round that only
 declines the last P2s.
+
+**Missed findings (only when the config sets `miss_watch`).** When a round
+resolves a finding as `fixed` or `narrowed`, and the watched model reviewed the
+round that found it but did not find it, `crossfire round` (or `record`) sends
+one event to the webhook in the `url_file` (P0/P1 by default) and lists it in
+`miss_events`. It is used to improve that model's review method. You do not need
+to do anything; never print or copy the `url_file`.
 
 In the report, add one line per model: the P0/P1 count it found, its unique
 P0/P1 count, its P2 count, the P2s you declined, and its review time.

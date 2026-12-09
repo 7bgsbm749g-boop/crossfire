@@ -188,6 +188,7 @@ Start from [`examples/config.json`](examples/config.json):
 | `t3` | A T3 Code `delegate_task` target. |
 | `command` | Any read-only command that takes the review brief on stdin and prints the reply on stdout. It runs from the repo root. |
 | `native` | A subagent of your agent's own harness, for example `{"model": "claude-fable-5-2"}`. |
+| `method` | Optional. A review skill in this repo's `skills/` folder, for example `"opus-review"`. Every brief for this reviewer tells it to read and follow that skill first. |
 
 List reviewers **cheapest first**: fix rounds re-check each fixed finding with
 the cheapest model that found it. Each reviewer needs at least one runner; the
@@ -212,6 +213,18 @@ tool allowlist): reviewers must never edit your code.
 (rounds, scores, reviewers, findings with their finders and outcomes, tokens)
 to compare reviewer models over time. `crossfire round` writes it on every
 round; local reviews use `crossfire record`.
+
+`miss_watch` (default unset; needs `record_dir`): reports the bugs one reviewer
+missed, so that its review method can be improved over time. Example:
+`{"model": "Claude Opus 5.5", "min_severity": "P1", "url_file": "~/.config/crossfire/miss-webhook-url"}`.
+When a round resolves a finding as `fixed` or `narrowed`, and that model
+reviewed the round that found it but was not a finder, crossfire POSTs one JSON
+event (`"kind": "crossfire.miss"`, with the finding, the found-at and base
+commits and the record path) to the URL in `url_file`. Misses below
+`min_severity` are only marked in the record. Each miss is sent once; a failed
+send is a warning and is tried again in the next round. Keep the URL file
+private (mode 600): the URL is the webhook's secret. `tools/replay-review`
+reruns one reviewer on the found-at commit to test a method change.
 
 ## GitHub App (optional, recommended)
 

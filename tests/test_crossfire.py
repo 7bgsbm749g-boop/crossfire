@@ -998,6 +998,196 @@ class TestCoverage(Base):
                          [("Model A", "fix"), ("Model B", "coverage"), ("Model C", "confirm")])
 
 
+class FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return b"{}"
+
+
+class TestMissWatch(Base):
+    URL = "https://hooks.example/secret-token-123"
+    OPUS = "Claude Opus 5.5"
+
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.tmp.name) / "user"
+        self.user.mkdir()
+        self.records = Path(self.tmp.name) / "records"
+        self.url_file = Path(self.tmp.name) / "miss-url"
+        self.url_file.write_text(self.URL + "\n", encoding="utf-8")
+        self.watch = {"model": self.OPUS, "min_severity": "P1", "url_file": str(self.url_file)}
+        self.set_config()
+        env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.sent: list = []
+        self.fail: Exception | None = None
+
+        def urlopen(req, timeout=None, context=None):
+            if self.fail:
+                raise self.fail
+            self.sent.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return FakeResponse()
+
+        patcher = mock.patch.object(ppr.urllib.request, "urlopen", side_effect=urlopen)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def set_config(self, **watch):
+        (self.user / "config.json").write_text(json.dumps(
+            {"record_dir": str(self.records), "miss_watch": {**self.watch, **watch}}), encoding="utf-8")
+
+    def record(self, data, k=1, head=SHA, reviewers="Model A (high), Claude Opus 5.5 (xhigh)", base=None):
+        args = argparse.Namespace(repo="o/r", pr=None, branch="feat", head=head, round=k, reviewers=reviewers,
+                                  input=self.write(f"in{k}.json", data), run=[], repo_dir=self.tmp.name,
+                                  confirmers="", coverage="", base=base)
+        return ppr.cmd_record(args)
+
+    def load(self):
+        return json.loads((self.records / "r-feat.json").read_text(encoding="utf-8"))
+
+    def found(self, fid="S1", sev="P1", by=("Model A",)):
+        f = F(fid, sev, body="The token is checked after the write.")
+        f["found_by"] = list(by)
+        return f
+
+    def test_missed_p1_sends_one_event(self):
+        self.record({"findings": [self.found()]}, base="c" * 40)
+        self.assertEqual(self.sent, [])
+        res = self.record({"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}]}, k=2, head=SHA2,
+                          reviewers="Model A (high)")
+        self.assertEqual(res["miss_events"], [{"id": "S1", "severity": "P1", "sent": True}])
+        self.assertEqual(len(self.sent), 1)
+        url, ev = self.sent[0]
+        self.assertEqual(url, self.URL)
+        self.assertEqual((ev["kind"], ev["model"], ev["repo"], ev["branch"]), ("crossfire.miss", self.OPUS, "o/r", "feat"))
+        self.assertEqual((ev["base"], ev["found_round"], ev["found_head"], ev["resolved_round"], ev["resolved_head"]),
+                         ("c" * 40, 1, SHA, 2, SHA2))
+        self.assertEqual(ev["found_reviewers"], ["Claude Opus 5.5", "Model A"])
+        self.assertEqual((ev["finding"]["id"], ev["finding"]["severity"], ev["finding"]["outcome"]), ("S1", "P1", "fixed"))
+        self.assertEqual(ev["finding"]["body"], "The token is checked after the write.")
+        self.assertNotIn("test", ev)
+        rec = self.load()
+        miss = rec["findings"][0]["miss"]
+        self.assertEqual((miss["sent"], miss["event_id"]), (True, ev["event_id"]))
+        self.assertEqual(rec["findings"][0]["body"], "The token is checked after the write.")
+        self.assertEqual(rec["rounds"][0]["base"], "c" * 40)
+        # Recording the same round again, or a later round, never sends the event again.
+        self.record({"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}]}, k=2, head=SHA2,
+                    reviewers="Model A (high)")
+        self.record({"findings": []}, k=3, head=SHA2, reviewers="Model A (high)")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_no_event_when_not_a_miss(self):
+        cases = [
+            ("found by the watched model too", {"by": ("Model A", "Claude Opus 5.5")}, "fixed", None),
+            ("declined", {}, "declined", None),
+            ("disagree", {}, "disagree", None),
+            ("watched model did not review", {}, "fixed", "Model A (high)"),
+        ]
+        for name, kw, outcome, reviewers in cases:
+            with self.subTest(name):
+                if self.records.exists():
+                    for f in self.records.iterdir():
+                        f.unlink()
+                self.record({"findings": [self.found(**kw)]},
+                            reviewers=reviewers or "Model A (high), Claude Opus 5.5 (xhigh)")
+                res = self.record({"findings": [], "resolved": [{"id": "S1", "outcome": outcome}]}, k=2, head=SHA2)
+                self.assertNotIn("miss_events", res)
+                self.assertNotIn("miss", self.load()["findings"][0])
+        self.assertEqual(self.sent, [])
+
+    def test_confirm_only_review_is_not_a_review(self):
+        self.record({"findings": [self.found()]}, reviewers="Model A (high)")
+        self.record({"findings": [], "kind": "confirm"}, k=2, reviewers="Claude Opus 5.5 (xhigh)")
+        res = self.record({"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}]}, k=3, head=SHA2)
+        self.assertNotIn("miss_events", res)
+
+    def test_narrowed_counts_and_p2_is_only_marked(self):
+        self.record({"findings": [self.found("S1", "P1"), self.found("S2", "P2")]})
+        res = self.record({"findings": [], "resolved": [
+            {"id": "S1", "outcome": "narrowed", "narrowed": "old exports stop working; user agreed"},
+            {"id": "S2", "outcome": "fixed"}]}, k=2, head=SHA2)
+        self.assertEqual(sorted((m["id"], m["sent"]) for m in res["miss_events"]), [("S1", True), ("S2", False)])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][1]["finding"]["narrowed"], "old exports stop working; user agreed")
+        by = {f["id"]: f for f in self.load()["findings"]}
+        self.assertEqual(by["S2"]["miss"]["skipped"], "below P1")
+
+    def test_send_failure_is_a_warning_and_retried(self):
+        self.record({"findings": [self.found()]})
+        self.fail = ppr.urllib.error.URLError(OSError("refused " + self.URL))
+        res = self.record({"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}]}, k=2, head=SHA2)
+        self.assertEqual(res["miss_events"][0]["sent"], False)
+        self.assertTrue(any("not sent" in w for w in res["warnings"]))
+        self.assertFalse(any("secret-token" in w for w in res["warnings"]))
+        self.assertNotIn("secret-token", json.dumps(self.load()))
+        self.fail = None
+        res = self.record({"findings": []}, k=3, head=SHA2)
+        self.assertEqual(res["miss_events"], [{"id": "S1", "severity": "P1", "sent": True}])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_missing_url_file_does_not_fail_the_round(self):
+        self.url_file.unlink()
+        self.record({"findings": [self.found()]})
+        res = self.record({"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}]}, k=2, head=SHA2)
+        self.assertEqual(res["status"], "recorded")
+        self.assertTrue(any("cannot read the miss_watch url_file" in w for w in res["warnings"]))
+
+    def test_test_flag_marks_the_event(self):
+        self.set_config(test=True)
+        self.record({"findings": [self.found()]})
+        self.record({"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}]}, k=2, head=SHA2)
+        self.assertTrue(self.sent[0][1]["test"])
+
+    def test_pr_round_reports_misses(self):
+        gh = FakeGitHub()
+        f = self.found()
+        self.run_round(gh, {"findings": [f]}, reviewers="Model A (high), Claude Opus 5.5 (xhigh)")
+        res = self.run_round(gh, {"findings": [], "resolved": [{"id": "S1", "outcome": "fixed"}], "kind": "fix"},
+                             k=2, head=SHA2, reviewers="Model A (high)", coverage="Claude Opus 5.5 (xhigh)")
+        self.assertEqual(res["miss_events"][0]["id"], "S1")
+        self.assertEqual(self.sent[0][1]["pr"], 1)
+
+    def test_config_checks(self):
+        for watch, msg in (({"model": ""}, "needs a \"model\""), ({"min_severity": "P3"}, "min_severity"),
+                           ({"url_file": ""}, "url_file")):
+            (self.user / "config.json").write_text(json.dumps({"miss_watch": {**self.watch, **watch}}),
+                                                   encoding="utf-8")
+            with self.assertRaisesRegex(ppr.CliError, msg):
+                ppr.cmd_config(argparse.Namespace(repo_dir=self.tmp.name))
+
+
+class TestMethod(Base):
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.tmp.name) / "user"
+        self.user.mkdir()
+        env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def config(self, reviewer):
+        (self.user / "config.json").write_text(json.dumps({"reviewers": [reviewer]}), encoding="utf-8")
+        return ppr.cmd_config(argparse.Namespace(repo_dir=self.tmp.name))["config"]
+
+    def test_method_path_is_printed(self):
+        cfg = self.config({"name": "Opus", "t3": {}, "method": "opus-review"})
+        path = cfg["reviewers"][0]["method_path"]
+        self.assertTrue(path.endswith("skills/opus-review/SKILL.md"))
+        self.assertTrue(Path(path).is_file())
+
+    def test_bad_methods(self):
+        for method, msg in (("../crossfire", "skill folder name"), ("no-such-method", "has no")):
+            with self.assertRaisesRegex(ppr.CliError, msg):
+                self.config({"name": "Opus", "t3": {}, "method": method})
+
+
 class TestMain(Base):
     def test_failure_exit_code_and_message(self):
         with mock.patch("sys.stderr") as err:

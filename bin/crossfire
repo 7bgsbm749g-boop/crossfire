@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -37,6 +39,7 @@ DEFAULT_CONFIG = ROOT / "skills" / "crossfire" / "config.default.json"
 WHEN = ("always", "sensitive", "on-request")
 RUNNERS = ("t3", "command", "native")
 SEVERITIES = ("P0", "P1", "P2")
+METHOD_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 ROUND_MARKER_RE = re.compile(r"<!-- crossfire:round:(\d+):([0-9a-f]{40}) -->")
@@ -1022,7 +1025,8 @@ def now_iso() -> str:
 
 def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k: int, sha: str,
                  score: int, reviewers: str, inp: RoundInput, sessions: list[dict], runs: list[str],
-                 when: str, source: str = "crossfire", confirmers: str = "", coverage: str = "") -> dict:
+                 when: str, source: str = "crossfire", confirmers: str = "", coverage: str = "",
+                 base: str = "") -> dict:
     """Add one round to a review record. Running the same round again replaces it."""
     rec = dict(rec)
     rec["repo"] = repo
@@ -1037,6 +1041,8 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
                              **({"confirmers": confirmers} if confirmers else {}),
                              **({"coverage": coverage} if coverage else {}),
                              "resolved": inp.resolved, "recorded_at": when, "source": source}
+    if base:
+        entry["base"] = base
     if inp.note:
         entry["note"] = inp.note
     if runs:
@@ -1092,7 +1098,7 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
 
     for f in inp.findings:
         ent = findings.setdefault(f.id, {"id": f.id, "first_round": k})
-        ent.update({"claim": f.title, "file": f.file, "line": f.line, "final": f.severity,
+        ent.update({"claim": f.title, "body": f.body, "file": f.file, "line": f.line, "final": f.severity,
                     "outcome": "open", "last_round": k})
         ent.pop("resolved_round", None)
         add_finders(ent, f.found_by, f.finder_severity)
@@ -1123,8 +1129,8 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
     return rec
 
 
-def write_record(path: Path, update) -> None:
-    """Read, update and atomically replace one record file."""
+def write_record(path: Path, update) -> dict:
+    """Read, update and atomically replace one record file. Returns the new record."""
     rec: dict = {}
     if path.is_file():
         rec = _load_json(path)
@@ -1133,12 +1139,14 @@ def write_record(path: Path, update) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+    return rec
 
 
 def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | None, branch: str | None,
                  sha: str, score: int, reviewers: str, inp: RoundInput, warnings: list[str],
-                 required: bool = False) -> str | None:
-    """Write the round to the config's record_dir. A failure is a warning, never a failed round."""
+                 required: bool = False, misses: list[dict] | None = None) -> str | None:
+    """Write the round to the config's record_dir, then report the watched model's misses.
+    A failure is a warning, never a failed round."""
     try:
         cfg = cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"]
         record_dir = cfg.get("record_dir")
@@ -1152,13 +1160,143 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
         write_record(path, lambda rec: merge_record(
             rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
             reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
-            confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or ""))
+            confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or "",
+            base=(getattr(args, "base", None) or "").lower()))
+        if cfg.get("miss_watch") and misses is not None:
+            try:
+                misses.extend(report_misses(cfg["miss_watch"], path, k=args.round, sha=sha,
+                                            repo_dir=getattr(args, "repo_dir", None) or ".", warnings=warnings))
+            except (CliError, OSError, ValueError) as e:
+                warnings.append(f"could not check for missed findings: {e}")
         return str(path)
     except (CliError, OSError) as e:
         if required:
             raise CliError(f"could not write the review record: {e}") from None
         warnings.append(f"could not write the review record: {e}")
         return None
+
+
+# --------------------------------------------------------------------------- missed findings
+
+
+def find_misses(rec: dict, watch: dict, k: int) -> list[dict]:
+    """Findings resolved as real (fixed or narrowed) in round k that the watched model reviewed and did not find.
+
+    A finding is a miss when the watched model reviewed the round the finding was first reported in (any
+    kind but a confirmation), is not among its finders, and another model is. A miss whose event failed to
+    send is tried again in later rounds.
+    """
+    want = norm_model(str(watch.get("model") or ""))
+    reviewed: dict[Any, set[str]] = {}
+    for r in rec.get("reviews") or []:
+        if r.get("kind") != "confirm":
+            reviewed.setdefault(r.get("round"), set()).add(norm_model(r.get("model") or ""))
+    out = []
+    for ent in rec.get("findings") or []:
+        miss = ent.get("miss")
+        retry = isinstance(miss, dict) and miss.get("error") and not miss.get("sent")
+        if ent.get("outcome") not in ("fixed", "narrowed"):
+            continue
+        if not retry and (miss or ent.get("resolved_round") != k):
+            continue
+        finders = {norm_model(x.get("model") or "") for x in ent.get("finders") or []}
+        if not finders or want in finders or want not in reviewed.get(ent.get("first_round"), set()):
+            continue
+        out.append(ent)
+    return out
+
+
+def miss_payload(rec: dict, ent: dict, watch: dict, *, k: int, sha: str, path: str, repo_dir: str) -> dict:
+    found: dict = {}
+    for r in sorted(rec.get("rounds") or [], key=lambda r: r.get("recorded_at") or ""):
+        if r.get("round") == ent.get("first_round"):
+            found = r
+    where = rec.get("pr") if rec.get("pr") is not None else rec.get("branch")
+    key = f"{rec.get('repo')}#{where}:{ent.get('id')}:{ent.get('first_round')}:{found.get('head')}"
+    finding = {key2: ent.get(key2) for key2 in ("id", "claim", "body", "file", "line", "outcome", "finders")}
+    finding["severity"] = ent.get("final")
+    if ent.get("narrowed"):
+        finding["narrowed"] = ent["narrowed"]
+    return {
+        "kind": "crossfire.miss",
+        "event_id": hashlib.sha256(key.encode("utf-8")).hexdigest()[:24],
+        **({"test": True} if watch.get("test") else {}),
+        "model": watch.get("model"),
+        "repo": rec.get("repo"), "pr": rec.get("pr"), "branch": rec.get("branch"),
+        "host": socket.gethostname(), "repo_dir": Path(repo_dir).resolve().as_posix(),
+        "base": found.get("base"), "found_round": ent.get("first_round"), "found_head": found.get("head"),
+        "found_reviewers": sorted({r.get("model") for r in rec.get("reviews") or []
+                                   if r.get("round") == ent.get("first_round") and r.get("kind") != "confirm"}),
+        "resolved_round": k, "resolved_head": sha,
+        "finding": finding, "record": Path(path).as_posix(),
+    }
+
+
+def read_miss_url(watch: dict) -> tuple[str | None, str | None]:
+    """The webhook URL is a secret: errors name the file, never its content."""
+    path = Path(os.path.expanduser(str(watch.get("url_file") or "")))
+    try:
+        url = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None, f"cannot read the miss_watch url_file {path}"
+    if not re.match(r"^https?://\S+$", url):
+        return None, f"the miss_watch url_file {path} does not hold one http(s) URL"
+    return url, None
+
+
+def post_event(url: str, payload: dict, timeout: float = 20.0) -> str | None:
+    """POST one JSON event. Returns an error text that never includes the URL, or None."""
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": f"crossfire/{VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:
+            resp.read()
+        return None
+    except urllib.error.HTTPError as e:
+        return f"HTTP {e.code}"
+    except urllib.error.URLError as e:
+        return f"network error ({type(e.reason).__name__})"
+    except (OSError, ValueError) as e:
+        return f"network error ({type(e).__name__})"
+
+
+def report_misses(watch: dict, path: Path, *, k: int, sha: str, repo_dir: str, warnings: list[str]) -> list[dict]:
+    """Send one event per missed P0/P1 (to min_severity) and mark every miss in the record once."""
+    rec = _load_json(path)
+    found = find_misses(rec, watch, k)
+    if not found:
+        return []
+    limit = SEVERITIES.index(watch.get("min_severity") or "P1")
+    url = err_url = None
+    marks: dict[str, dict] = {}
+    for ent in found:
+        sev = ent.get("final") if ent.get("final") in SEVERITIES else "P2"
+        mark: dict[str, Any] = {"model": watch.get("model"), "severity": sev, "at": now_iso(), "sent": False}
+        if SEVERITIES.index(sev) > limit:
+            mark["skipped"] = f"below {SEVERITIES[limit]}"
+        else:
+            payload = miss_payload(rec, ent, watch, k=k, sha=sha, path=str(path), repo_dir=repo_dir)
+            mark["event_id"] = payload["event_id"]
+            if url is None and err_url is None:
+                url, err_url = read_miss_url(watch)
+            err = err_url or post_event(url, payload)
+            if err:
+                mark["error"] = err
+                warnings.append(f"miss event for {ent.get('id')} not sent: {err}")
+            else:
+                mark["sent"] = True
+        marks[ent["id"]] = mark
+
+    def apply(rec: dict) -> dict:
+        for ent in rec.get("findings") or []:
+            if ent.get("id") in marks:
+                ent["miss"] = marks[ent["id"]]
+        return rec
+
+    write_record(path, apply)
+    return [{"id": fid, **{x: m[x] for x in ("severity", "sent", "skipped", "error") if x in m}}
+            for fid, m in marks.items()]
 
 
 # --------------------------------------------------------------------------- commands
@@ -1170,6 +1308,8 @@ def read_round_args(args: argparse.Namespace) -> tuple[str, str, RoundInput, str
         raise CliError("--round must be 1 or more")
     if not SHA_RE.match(args.head):
         raise CliError("--head must be a commit SHA")
+    if getattr(args, "base", None) and not SHA_RE.match(args.base):
+        raise CliError("--base must be a commit SHA")
     try:
         data = json.loads(Path(args.input).read_text(encoding="utf-8"))
     except OSError as e:
@@ -1192,10 +1332,13 @@ def read_round_args(args: argparse.Namespace) -> tuple[str, str, RoundInput, str
 def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     owner, repo, inp, reviewers = read_round_args(args)
     res = post_round(args, auth, owner, repo, inp, reviewers)
+    misses: list[dict] = []
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=None, sha=res["sha"],
-                        score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"])
+                        score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"], misses=misses)
     if path:
         res["record"] = path
+    if misses:
+        res["miss_events"] = misses
     return res
 
 
@@ -1209,10 +1352,14 @@ def cmd_record(args: argparse.Namespace) -> dict:
     sha = args.head.lower()
     score = compute_score(inp.findings)
     warnings: list[str] = []
+    misses: list[dict] = []
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,
-                        reviewers=reviewers, inp=inp, warnings=warnings, required=True)
-    return {"status": "recorded", "round": args.round, "sha": sha, "score": score, "record": path,
-            "warnings": warnings}
+                        reviewers=reviewers, inp=inp, warnings=warnings, required=True, misses=misses)
+    res = {"status": "recorded", "round": args.round, "sha": sha, "score": score, "record": path,
+           "warnings": warnings}
+    if misses:
+        res["miss_events"] = misses
+    return res
 
 
 def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: str,
@@ -1480,10 +1627,28 @@ def validate_config(cfg: dict) -> None:
         if "command" in r and not (isinstance(r["command"], list) and r["command"]
                                    and all(isinstance(x, str) for x in r["command"])):
             raise CliError(f"{where}: \"command\" must be a list of strings")
+        if "method" in r:
+            if not (isinstance(r["method"], str) and METHOD_RE.match(r["method"])):
+                raise CliError(f"{where}: \"method\" must be a skill folder name, such as \"opus-review\"")
+            if not method_path(r["method"]).is_file():
+                raise CliError(f"{where}: method {r['method']!r} has no {method_path(r['method']).as_posix()}")
+    watch = cfg.get("miss_watch")
+    if watch is not None:
+        if not isinstance(watch, dict) or not str(watch.get("model") or "").strip():
+            raise CliError("config: miss_watch needs a \"model\"")
+        if watch.get("min_severity", "P1") not in SEVERITIES:
+            raise CliError(f"config: miss_watch.min_severity must be one of {', '.join(SEVERITIES)}")
+        if not (isinstance(watch.get("url_file"), str) and watch["url_file"].strip()):
+            raise CliError("config: miss_watch needs a \"url_file\" (a file that holds the webhook URL)")
     limits = cfg.get("limits") or {}
     for k, v in limits.items():
         if not isinstance(v, int) or v < 1:
             raise CliError(f"config: limits.{k} must be a whole number of 1 or more")
+
+
+def method_path(method: str) -> Path:
+    """A review method is a skill in this repo: skills/<method>/SKILL.md."""
+    return ROOT / "skills" / method / "SKILL.md"
 
 
 def cmd_config(args: argparse.Namespace) -> dict:
@@ -1497,6 +1662,9 @@ def cmd_config(args: argparse.Namespace) -> dict:
     if not sources:
         raise CliError(f"no config found; expected {DEFAULT_CONFIG}")
     validate_config(cfg)
+    for r in cfg["reviewers"]:
+        if r.get("method"):
+            r["method_path"] = method_path(r["method"]).as_posix()
     return {"config": cfg, "sources": sources}
 
 
@@ -1522,6 +1690,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--pr", required=True, type=int)
     r.add_argument("--head", required=True)
     r.add_argument("--round", required=True, type=int)
+    r.add_argument("--base", help="base commit of the reviewed change (the brief's Base); kept in the record")
     r.add_argument("--reviewers", default="", help="reviewers of this round's change (round 1, fix rounds)")
     r.add_argument("--input", required=True)
     r.add_argument("--run", action="append", default=[],
@@ -1540,6 +1709,7 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--branch")
     rc.add_argument("--head", required=True)
     rc.add_argument("--round", required=True, type=int)
+    rc.add_argument("--base")
     rc.add_argument("--reviewers", default="")
     rc.add_argument("--input", required=True)
     rc.add_argument("--run", action="append", default=[])
