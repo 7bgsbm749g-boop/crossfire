@@ -33,7 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "crossfire" / "SKILL.md"
-TOOLS = ["Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)"]
+# The same tools a real round has: reviewers run small experiments, which need Bash and a scratch file.
+TOOLS = ["Read", "Grep", "Glob", "Bash", "Write"]
 # No skills, slash commands or MCP servers: the reviewer sees only the brief and the method.
 ISOLATION = ["--disable-slash-commands", "--strict-mcp-config"]
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")

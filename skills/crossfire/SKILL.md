@@ -336,9 +336,9 @@ Real input: a P0/P1 needs an input that is observed (logs, a real service's outp
 vendor docs), or one an in-scope attacker would send for a gain. An input you invented is P2 at most.
 For guessing code (free-text parsers, matchers, heuristics), refusing when unsure is correct; a finding
 is P1 only if the guess acts wrongly on a real input.
-Not findings: style, theory, "what if", unsupported versions or setups, out-of-scope paths, bugs in code
-the change did not add or touch. Leave them out.
-Report at most the findings that matter; zero findings is a normal answer.
+Report every bug, doubt and open question you think of, also the ones that seem small, rare, unlikely,
+old or already handled somewhere. Hold nothing back: each finding is checked before anyone acts on it,
+and one you leave out cannot be. Rate each one by the definitions above. Style alone is not a finding.
 The fix you suggest must keep every requirement: fix the fault, not the feature.
 Reply with only this JSON:
 {"verdict":"APPROVE|CHANGES","findings":[{"id":"S1","severity":"P0|P1|P2",

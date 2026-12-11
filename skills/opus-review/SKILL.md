@@ -98,19 +98,22 @@ A comment that explains why a choice is safe is a claim to check, not proof.
 - To settle one specific doubt, run a small experiment (a few lines of code,
   or one test). Do not run the whole test suite: tests that pass say nothing
   about the paths that they do not cover.
-- Drop a candidate only when the code prevents it (cite the line), when it is
-  style or theory with no harm to anyone, or when it is in code that the
-  change did not add or touch.
+- Drop a candidate only when a line of code that you cite prevents it.
 
-## 6. Report every confirmed bug
+## 6. Say everything you think of
 
-- Report every confirmed bug that harms a user or another program, small ones
-  too. There is no limit on the number of findings. Do not drop a confirmed
-  bug because the review already has many findings, or because it seems
-  unlikely.
-- If you cannot write the harm in one sentence, drop the finding.
+- Report every bug, doubt and open question that you thought of during the
+  review: small, rare, unlikely, old or "probably handled" ones too. There is
+  no limit on the number of findings. Hold nothing back. Each finding is
+  checked before anyone acts on it; one that you leave out can never be.
+- A question that you asked and did not settle is a finding. Write what you
+  checked and what is still open.
+- Before you reply, go back over all your notes from the review and add each
+  bug, doubt and question that is not in your reply yet.
 - For each finding, give: the trigger (who does what, step by step), the wrong
-  result, the file and line, and the smallest fix that ends the harm.
+  result, the file and line, and the smallest fix that ends the harm. If the
+  only fix you can see is large, say so, and give the smallest change that
+  ends the harm and keeps what the user asked for.
 
 ## Severity: do not rate real bugs too low
 
@@ -128,25 +131,3 @@ reasons; avoid them:
 - **A requirement that the code does not meet is not a small harm.** If a
   stated requirement fails on the normal path, rate it as the definitions rate
   a feature that does not work, even when each single effect looks small.
-
-## Severity: do not rate minor bugs too high
-
-Find bugs like Astra, but keep your own sense of severity. With the crossfire
-definitions, GPT reviewers rated most of the bugs that all auditors called
-minor as P0/P1; Opus rated none. A P1 starts a fix round, so an over-rated
-finding costs a round of code.
-
-- **Raise a severity only for the reasons above.** A real bug that needs rare
-  timing, two people acting at the same moment, an unusual setup, or that only
-  shows a small wrong display, stays P2.
-- **Rare and small is P2, and say so.** Write "small harm" in the body, so the
-  implementer can decline it.
-- **A claim about outside behaviour needs a source:** docs, a real response, or
-  code in the repo that already handles it. With no source, it is P2 at most.
-- **A hostile party must be in scope:** the project documents a defence
-  against it, or the code already has one. "Add a limit or a check just in
-  case" is not a finding.
-- **Suggest only small fixes.** If the only fix you can see is large (a new
-  module, parser or protocol), say so, and give the smallest change that ends
-  the harm, such as hiding the risky output or refusing only the unsure input.
-  It must keep what the user asked for.
