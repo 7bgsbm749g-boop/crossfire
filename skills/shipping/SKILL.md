@@ -59,8 +59,8 @@ bypassing a harness approval prompt.
    - crossfire's last round is 5/5 and the bot approved it (every P2 fixed and
      confirmed, or declined with a reason, and every round 1 reviewer reviewed
      the final code), or the user chose "merge with
-     follow-ups" at a crossfire question (the open findings are listed as
-     follow-ups in the PR body), or crossfire was skipped by a decision
+     follow-ups" at a crossfire question (each open finding has an issue,
+     linked in the PR body), or crossfire was skipped by a decision
      recorded in the PR body (see "Deciding on crossfire");
    - your proof covers every change in the diff;
    - required checks are green;
@@ -74,7 +74,7 @@ bypassing a harness approval prompt.
 9. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
    head, merge commit and release (ship), the proof, crossfire rounds and
    reviewers, **every P0 found** (even if fixed, and any action it still needs
-   outside the code), decisions you made, and P2 follow-ups. For slip, state that
+   outside the code), decisions you made, and the follow-up issues. For slip, state that
    the PR is open, unmerged and ready, or what blocks it.
 
 Stay active from step 1 to step 9. If you end a turn while checks are pending,
@@ -156,9 +156,12 @@ Follow the PR rules in the user's global instructions (`CLAUDE.md`,
 ## Asking the user
 
 A question in a normal message goes unseen. Use the harness's question tool
-(`AskUserQuestion` in Claude Code, `request_user_input` in Codex) with all
-context inside: the PR link, what blocks you, and options with your
-recommendation first. Ask only when:
+(`AskUserQuestion` in Claude Code, `request_user_input` in Codex) in the format
+of crossfire's "Asking the user": the PR link, the review score now, what
+blocks you, each open problem as a full sentence about its effect on users,
+and options whose labels and descriptions say where each one ends (the score
+and approval at merge, what stays open, the release). Recommendation first.
+Ask only when:
 - you cannot prove the change;
 - the gate cannot pass and you cannot fix that yourself;
 - crossfire stopped on a disputed P0, a disputed P1 after two replies, the

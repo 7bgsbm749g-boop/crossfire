@@ -172,18 +172,33 @@ worked, or adding a cap on what users can do, only to end a finding.
   status card: Did any real input or real user fail in the last round? Does the
   PR already do what it is for (the goal from step 1)? Are the new findings new
   real bugs, or variants, fixes of earlier fixes, and invented inputs? If no
-  real input failed and the goal is met, do not start the round: stop and ask
-  the user now, and recommend merge with the rest as follow-ups. Do not wait for
-  a checkpoint. Ask yourself plainly whether a sensible engineer would keep
+  real input failed and the goal is met, do not start a full fix round: stop
+  and ask the user now. If every open P0/P1 has a small, direct fix, recommend
+  one more normal fix round that fixes them and the small P2s ("Fix now"), and
+  a merge if it ends at 5/5. Otherwise recommend merge with follow-ups. Do not
+  wait for a checkpoint. Ask yourself plainly whether a sensible engineer would keep
   going; if not, say so.
-- **How to ask (all cases).** Use the question tool, with the status card in
-  the question. Show the open findings, both sides in 2-3 lines each, and what
-  the last rounds changed; recommend continue, merge with follow-ups, stop, or
-  rethink the design. If the user says continue, run until the next checkpoint,
-  guard or common-sense stop. If there is no answer, stop and report. P2
-  confirmation rounds do not count toward either limit.
+- **How to ask (all cases).** Follow "Asking the user" below. Recommend
+  continue, merge with follow-ups, stop, or rethink the design. If the user
+  says continue, run until the next checkpoint, guard or common-sense stop. If
+  there is no answer, stop and report. P2 confirmation rounds do not count
+  toward either limit.
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
+- **Fix now; a follow-up is the exception.** When a round runs anyway (a fix
+  round or the P2 confirmation round), fix in it
+  every open finding in this change's code that has a small, direct fix, P2s
+  included. Before you defer a finding, ask "why not fix it in this round?".
+  A follow-up is correct only when:
+  - the bug is in code that the change did not add or touch;
+  - the fix needs a new design, or so much new code that it needs its own full
+    review;
+  - it is a variant at the same-weakness limit, with no real input;
+  - the user chose it.
+  In PR mode, file a GitHub issue for each follow-up before the merge: id,
+  severity, what goes wrong for users, file:line, and a link to its review
+  thread. Link the issues in the PR body and the report. A follow-up with no
+  issue is lost after the merge.
 - Prefer deleting code that review rounds added over a new lock, cache, helper,
   option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
@@ -209,6 +224,84 @@ Recommend: continue / merge with follow-ups / change approach, because <reason>
 
 If "Converging on" is "handling more invented inputs" or the trend does not go
 down, say so in the recommendation.
+
+## Asking the user
+
+Every question crossfire asks (a stop rule, a disputed finding, a fix that
+narrows a requirement, a coverage gap) uses this format. The user often sees
+only the question dialog, much later, without the conversation. The dialog
+alone must let them decide. Use the question tool (`AskUserQuestion` in Claude
+Code, `request_user_input` in Codex).
+
+The question text, in this order:
+1. The PR link (or repo and branch), the round number and the score now:
+   "<repo>#<N>, round <K>, score 3/5".
+2. Why you stop and ask: the rule that stopped you (common-sense check,
+   checkpoint, convergence guard, disputed finding, a fix that narrows a
+   requirement), in one line.
+3. Each open finding: its id and severity, then what goes wrong for a user, as
+   one full sentence (who does what, what happens). Not a compressed label.
+4. The question, asked to the user: "Which way do you want to finish?". Never
+   "How do I finish?".
+
+Each option:
+- The label says the action and where it ends: "Fix F52 and F53, merge at 5/5",
+  "Merge now at 3/5 with F52-F54 as follow-ups", "Run fix round 7".
+- The description says, in this order: what you will change; what review runs
+  and what it checks; the score and approval the merge will have (5/5 with the
+  bot's approval, or a lower score with findings open); which findings stay
+  open and why (each one needs a reason from "Fix now", and gets an issue);
+  and the release, if shipping.
+- Put your recommendation first and mark it. Say why in the question, in one
+  line.
+
+Write it for a reader who did not see the rounds:
+- No shorthand: no "small P1", "Fix 2", "quick check" or "the relay thing".
+  Name findings by id and effect.
+- Name the round type correctly. With a P0/P1 open, the next round is a **fix
+  round**: the finders re-check, review the changed code and can report new
+  findings, so it can end below 5/5. Only with P2s alone is it a **P2
+  confirmation round**, which confirms the fixes and reports nothing new. Never
+  call a round with a P0/P1 open a "last round", "short review" or
+  "confirmation", and never promise a merge after a fix round: say "merge if it
+  ends at 5/5".
+- A P0 or P1 is never "small". If you think a finding is rated too high, say
+  so and why.
+- Do not hide a merge that has open P0/P1 findings, and do not let a merge at
+  5/5 look like one with open findings. The score at merge must be explicit in
+  every merge option.
+
+Before you send it, read it as the user: with only this dialog open, do they
+know the state, the risk of each option and what happens after they choose? If
+not, rewrite it.
+
+Example:
+```
+akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I stop because of the common-sense
+check: the real Windows test passes, and the last rounds find edge cases of
+earlier fixes.
+- F52 (P1): when a user reruns setup with the same path in other letter case,
+  the broker restarts and the user must unlock the vault again.
+- F53 (P2): docs/windows.md gives a relay command that fails in Windows
+  PowerShell.
+- F54 (P2): if the first setup stops halfway, a rerun can lose the custom relay
+  URL.
+I recommend the first option: all three have small, direct fixes in code
+this PR added, so one fix round can end them.
+Which way do you want to finish?
+
+> Fix all three in fix round 7, merge if it ends at 5/5 (Recommended)
+  Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
+  reviews the changed code; it can report new findings. If the round ends at
+  5/5, the bot approves, I merge when CI is green and release v0.82.0. If it
+  finds a new P0/P1, I ask you again.
+> Merge now at 3/5, all three as issues
+  No more changes. I file an issue for each. The PR merges without the bot's
+  approval, with F52 (P1) open: users who rerun setup with other letter case
+  must unlock again.
+> Stop here
+  The PR stays open and unmerged at 3/5.
+```
 
 ## 1. Scope
 
@@ -371,7 +464,8 @@ them, and the same-weakness limit uses them.
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
-- **Not a finding / out of scope:** decline in one line; list as follow-up.
+- **Not a finding / out of scope:** decline in one line; a real bug out of
+  scope is a follow-up with an issue ("Fix now").
 
 Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
 `narrowed` with the user's yes / `open`), evidence, and the finders with the
@@ -479,9 +573,9 @@ card says who did not review how many lines, and why.
 
 **P2 confirmation round.** When the last round has no P0/P1 but open P2s
 (score 4):
-1. For each open P2, either fix it (smallest fix) or decline it with a reason
-   in its thread (a follow-up, or a disagreement with evidence) and resolve the
-   thread. Push the fixes.
+1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
+   wrong, or as a follow-up that "Fix now" allows (with its issue); say why in
+   its thread and resolve the thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
    ("Who reviews it" above), applied to the fixed P2s: every model that is the
    only finder of a fixed P2 is included, and each remaining P2 goes to the
@@ -508,7 +602,7 @@ card says who did not review how many lines, and why.
    No open findings means 5/5 and the approval, if coverage is complete.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
    with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
-   follow-up, mirror, and report it.
+   follow-up (with its issue), mirror, and report it.
 5. If you declined every remaining P2 and fixed none, no reviewer is needed:
    mirror a round on the same head with those ids under `resolved` and a note
    that names them as follow-ups.
@@ -522,15 +616,15 @@ it with `git diff --shortstat` per reviewer, as in step 5, before you stop. Stuc
 two replies, a P0 is disputed, or the user chose to stop at a convergence
 guard, 4-round checkpoint or common-sense question; show both sides in 2-3
 lines each and let the user decide. Merge with follow-ups: the user chose it at
-one of those questions; list the open findings as follow-ups in the report and
-in the PR body.
+one of those questions; file an issue for each open finding and link the
+issues in the report and in the PR body.
 
 In local mode, do not push unless the user or the shipping skill asked.
 
 Report: rounds (fix, coverage and confirmation), reviewer models with their
 reasoning levels, final score, any coverage gap approved with `--accept-stale`
 and its reason, every P0, fixed and declined findings with reasons
-(declined P2s are follow-ups), every `narrowed` finding with what users lose,
+(each follow-up with its issue link), every `narrowed` finding with what users lose,
 diff size before and after, and whether the PR mirror posted.
 
 **Review records (only when the config sets `record_dir`).** They let the
