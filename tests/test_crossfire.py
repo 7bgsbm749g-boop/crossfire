@@ -54,6 +54,7 @@ class FakeGitHub(ppr.Client):
         self.base = f"/repos/{owner}/{repo}"
         self.pr = pr
         self.head = head
+        self.login = "octo"
         self.files = files if files is not None else [{"filename": "src/app.py", "status": "modified", "patch": PATCH}]
         self.issue_comments: list[dict] = []
         self.reviews: list[dict] = []
@@ -75,6 +76,8 @@ class FakeGitHub(ppr.Client):
         m = re.search(r"(?:^|&)page=(\d+)", query)
         page = int(m.group(1)) if m else 1
         pr = f"{self.base}/pulls/{self.pr}"
+        if method == "GET" and clean == "/user":
+            return {"login": self.login}
         if method == "GET" and clean == pr:
             return {"number": self.pr, "head": {"sha": self.head}}
         if method == "GET" and clean == f"{self.base}/issues/{self.pr}/comments":
@@ -508,33 +511,104 @@ class TestRound(Base):
 
 
 class TestReplyAndStatus(Base):
+    sid = "55df0e66-6556-4b70-a965-1878dc730541"
+
     def setUp(self):
         super().setUp()
         self.gh = FakeGitHub()
-        Base.run_round(self, self.gh, {"findings": [F("S1"), F("S2", "P2", line=3)]})
+        findings = [dict(F("S1"), found_by=["GPT-6.3 Astra"]), F("S2", "P2", line=3)]
+        self.run_round(self.gh, {"findings": findings})
+        self.enter_patch(mock.patch.object(ppr, "GhClient", return_value=self.gh))
+        self.enter_patch(mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.tmp.name,
+                                                      "CODEX_HOME": self.tmp.name,
+                                                      "CLAUDE_CODE_SESSION_ID": "",
+                                                      "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}))
+        self.argv = ["reply", "--repo", "o/r", "--pr", "1", "--finding", "S1",
+                     "--body-file", self.write("b.md", "Fixed in abc.\n")]
 
-    def test_reply_prefix_and_resolve(self):
-        args = argparse.Namespace(repo="o/r", pr=1, finding="S1", body_file=self.write("b.md", "Fixed in abc.\n"),
-                                  model="Claude Opus 5.5", user="octo", resolve=True)
-        res = ppr.cmd_reply(args, self.gh)
+    def enter_patch(self, patch):
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_rejects_manual_attribution_before_posting(self):
+        model, user = ["--model", "GPT-6.3 Astra"], ["--user", "other-project"]
+        for flags in (model + user, model, user):
+            with self.subTest(flags=flags):
+                with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as err:
+                    ppr.main(self.argv + flags + ["--resolve"])
+                self.assertEqual(err.exception.code, 2)
+        self.assertEqual(len(self.gh.threads[0]["comments"]), 1)
+        self.assertFalse(self.gh.threads[0]["resolved"])
+
+    def claude_session(self, project="other-project"):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = self.sid
+        path = Path(self.tmp.name) / "projects" / project / f"{self.sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        event = {"type": "assistant", "sessionId": self.sid, "isSidechain": False,
+                 "message": {"role": "assistant", "model": "claude-opus-4-8",
+                             "content": [{"type": "tool_use", "name": "Bash"}]}}
+        path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+        return path
+
+    def test_reply_credits_implementer_and_authenticated_login_then_resolves(self):
+        self.claude_session()
+        os.environ["GIT_AUTHOR_NAME"] = "other-project"
+        res = ppr.cmd_reply(ppr.build_parser().parse_args(self.argv + ["--resolve"]))
+        self.assertIn("Found by GPT-6.3 Astra", self.gh.threads[0]["comments"][0]["body"])
         reply = self.gh.threads[0]["comments"][1]["body"]
-        self.assertEqual(reply, "> [!NOTE]\n> 🤖 **Claude Opus 5.5 responding on behalf of octo**\n\nFixed in abc.")
+        self.assertEqual(reply, "> [!NOTE]\n> 🤖 **Claude Opus 4.8 responding on behalf of octo**\n\nFixed in abc.")
         self.assertTrue(res["resolved"])
         self.assertTrue(self.gh.threads[0]["resolved"])
         # Resolve happens only after the reply succeeded.
         kinds = [c[1] for c in self.gh.calls[-2:]]
         self.assertTrue(kinds[0].endswith("/replies") and kinds[1] == "/graphql")
 
+    def test_ambiguous_sessions_have_no_model(self):
+        self.claude_session()
+        os.environ["CODEX_THREAD_ID"] = self.sid
+        self.assertIsNone(ppr.implementing_model())
+        del os.environ["CODEX_THREAD_ID"]
+        self.claude_session("other-copy")
+        self.assertIsNone(ppr.implementing_model())
+
+    def test_no_stale_claude_label(self):
+        path = self.claude_session()
+        old = path.read_text(encoding="utf-8")
+        for latest in ('{"type":"user"}', '{"type":"assistant"', old.replace(self.sid, "wrong-id"),
+                       old.replace("false", "true"), old.replace("claude-opus-4-8", "unknown")):
+            with self.subTest(latest=latest):
+                path.write_text(old + latest, encoding="utf-8")
+                self.assertIsNone(ppr.implementing_model())
+
+    def test_codex_uses_current_turn_only(self):
+        os.environ["CODEX_THREAD_ID"] = self.sid
+        path = Path(self.tmp.name) / "sessions/2026/11/23" / f"rollout-a-{self.sid}.jsonl"
+        path.parent.mkdir(parents=True)
+        events = [{"type": "turn_context", "payload": {"model": "gpt-6.2-sol"}},
+                  {"type": "token_usage_record", "payload": {"thread_id": self.sid, "model": "gpt-6.3-astra"}},
+                  {"type": "event_msg", "payload": {"type": "task_started"}}]
+        for event, expected in zip(events, ["GPT-6.2 Sol", "GPT-6.3 Astra", None]):
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event) + "\n")
+            self.assertEqual(ppr.implementing_model(), expected)
+
     def test_reply_without_resolve(self):
-        args = argparse.Namespace(repo="o/r", pr=1, finding="S2", body_file=self.write("b.md", "Won't fix."),
-                                  model="M", user="octo", resolve=False)
-        self.assertFalse(ppr.cmd_reply(args, self.gh)["resolved"])
+        os.environ.update(ANTHROPIC_MODEL="claude-opus-4-8", USER="other-project")
+        self.assertFalse(ppr.cmd_reply(ppr.build_parser().parse_args(self.argv))["resolved"])
+        self.assertIn("Implementing agent responding on behalf of octo", self.gh.threads[0]["comments"][1]["body"])
+
+    def test_missing_login_stops_reply(self):
+        self.gh.login = ""
+        with self.assertRaisesRegex(ppr.CliError, "gh user"):
+            ppr.cmd_reply(ppr.build_parser().parse_args(self.argv + ["--resolve"]))
+        self.assertEqual(len(self.gh.threads[0]["comments"]), 1)
+        self.assertFalse(self.gh.threads[0]["resolved"])
 
     def test_reply_unknown_finding(self):
-        args = argparse.Namespace(repo="o/r", pr=1, finding="S9", body_file=self.write("b.md", "x"),
-                                  model="M", user="octo", resolve=False)
+        args = ppr.build_parser().parse_args(self.argv)
+        args.finding = "S9"
         with self.assertRaises(ppr.CliError):
-            ppr.cmd_reply(args, self.gh)
+            ppr.cmd_reply(args)
 
     def test_status(self):
         self.gh.threads[1]["resolved"] = True

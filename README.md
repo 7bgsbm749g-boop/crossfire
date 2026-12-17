@@ -348,12 +348,17 @@ without posting anything. Same input as `round`. Use it for local reviews;
 ### `reply`
 
 ```sh
-crossfire reply --repo OWNER/REPO --pr 12 --finding S1 --body-file reply.md \
-  --model "Claude Opus 5.5" --user octocat --resolve
+crossfire reply --repo OWNER/REPO --pr 12 --finding S1 --body-file reply.md --resolve
 ```
 
-Replies in the finding's thread from your `gh` account, under a note that names
-the model, and resolves the thread with `--resolve`.
+Put only the reply text in the file. Crossfire posts from your signed-in `gh`
+account and uses the login GitHub returns. If it cannot read the login, it
+stops before posting. With `--resolve`, it resolves the thread after posting.
+
+Crossfire reads the implementing model from the current Claude Code or Codex
+session log. If it cannot identify the model, the note says “Implementing
+agent”. Reviewer names stay on the findings and score cards. The old
+`--model` and `--user` options are no longer accepted.
 
 ### `status`
 

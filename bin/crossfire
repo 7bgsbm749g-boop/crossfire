@@ -429,6 +429,87 @@ def reply_prefix(model: str, user: str) -> str:
     return f"> [!NOTE]\n> 🤖 **{model} responding on behalf of {user}**\n\n"
 
 
+# --------------------------------------------------------------------------- session metadata
+
+SESSION_ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def session_homes() -> tuple[Path, Path]:
+    home = Path.home()
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    return codex, claude
+
+
+def _claude_model(lines: list[bytes], sid: str) -> str | None:
+    for line in reversed(lines):
+        event = json.loads(line)
+        if event["type"] == "user":
+            break
+        if event["type"] != "assistant":
+            continue
+        msg = event["message"]
+        if event.get("sessionId") != sid or event.get("isSidechain") or msg.get("role") != "assistant":
+            break
+        if not any(c.get("type") == "tool_use" and c.get("name") in ("Bash", "PowerShell")
+                   for c in msg["content"]):
+            break
+        match = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?", msg["model"])
+        if not match:
+            break
+        family, major, minor = match.groups()
+        return f"Claude {family.title()} {major}" + (f".{minor}" if minor else "")
+    return None
+
+
+def _codex_model(lines: list[bytes], sid: str) -> str | None:
+    for line in reversed(lines):
+        event = json.loads(line)
+        kind, payload = event["type"], event["payload"]
+        if kind == "event_msg" and payload.get("type") in ("task_started", "task_complete"):
+            break
+        if kind not in ("turn_context", "token_usage_record"):
+            continue
+        if kind == "token_usage_record" and payload.get("thread_id") != sid:
+            break
+        match = re.fullmatch(r"gpt-(\d+(?:\.\d+)?)(?:-([a-z0-9-]+))?", payload["model"])
+        if not match:
+            break
+        version, suffix = match.groups()
+        return f"GPT-{version}" + (" " + suffix.replace("-", " ").title() if suffix else "")
+    return None
+
+
+def implementing_model() -> str | None:
+    """Use only the active session's own metadata. Never search by repo, recency or reviewer."""
+    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    codex = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")
+    sid = claude or codex
+    if not sid or (claude and codex) or not SESSION_ID_RE.fullmatch(sid):
+        return None
+    if codex and os.environ.get("CODEX_SESSION_ID") not in (None, "", codex):
+        return None
+
+    try:
+        codex_home, claude_home = session_homes()
+        if claude:
+            paths = claude_home.glob(f"projects/*/{sid}.jsonl")
+        else:
+            paths = codex_home.glob(f"sessions/*/*/*/rollout-*-{sid}.jsonl")
+        path = next(paths, None)
+        if path is None or next(paths, None) is not None or not path.is_file():
+            return None
+        # Read at most the last MiB. Stop on incomplete records instead of using a stale model.
+        limit = 1024 * 1024
+        with path.open("rb") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - limit))
+            lines = fh.read(limit).splitlines()
+        return _claude_model(lines, sid) if claude else _codex_model(lines, sid)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        return None
+
+
 # --------------------------------------------------------------------------- tokens
 
 RUN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$")
@@ -441,9 +522,7 @@ def run_marker(run_id: str) -> str:
 
 
 def session_roots() -> list[tuple[str, Path]]:
-    home = Path.home()
-    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    codex, claude = session_homes()
     return [("codex", codex / "sessions"), ("codex", codex / "archived_sessions"), ("claude", claude / "projects")]
 
 
@@ -1527,7 +1606,7 @@ def dismiss_approvals(gh: Client, base: str, pr: int, k: int, reviews: list[dict
     return dismissed
 
 
-def cmd_reply(args: argparse.Namespace, client: Client | None = None) -> dict:
+def cmd_reply(args: argparse.Namespace) -> dict:
     owner, repo = split_repo(args.repo)
     try:
         text = Path(args.body_file).read_text(encoding="utf-8").strip()
@@ -1535,16 +1614,12 @@ def cmd_reply(args: argparse.Namespace, client: Client | None = None) -> dict:
         raise CliError(f"cannot read --body-file: {e.strerror}") from None
     if not text:
         raise CliError("--body-file is empty")
-    warnings: list[str] = []
-    if client is None:
-        client, login = user_client()
-        if login.lower() != args.user.lower():
-            warnings.append(f"gh is signed in as {login}, not {args.user}")
+    client, login = user_client()
     threads = finding_threads(client, owner, repo, args.pr)
     t = threads.get(args.finding)
     if not t:
         raise CliError(f"no review thread found for finding {args.finding}")
-    body = reply_prefix(args.model, args.user) + text
+    body = reply_prefix(implementing_model() or "Implementing agent", login) + text
     res = client.request("POST", f"/repos/{owner}/{repo}/pulls/{args.pr}/comments/{t['comment_id']}/replies",
                          {"body": body})
     resolved = t["resolved"]
@@ -1552,7 +1627,7 @@ def cmd_reply(args: argparse.Namespace, client: Client | None = None) -> dict:
         data = client.graphql(RESOLVE_MUTATION, {"id": t["thread_id"]})
         resolved = bool(((data.get("resolveReviewThread") or {}).get("thread") or {}).get("isResolved"))
     return {"status": "posted", "finding": args.finding, "reply_url": (res or {}).get("html_url"),
-            "thread_url": t["url"], "resolved": resolved, "warnings": warnings}
+            "thread_url": t["url"], "resolved": resolved, "warnings": []}
 
 
 def cmd_status(args: argparse.Namespace, client: Client | None = None) -> dict:
@@ -1722,8 +1797,6 @@ def build_parser() -> argparse.ArgumentParser:
     y.add_argument("--pr", required=True, type=int)
     y.add_argument("--finding", required=True)
     y.add_argument("--body-file", required=True)
-    y.add_argument("--model", required=True)
-    y.add_argument("--user", required=True)
     y.add_argument("--resolve", action="store_true")
 
     t = sub.add_parser("tokens", help="token totals of the reviewer sessions of one or more runs")

@@ -509,11 +509,13 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    A 5/5 round with a gap is refused and posts nothing; see "Coverage review".
 2. Fix, commit and **push** the fixes.
 3. Answer each mirrored finding in its thread from the user's account:
-   `crossfire reply --repo OWNER/REPO --pr N --finding ID --model "<your
-   model>" --user <login> --body-file <file> [--resolve]`. "Fixed in `<sha7>`"
-   plus one line, or the evidence for a disagreement. Resolve only threads you
-   fixed or declined with a reason. Keep replies short, factual and polite; no
-   filler, no apologies.
+   `crossfire reply --repo OWNER/REPO --pr N --finding ID --body-file <file> [--resolve]`.
+   Write only the reply text. Crossfire adds the signed-in GitHub login and
+   the implementing model from the current session, or “Implementing agent”
+   if the model is unknown. Leave reviewer credit on the finding and score card.
+   Use "Fixed in `<sha7>`" plus one line, or give evidence for a disagreement.
+   Resolve only threads you fixed or declined with a reason. Keep replies
+   short, factual and polite. Skip filler and apologies.
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an
