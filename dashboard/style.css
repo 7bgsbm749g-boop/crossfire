@@ -637,7 +637,7 @@ details[open] .prName b,
 }
 .prName b {
   font-weight: 550;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .prName span {
   overflow: hidden;
@@ -856,20 +856,6 @@ details[open] .prName b,
 #list details {
   scroll-margin-top: 20px;
 }
-.review .context {
-  color: #bbb;
-  margin-left: 20px;
-  font-size: 14px;
-}
-.context:hover {
-  color: #fff;
-}
-.review:not(.expanded) .extra {
-  display: none;
-}
-.extra {
-  opacity: 0.75;
-}
 @media (max-width: 380px) {
   .summary {
     flex-wrap: wrap;
@@ -880,4 +866,60 @@ details[open] .prName b,
   #sizes {
     width: 100%;
   }
+}
+#scope {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  margin-bottom: 20px;
+  font-size: 14px;
+  color: #c3c2c7;
+}
+#scope span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#back {
+  flex: none;
+  color: var(--accent);
+}
+.round {
+  scroll-margin-top: 24px;
+}
+.trends {
+  margin-top: 16px;
+  overflow-x: auto;
+}
+.trends table {
+  border-spacing: 0;
+  font-size: 14px;
+  text-align: center;
+}
+.trends th, .trends td {
+  min-width: 42px;
+  padding: 4px 8px;
+  font-weight: 500;
+}
+.trends th:first-child {
+  text-align: left;
+  padding-left: 0;
+  white-space: nowrap;
+}
+.trends thead {
+  color: var(--muted);
+  font-size: 12px;
+}
+.trends td:after {
+  content: "→";
+  color: #727278;
+  margin-right: -16px;
+  float: right;
+}
+.trends td:last-child:after {
+  content: none;
+}
+@media (max-width: 560px) {
+  .switch { gap: 14px; flex-wrap: wrap; font-size: 13px; }
+  .trends th, .trends td { min-width: 34px; }
 }

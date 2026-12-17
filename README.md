@@ -345,6 +345,7 @@ crossfire record --repo OWNER/REPO (--pr 12 | --branch feat/x) --head SHA \
 Adds a round to `<record_dir>/<repo>-pr<N>.json` (or `<repo>-<branch>.json`)
 without posting anything. Same input as `round`. Use it for local reviews;
 `round` already records PR rounds. Running a round again replaces it.
+A filename collision with another repository or branch adds a short hash to the new record name.
 
 ### `reply`
 

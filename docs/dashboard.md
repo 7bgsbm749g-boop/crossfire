@@ -42,9 +42,15 @@ names and finding identifiers stay in the private index and transfer queue.
   snapshot before publishing. If a public repository changes visibility,
   remove its public labels from the index and refresh the snapshot.
 - Bugs found counts rated findings once, on their first day. Declines and
-  disagreements have their own view. Each model gets an equal share of a
-  joint discovery. Unknown means the record has no finder. Other groups
+  disagreements appear under Rejections. Each model gets an equal share of a
+  joint discovery. Unknown means the record has no finder. Other includes
   names outside the display list in `bin/crossfire_stats.py`.
+- Cumulative totals start at the first day in the selected UTC range.
+  By round counts first reports at each recorded round. Fewer PRs reach
+  later rounds. The tooltip shows how many reached each round. Select a
+  point and open a review to plot its P0, P1 and P2 trends. Zero means
+  no new bugs of that severity were recorded in that round. Findings with
+  no known round appear only in date views. Back restores the overview.
 - Convergence flags new P0 or P1 reports on a line added or changed since
   the previous review. Repeat files counts new findings in a file after
   two earlier rounds with new findings there. Late finds starts at round
@@ -53,7 +59,10 @@ names and finding identifiers stay in the private index and transfer queue.
 - Growth measures additions plus deletions against the merge base, including
   tests and documentation. Daily and cumulative group paired PR sizes by
   first review date. By round compares mean original size with mean size at
-  the next reviewed commit for the same PRs. The reviewer table uses the
+  the next reviewed commit for the same PRs. This round shows the change
+  since the preceding snapshot. The overall comparison stops at the first
+  gap. Selecting a reviewer compares only their individual pairs, summing
+  their before and after sizes by first review date. The reviewer table uses the
   median change in size from one review to the next. A round can have
   multiple reviewers. These changes include any other edits between reviews.
   Missing and rebased commit pairs do not supply round deltas.

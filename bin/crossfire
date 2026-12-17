@@ -1177,18 +1177,28 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
 
     for f in inp.findings:
         ent = findings.setdefault(f.id, {"id": f.id, "first_round": k})
+        ent["first_round"] = min(k, ent.get("first_round") or k)
+        add_finders(ent, f.found_by, f.finder_severity)
+        if max(ent.get("resolved_round") or 0, ent.get("last_round") or 0) > k:
+            for name, value in (("claim", f.title), ("final", f.severity), ("file", f.file), ("line", f.line)):
+                if not ent.get(name):
+                    ent[name] = value
+            continue
         ent.update({"claim": f.title, "body": f.body, "file": f.file, "line": f.line, "final": f.severity,
                     "outcome": "open", "last_round": k})
         ent.pop("resolved_round", None)
-        add_finders(ent, f.found_by, f.finder_severity)
     for rid in inp.resolved:
         ent = findings.setdefault(rid, {"id": rid})
+        if max(ent.get("resolved_round") or 0, ent.get("last_round") or 0) > k:
+            continue
         ent["outcome"] = inp.outcomes.get(rid) or (ent["outcome"] if ent.get("outcome") in OUTCOMES else "resolved")
         if rid in inp.narrowed:
             ent["narrowed"] = inp.narrowed[rid]
         ent["resolved_round"] = k
     for d in inp.declined:
         ent = findings.setdefault(d["id"], {"id": d["id"], "first_round": k})
+        if max(ent.get("resolved_round") or 0, ent.get("last_round") or 0) > k:
+            continue
         if d["title"]:
             ent["claim"] = d["title"]
         if d["severity"]:
@@ -1236,6 +1246,13 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
         runs = [r for r in getattr(args, "run", None) or [] if RUN_RE.match(r)]
         sessions = find_run_sessions(runs, 48.0) if runs else []
         path = Path(os.path.expanduser(str(record_dir))) / record_name(repo, pr, branch)
+        # Keep existing paths unless two distinct review identities use the same filename.
+        if path.is_file():
+            existing = _load_json(path)
+            identity = (f"{owner}/{repo}".lower(), pr, branch)
+            if ((existing.get("repo") or "").lower(), existing.get("pr"), existing.get("branch")) != identity:
+                suffix = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
+                path = path.with_name(f"{path.stem}-{suffix}.json")
         record = write_record(path, lambda rec: merge_record(
             rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
             reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
@@ -1247,7 +1264,8 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
                 import crossfire_stats
                 batch = crossfire_stats.record_batch(record, getattr(args, "repo_dir", "."),
                                                      args.round, getattr(args, "public_title", None),
-                                                     getattr(args, "pr_base", None))
+                                                     getattr(args, "pr_base", None),
+                                                     getattr(args, "publication", None))
                 crossfire_stats.sync(config_dir(), [batch])
             except Exception as e:
                 warnings.append(f"could not update the dashboard: {e}")
@@ -1421,6 +1439,7 @@ def read_round_args(args: argparse.Namespace) -> tuple[str, str, RoundInput, str
 def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     owner, repo, inp, reviewers = read_round_args(args)
     res = post_round(args, auth, owner, repo, inp, reviewers)
+    args.publication = res
     misses: list[dict] = []
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=None, sha=res["sha"],
                         score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"], misses=misses)

@@ -68,3 +68,35 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(data["prs"][0]["number"], 1)
         self.assertEqual([row[-1] for row in data["findings"]], [False, False, True])
         self.assertEqual(data["findings"][0][2], "fixed")
+
+    def test_offline_discovery_after_resolution_and_local_replay(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        ref = ["owner/project", "pr:7"]
+        resolution = ref + ["A", None, None, "fixed", [], "2", None, None, None, None, None, 2]
+        discovery = ref + ["A", "2025-03-04", "P1", "open", ["Claude Opus 5.5", "Claude Opus 5.5 implementer"],
+                           "1", 1, None, "Published", "discussion_r1", "a.txt", 1]
+        for row, title, stamp in ((resolution, None, ""), (discovery, "Project", "1"),
+                                  (discovery[:7] + ["3"] + discovery[8:], None, "")):
+            stats.index(db, [{"prs": [ref + [title, stamp]], "rounds": [], "findings": [row]}])
+        data = stats.snapshot(db)
+        self.assertEqual(data["prs"][0]["title"], "Project")
+        self.assertEqual(data["findings"][0][:4], ["2025-03-04", "P1", "fixed", ["Claude Opus 5.5"]])
+        self.assertEqual(data["findings"][0][7:9], ["Published", "discussion_r1"])
+        stats.index(db, [{"prs": [ref + [None, "4"]], "rounds": [], "findings": []}])
+        self.assertNotIn("Published", json.dumps(stats.snapshot(db)))
+
+    def test_replacing_snapshot_invalidates_comparisons(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        ref = ["owner/project", "pr:7"]
+        first = ref + [1, "2025-03-04", 3, ["custom"], "1", None, 100, "a", None]
+        second = ref + [2, "2025-03-04", 4, [], "2", [2, 3], 105, "b", "a"]
+        finding = ref + ["B", "2025-03-04", "P1", "open", [], "2", 2, True, None, None, "a.txt", 2]
+        stats.index(db, [{"prs": [ref + [None, "1"]], "rounds": [first, second], "findings": [finding]}])
+        self.assertEqual(stats.snapshot(db)["prs"][0]["rounds"][0][3], ["Other"])
+        stats.index(db, [{"prs": [], "rounds": [first[:6] + ["3", None, None, "c", None]], "findings": []}])
+        data = stats.snapshot(db)
+        self.assertIsNone(data["prs"][0]["rounds"][0][5])
+        self.assertIsNone(data["prs"][0]["rounds"][1][4])
+        self.assertIsNone(data["findings"][0][6])
