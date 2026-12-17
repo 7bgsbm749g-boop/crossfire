@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#121213" />
+    <title>Crossfire</title>
+    <link rel="icon" href="/assets/logo.svg" />
+    <link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/dashboard.js"></script>
+  </head>
+  <body>
+    <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="calendar" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="16" rx="3" />
+        <path d="M7 3v4m10-4v4M3 10h18" />
+      </symbol>
+      <symbol id="layers" viewBox="0 0 24 24">
+        <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+      </symbol>
+    </svg>
+    <header>
+      <nav>
+        <a class="brand" href="/" aria-label="Crossfire"
+          ><img src="/assets/logo.svg" alt="" /><img src="/assets/wordmark.svg" alt="Crossfire"
+        /></a>
+        <div class="views">
+          <button id="findings" aria-pressed="true">Findings</button>
+          <button id="growth" aria-pressed="false">PR growth</button>
+        </div>
+        <div class="actions">
+          <button id="download" title="Download CSV" aria-label="Download CSV" disabled>
+            <svg viewBox="0 0 24 24">
+              <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+            </svg>
+          </button>
+          <a
+            href="https://github.com/7bgsbm749g-boop/crossfire"
+            aria-label="GitHub repository"
+            title="GitHub"
+          >
+            <svg viewBox="0 0 24 24" class="github">
+              <path
+                d="M12 .3A12 12 0 0 0 8.2 23.7c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.41-4.04-1.41-.54-1.39-1.33-1.76-1.33-1.76-1.09-.75.08-.74.08-.74 1.21.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49.99.11-.77.42-1.3.76-1.6-2.66-.3-5.46-1.33-5.46-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.4 11.4 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.31c0 .32.22.69.83.58A12 12 0 0 0 12 .3Z"
+              />
+            </svg>
+          </a>
+        </div>
+      </nav>
+    </header>
+    <main>
+      <div id="scope" hidden><button id="back">← Back</button><span></span></div>
+      <section class="headline">
+        <div class="summary">
+          <div>
+            <h1>
+              <label class="picker" id="metricLabel"
+                ><span>Bugs found</span><svg><use href="#down" /></svg>
+                <select id="metric" aria-label="Metric">
+                  <option value="all">Bugs found</option>
+                  <option value="fixed">Confirmed fixes</option>
+                  <option value="convergence">Convergence</option>
+                  <option value="repeat">Repeat files</option>
+                  <option value="late">Late finds</option>
+                  <option value="reject">Rejections</option>
+                  <option value="solo">Solo finds</option>
+                  <option value="shared">Shared finds</option>
+                </select> </label
+              ><span id="growthLabel" hidden>PR growth</span>
+              <button id="info" aria-label="How this is counted" popovertarget="definition">i</button>
+            </h1>
+            <div popover id="definition"></div>
+            <output id="total" aria-live="polite">—</output>
+          </div>
+          <div id="severity" role="group" aria-label="Filter by severity"></div>
+          <div id="sizes" hidden></div>
+        </div>
+        <div class="controls">
+          <label class="picker" hidden
+            ><svg><use href="#layers" /></svg><span>All models</span><svg><use href="#down" /></svg>
+            <select id="reviewer" aria-label="Reviewer">
+              <option value="">All models</option>
+            </select>
+          </label>
+          <label class="picker"
+            ><svg><use href="#layers" /></svg><span>By model</span><svg><use href="#down" /></svg>
+            <select id="group" aria-label="Group by">
+              <option value="model">By model</option>
+              <option value="severity">By severity</option>
+            </select>
+          </label>
+          <label class="picker"
+            ><svg><use href="#calendar" /></svg><span>All time</span><svg><use href="#down" /></svg>
+            <select id="range" aria-label="Date range">
+              <option value="7">Last 7 days</option>
+              <option value="14">Last 14 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+              <option value="0" selected>All time</option>
+            </select>
+          </label>
+        </div>
+      </section>
+      <div id="graph" tabindex="0" role="group" aria-label="Daily findings. Use arrow keys to explore.">
+        <svg id="plot" aria-hidden="true"></svg>
+        <div id="tooltip" role="status" hidden></div>
+        <div id="notice" role="status" hidden></div>
+      </div>
+      <div class="foot">
+        <div class="switch" role="group" aria-label="Chart scale">
+          <button data-mode="daily" aria-pressed="true">Daily</button>
+          <button data-mode="cumulative" aria-pressed="false">Cumulative</button>
+          <button data-mode="share" aria-pressed="false">Share</button>
+          <button data-mode="round" aria-pressed="false">By round</button>
+        </div>
+        <div id="legend" role="group" aria-label="Highlight series"></div>
+      </div>
+      <section id="explorer" hidden>
+        <div class="sectionHead">
+          <h2 id="selection"></h2>
+          <button id="close" aria-label="Close details">×</button>
+        </div>
+        <div id="list"></div>
+      </section>
+      <section id="comparison" hidden>
+        <h2>Growth by reviewer</h2>
+        <div id="reviewers"></div>
+      </section>
+    </main>
+  </body>
+</html>

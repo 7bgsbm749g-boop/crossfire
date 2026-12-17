@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 34" role="img" aria-label="Crossfire">
+  <title>Crossfire</title>
+  <defs>
+    <path id="r" fill-rule="evenodd" d="M0 32V0H24L30 6V17L24 22L31 32H20L13 22H9V32ZM9 7V15H20L21 14V8L20 7Z"/>
+    <path id="s" d="M0 32L4 24.5H20V20H6L0 14V6L6 0H30L26 7.5H9V12H23L29 18V26L23 32Z"/>
+  </defs>
+  <g fill="#f9f7f3" transform="translate(7 1) skewX(-11)">
+    <path d="M30 0L26 8H11L9 10V22L11 24H30L26 32H7L0 25V7L7 0Z"/>
+    <use href="#r" x="32"/>
+    <path fill-rule="evenodd" d="M72 0H89L96 7V25L89 32H72L65 25V7ZM76 8L74 10V22L76 24H85L87 22V10L85 8Z"/>
+    <use href="#s" x="99"/><use href="#s" x="131"/>
+    <path d="M163 32V0H191L187 8H172V13H187L183 21H172V32ZM194 0H203V32H194Z"/>
+    <use href="#r" x="207"/>
+    <path d="M240 0H266L262 7.5H249V12.5H263L259 19.5H249V24.5H267L263 32H240Z"/>
+  </g>
+</svg>
