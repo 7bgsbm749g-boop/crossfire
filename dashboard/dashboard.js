@@ -113,27 +113,27 @@ function series() {
   const dates = calendar();
   const index = new Map(dates.map((p) => [p.day, p]));
   const rounds = new Map();
-  if (byRound) {
-    for (const pr of scope ? [prs[scope.key]] : prs) {
-      for (const [n, day] of pr.rounds) {
-        if (!index.has(day)) continue;
-        if (!rounds.has(n)) rounds.set(n, { day: "R" + n, total: 0, values: {}, rows: [], count: 0 });
-        rounds.get(n).count++;
-      }
-    }
+  function roundPoint(n, key) {
+    if (!rounds.has(n)) rounds.set(n, { day: "R" + n, total: 0, values: {}, rows: [], reviews: new Set() });
+    const point = rounds.get(n);
+    point.reviews.add(key);
+    return point;
   }
-  const days = byRound ? [...rounds.values()].sort((a,b) => a.day.slice(1) - b.day.slice(1)) : dates;
-  if (!days.length) days.push({ day: byRound ? "R1" : stamp(Date.now()), total: 0, values: {}, rows: [] });
+  if (byRound) {
+    prs.forEach((pr, key) => {
+      if (scope && key !== scope.key) return;
+      for (const [n, day] of pr.rounds) if (index.has(day)) roundPoint(n, key);
+    });
+  }
   const counts = { P0: 0, P1: 0, P2: 0 };
   const totals = {};
   const metric = $("metric").value;
   for (const row of scope ? scope.records : records) {
     const [day, severity, status, models, , round, inFix, , , repeat] = row;
-    const point = byRound ? rounds.get(round) : index.get(day);
-    if (byRound && !prs[row[4]].rounds.some(([n, date]) => n === round && index.has(date))) continue;
+    if (!index.has(day) || (byRound && !prs[row[4]].rounds.some(([n]) => n === round))) continue;
+    const point = byRound ? roundPoint(round, row[4]) : index.get(day);
     const rejected = ["declined", "disagree"].includes(status);
     if (
-      !point ||
       rejected !== (metric === "reject") ||
       (metric === "fixed" && !["fixed", "narrowed"].includes(status)) ||
       (metric === "late" && !(round >= 3)) ||
@@ -153,6 +153,8 @@ function series() {
       totals[name] = (totals[name] || 0) + 1 / groups.length;
     }
   }
+  const days = byRound ? [...rounds.values()].sort((a, b) => a.day.slice(1) - b.day.slice(1)) : dates;
+  if (!days.length) days.push({ day: byRound ? "R1" : stamp(Date.now()), total: 0, values: {}, rows: [] });
   const names = scope && $("group").value === "severity" && !filter
     ? [...Object.keys(levels), ...(totals.Unrated ? ["Unrated"] : [])]
     : Object.keys(colors).filter((name) => totals[name]);
@@ -323,7 +325,7 @@ function restoreView() {
     mode = params.get("mode");
   setView(view);
   const i = graph.days.findIndex((d) => d.day === params.get("point"));
-  if (i >= 0 && graph.hasData) explore(i, params.get("pr"));
+  if (i >= 0 && graph.hasData) explore(i, params.get("pr") ?? history.state?.key);
   if (returning) {
     $("graph").focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -578,7 +580,7 @@ function inspect(i) {
   }
   const heading = pointLabel(point);
   row(heading, growth ? signed(point.total) + " LOC" : format.format(point.total));
-  if (!growth && mode === "round" && !scope) row("PRs reviewed", point.count);
+  if (!growth && mode === "round" && !scope) row("PRs reviewed", point.reviews.size);
   if (growth && point.step != null && !$("reviewer").value) row("This round", signed(point.step) + " LOC");
   if (growth) row(mode === "round" ? "PRs · mean size" : "PRs", format.format(point.count));
   for (const name of names)
@@ -709,7 +711,10 @@ function trends(content, rounds, rows) {
 
 function openPR(key, details, restoring) {
   const pr = prs[key];
-  if (!restoring) history.pushState({ review: true }, "", location.href);
+  if (!restoring) {
+    const state = pr.repo ? { review: true } : { review: true, key, first: pr.rounds[0]?.[1] };
+    history.pushState(state, "", location.href);
+  }
   setLocation(graph.days[pinned].day, pr);
   scope = { key, records: records.filter((r) => r[4] === key) };
   $("scope").lastElementChild.textContent = [...details.querySelector(".prName").children]
@@ -849,8 +854,9 @@ function explore(i, target) {
   let active;
   for (const [key, { rows, change }] of ordered) {
     const pr = prs[key];
-    const match = pr.repo && (target === pr.repo + "-" + pr.number ||
-      target === pr.repo.split("/").at(-1) + "-" + pr.number);
+    const match = pr.repo
+      ? target === pr.repo + "-" + pr.number || target === pr.repo.split("/").at(-1) + "-" + pr.number
+      : target === key && history.state?.first === pr.rounds[0]?.[1];
     const d = expandPR(list, key, rows, change, !!match);
     if (match) active = d;
   }

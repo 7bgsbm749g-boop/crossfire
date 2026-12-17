@@ -40,7 +40,7 @@ def changes(folder, before, after):
             return None  # Don't treat rebased unrelated work as fixes.
         # Stream patches so a large change cannot fill memory.
         with tempfile.TemporaryFile() as patch:
-            subprocess.run(git + ["-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv",
+            subprocess.run(git + ["-c", "core.quotePath=true", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
                                   "--src-prefix=a/", "--dst-prefix=b/", "--inter-hunk-context=0", "--unified=0",
                                   before, after, "--"], stdout=patch, stderr=subprocess.DEVNULL,
                            timeout=12, check=True)
@@ -87,7 +87,7 @@ def pr_size(folder, base, head):
     if not all(re.fullmatch(r"[a-fA-F0-9]{7,40}", s or "") for s in (base, head)):
         return None
     try:
-        diff = subprocess.run(["git", "-C", str(folder), "diff", "--no-ext-diff", "--no-textconv",
+        diff = subprocess.run(["git", "-C", str(folder), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
                                "--numstat", f"{base}...{head}", "--"], check=True,
                               capture_output=True, timeout=12).stdout
     except (OSError, subprocess.SubprocessError):
@@ -105,7 +105,7 @@ def record_batch(record, folder, current, public_title=None, base=None, publicat
     delta = changes(folder, previous["head"], rounds[current]["head"]) if previous else None
     ranges = delta[0] if delta and previous["open"] else None
     published = {}
-    if public_title and publication and publication["status"] == "posted":
+    if public_title and publication:
         for item in publication["findings"]:
             url = item.get("url") or publication.get("comment_url") or ""
             published[item["id"]] = url.partition("#")[2] or None
@@ -122,7 +122,12 @@ def record_batch(record, folder, current, public_title=None, base=None, publicat
         models = [x["model"] for x in f.get("finders", []) if x.get("model")]
         day = rounds[n]["recorded_at"][:10] if n in rounds else None
         hit = in_fix(ranges, f.get("file"), f.get("line")) if n == current else None
-        title = f.get("claim") if f["id"] in published and f.get("last_round") == current else None
+        title = None
+        if f["id"] in published:
+            if publication["status"] == "exists":
+                title = publication["titles"].get(f["id"])
+            elif f.get("last_round") == current:
+                title = f.get("claim")
         findings.append([repo, ref, f["id"], day, f.get("final"), f["outcome"], models, stamp,
                          n, hit, title, published.get(f["id"]), f.get("file"),
                          f.get("resolved_round") or f.get("last_round") or n])
@@ -150,14 +155,21 @@ def index(db, batches):
         db.executemany("""INSERT INTO prs VALUES(?,?,?,?) ON CONFLICT(repo,ref) DO UPDATE SET
                 public_title=excluded.public_title, updated_at=excluded.updated_at
                 WHERE excluded.updated_at >= updated_at AND excluded.updated_at <> ''""", batch["prs"])
+        mismatched = set()
         for repo, ref, n, day, score, models, stamp, delta, size, *identity in batch["rounds"]:
             head, prior = identity or (None, None)
             key = (repo, ref, n)
-            old = db.execute("SELECT updated_at,head,prior,growth,size FROM rounds "
+            old = db.execute("SELECT updated_at,head,prior,growth,size,day FROM rounds "
                              "WHERE repo=? AND ref=? AND number=?", key).fetchone()
             if old and old[0] > stamp:
+                if old[1:3] != (head, prior):
+                    mismatched.add(key)
+                elif day < old[5]:
+                    db.execute("UPDATE rounds SET day=? WHERE repo=? AND ref=? AND number=?", (day, *key))
                 continue
             growth = json.dumps(delta) if delta else None
+            if old:
+                day = min(day, old[5])
             if old and old[1] == head:
                 if size is None:
                     size = old[4]
@@ -181,6 +193,7 @@ def index(db, batches):
                 if old[4] != "[]":
                     names = json.loads(old[4])
                 file = old[5] or file
+            if (repo, ref, n) in mismatched:
                 hit = None
             db.execute("""INSERT INTO findings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(repo,ref,id) DO UPDATE SET

@@ -1439,7 +1439,7 @@ def read_round_args(args: argparse.Namespace) -> tuple[str, str, RoundInput, str
 def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     owner, repo, inp, reviewers = read_round_args(args)
     res = post_round(args, auth, owner, repo, inp, reviewers)
-    args.publication = res
+    args.publication = {**res, "titles": getattr(args, "published_titles", {})}
     misses: list[dict] = []
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=None, sha=res["sha"],
                         score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"], misses=misses)
@@ -1494,6 +1494,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     for c in cards:
         if c["round"] == k and c["sha"] == sha:
             threads = finding_threads(gh, owner, repo, args.pr)
+            args.published_titles = {fid: info["title"] for fid, info in threads.items()}
             return {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
                     "score": c["score"], "comment_url": c["url"],
                     "findings": [{"id": f.id, "url": (threads.get(f.id) or {}).get("url")} for f in inp.findings],

@@ -93,7 +93,14 @@ class DashboardTest(unittest.TestCase):
         first = ref + [1, "2025-03-04", 3, ["custom"], "1", None, 100, "a", None]
         second = ref + [2, "2025-03-04", 4, [], "2", [2, 3], 105, "b", "a"]
         finding = ref + ["B", "2025-03-04", "P1", "open", [], "2", 2, True, None, None, "a.txt", 2]
-        stats.index(db, [{"prs": [ref + [None, "1"]], "rounds": [first, second], "findings": [finding]}])
+        resolved = ref + ["B", None, None, "fixed", [], "3", None, None, None, None, None, 3]
+        stats.index(db, [{"prs": [ref + [None, "1"]], "rounds": [], "findings": [resolved]},
+                         {"prs": [], "rounds": [first, second], "findings": [finding]}])
+        self.assertTrue(stats.snapshot(db)["findings"][0][6])
+        replay = second.copy()
+        replay[3], replay[6] = "2025-04-01", "4"
+        stats.index(db, [{"prs": [], "rounds": [replay], "findings": []}])
+        self.assertEqual(stats.snapshot(db)["prs"][0]["rounds"][1][1], "2025-03-04")
         self.assertEqual(stats.snapshot(db)["prs"][0]["rounds"][0][3], ["Other"])
         stats.index(db, [{"prs": [], "rounds": [first[:6] + ["3", None, None, "c", None]], "findings": []}])
         data = stats.snapshot(db)
