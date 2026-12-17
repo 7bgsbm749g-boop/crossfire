@@ -801,7 +801,7 @@ function expandPR(parent, key, rows, change, restoring) {
         const finding = element(section, "div", null, "finding");
         element(finding, "b", severity || "—").style.color = levels[severity] || "#aaa";
         const label = element(finding, "div");
-        if (url && claim && anchor) link(label, url + "#" + anchor, claim + " ↗");
+        if (url && anchor) link(label, url + "#" + anchor, (claim || "Open review") + " ↗");
         else if (claim) element(label, "span", claim);
         element(
           label,

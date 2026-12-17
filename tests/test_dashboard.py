@@ -97,6 +97,10 @@ class DashboardTest(unittest.TestCase):
         stats.index(db, [{"prs": [ref + [None, "1"]], "rounds": [], "findings": [resolved]},
                          {"prs": [], "rounds": [first, second], "findings": [finding]}])
         self.assertTrue(stats.snapshot(db)["findings"][0][6])
+        stale = finding.copy()
+        stale[7], stale[9] = "1", False
+        stats.index(db, [{"prs": [], "rounds": [first, second], "findings": [stale]}])
+        self.assertTrue(stats.snapshot(db)["findings"][0][6])
         replay = second.copy()
         replay[3], replay[6] = "2025-04-01", "4"
         stats.index(db, [{"prs": [], "rounds": [replay], "findings": []}])

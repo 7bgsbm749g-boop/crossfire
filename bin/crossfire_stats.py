@@ -185,7 +185,7 @@ def index(db, batches):
             names = list({model_key(name): name for name in models if name}.values())
             key = (repo, ref, fid)
             outcome_round = version[0] if version else n
-            old = db.execute("SELECT updated_at,outcome_round,outcome,severity,models,file FROM findings "
+            old = db.execute("SELECT updated_at,outcome_round,outcome,severity,models,file,in_fix,first_round FROM findings "
                              "WHERE repo=? AND ref=? AND id=?", key).fetchone()
             if old and (old[1] or 0, old[0]) > (outcome_round or 0, stamp):
                 stamp, outcome_round, outcome = old[:3]
@@ -193,6 +193,8 @@ def index(db, batches):
                 if old[4] != "[]":
                     names = json.loads(old[4])
                 file = old[5] or file
+                if old[7] == n and old[6] is not None:
+                    hit = old[6]
             if (repo, ref, n) in mismatched:
                 hit = None
             db.execute("""INSERT INTO findings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
