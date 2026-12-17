@@ -38,8 +38,10 @@ bypassing a harness approval prompt.
 
 ## Steps
 
-1. **Peer review.** Before writing any code, ask an Opus 5.5 and an
-   Astra 6.3 subagent to proof read your brief.
+1. **Peer review.** Only if implementation has not started, ask one Opus 5.5
+   subagent and one Astra 6.3 subagent to proofread the brief before writing
+   code. If any code for the change already exists, skip this step and go
+   straight to step 2. The Crossfire code review in step 5 still applies.
 2. **Finish the change.** Smallest change that meets the user's goal. Fix the
    case that happened, not every case that could. If on the default branch,
    create a branch first.
