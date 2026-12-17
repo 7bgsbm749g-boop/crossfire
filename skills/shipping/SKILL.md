@@ -38,15 +38,17 @@ bypassing a harness approval prompt.
 
 ## Steps
 
-1. **Finish the change.** Smallest change that meets the user's goal. Fix the
+1. **Proofread the brief.** Before writing any code, ask an Opus 5.5 and an
+   Astra 6.3 subagent to proof read your brief.
+2. **Finish the change.** Smallest change that meets the user's goal. Fix the
    case that happened, not every case that could. If on the default branch,
    create a branch first.
-2. **Prove it.** See "Proof".
-3. **File the PR** (skip if one exists for the branch). See "Filing".
-4. **Review with `crossfire`** in PR mode, unless you decide it is not needed
+3. **Prove it.** See "Proof".
+4. **File the PR** (skip if one exists for the branch). See "Filing".
+5. **Review with `crossfire`** in PR mode, unless you decide it is not needed
    (see "Deciding on crossfire"). It runs the review rounds, pushes each round,
    and mirrors them to the PR with the `crossfire` command.
-5. **Babysit.** In T3 Code call `link_pull_request`, then `watch_pull_request`,
+6. **Babysit.** In T3 Code call `link_pull_request`, then `watch_pull_request`,
    and end the turn while checks run; T3 wakes you on changes. Elsewhere, wait
    with `gh pr checks <n> --watch`, then read new comments. Act only on checks
    and comments newer than the latest push. Fix real CI failures and real human
@@ -55,7 +57,7 @@ bypassing a harness approval prompt.
    reason. Do not let feedback grow the PR beyond the goal.
    If the base branch moves, rebase and re-run checks; if a rebase changes
    behaviour, run one more crossfire round on the changed code.
-6. **Gate.** All true on the latest head:
+7. **Gate.** All true on the latest head:
    - crossfire's last round is 5/5 and the bot approved it (every P2 fixed and
      confirmed, or declined with a reason, and every round 1 reviewer reviewed
      the final code), or the user chose "merge with
@@ -66,18 +68,18 @@ bypassing a harness approval prompt.
    - required checks are green;
    - no human review still requests changes;
    - the branch is up to date and GitHub reports it mergeable.
-7. **Ship: merge.** Use the method the repo uses (check allowed methods and
+8. **Ship: merge.** Use the method the repo uses (check allowed methods and
    recent merges). Respect branch protection; never `--admin`. If the repo uses
    a merge queue or auto-merge, stay until GitHub reports the PR merged.
    **Slip: stop here.** Leave the PR open and unmerged.
-8. **Ship: release.** See "Releasing".
-9. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
+9. **Ship: release.** See "Releasing".
+10. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
    head, merge commit and release (ship), the proof, crossfire rounds and
    reviewers, **every P0 found** (even if fixed, and any action it still needs
    outside the code), decisions you made, and the follow-up issues. For slip, state that
    the PR is open, unmerged and ready, or what blocks it.
 
-Stay active from step 1 to step 9. If you end a turn while checks are pending,
+Stay active from step 1 to step 10. If you end a turn while checks are pending,
 keep the PR watch on so something wakes you.
 
 ## Deciding on crossfire
