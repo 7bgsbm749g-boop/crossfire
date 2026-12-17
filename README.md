@@ -212,7 +212,8 @@ tool allowlist): reviewers must never edit your code.
 `record_dir` (default `null`): a folder for one JSON record per reviewed PR
 (rounds, scores, reviewers, findings with their finders and outcomes, tokens)
 to compare reviewer models over time. `crossfire round` writes it on every
-round; local reviews use `crossfire record`.
+round. Local reviews use `crossfire record`. To index these records in SQLite
+and explore findings and PR growth, see the [dashboard setup](docs/dashboard.md).
 
 `miss_watch` (default unset; needs `record_dir`): reports the bugs one reviewer
 missed, so that its review method can be improved over time. Example:

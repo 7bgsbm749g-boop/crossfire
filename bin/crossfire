@@ -1236,11 +1236,21 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
         runs = [r for r in getattr(args, "run", None) or [] if RUN_RE.match(r)]
         sessions = find_run_sessions(runs, 48.0) if runs else []
         path = Path(os.path.expanduser(str(record_dir))) / record_name(repo, pr, branch)
-        write_record(path, lambda rec: merge_record(
+        record = write_record(path, lambda rec: merge_record(
             rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
             reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
             confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or "",
             base=(getattr(args, "base", None) or "").lower()))
+        # Connection settings come only from the user's private configuration.
+        if (config_dir() / "dashboard.json").is_file():
+            try:
+                import crossfire_stats
+                batch = crossfire_stats.record_batch(record, getattr(args, "repo_dir", "."),
+                                                     args.round, getattr(args, "public_title", None),
+                                                     getattr(args, "pr_base", None))
+                crossfire_stats.sync(config_dir(), [batch])
+            except Exception as e:
+                warnings.append(f"could not update the dashboard: {e}")
         if cfg.get("miss_watch") and misses is not None:
             try:
                 misses.extend(report_misses(cfg["miss_watch"], path, k=args.round, sha=sha,
@@ -1450,6 +1460,10 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     warnings = list(auth.warnings)
 
     pull = gh.request("GET", f"{base}/pulls/{args.pr}")
+    args.pr_base = (pull.get("base") or {}).get("sha")
+    # Only a GitHub response for a public repository permits publishing PR text.
+    if ((pull.get("base") or {}).get("repo") or {}).get("private") is False:
+        args.public_title = pull.get("title")
     sha = args.head.lower()
     if len(sha) < 40:
         sha = gh.request("GET", f"{base}/commits/{sha}")["sha"]
