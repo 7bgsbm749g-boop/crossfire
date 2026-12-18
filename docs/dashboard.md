@@ -43,7 +43,7 @@ names and finding identifiers stay in the private index and transfer queue.
   remove its public labels from the index and refresh the snapshot.
 - Bugs found counts rated findings once, on their first day. Declines and
   disagreements appear under Rejections. Each model gets an equal share of a
-  joint discovery. Unknown means the record has no finder. Other includes
+  joint discovery. Findings with no recorded finder are left out. Other includes
   names outside the display list in `bin/crossfire_stats.py`.
 - Cumulative totals start at the first day in the selected UTC range.
   By round counts first reports at each recorded round. Fewer PRs reach
@@ -91,9 +91,8 @@ The Findings tab shows new P0, P1 and P2 counts for the same PR.
 
 Choose Daily or Per review independently of the chart scale. Cumulative
 adds findings or PR sizes through each point, starting at the beginning
-of the selected range. In Findings, Share shows the percentage for each
-model or severity within a single day or review. Points with no matching
-findings stay at zero. By round groups the data separately.
+of the selected range. Points with no matching findings stay at zero.
+By round groups the data separately.
 
 Per review gives each reviewed PR one point, in order of its first review.
 The date range selects PRs by that date. Findings includes all rounds of
@@ -107,3 +106,18 @@ Within a PR, By round shows the individual rounds.
 The repository filter applies to all charts and CSV downloads. Public
 repositories appear by name. Private and local reviews share one anonymous
 option. The export includes relative review order without precise times.
+
+## Models and review methods
+
+The model filter applies to all three charts. In Findings it keeps the
+findings the model reported and counts each in full for that model. Per
+review and By round keep only the PRs and rounds the model reviewed. In
+Confidence and PR growth it selects the PRs and rounds the model reviewed.
+
+A model can follow a review method, a skill in this repository such as
+`opus-review`. The review record stores the method of each reviewer, read
+from the reviewer's brief or else from the config. Once a model has a
+recorded method, the filter also offers that model with each method and
+without one. A finding uses the method its finder followed in the round
+that first reported it. Rounds recorded before method tracking count only
+under the plain model name unless a backfill added their method.

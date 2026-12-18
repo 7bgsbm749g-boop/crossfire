@@ -27,6 +27,8 @@ def model_key(name):
 
 PUBLIC = {model_key(name): name for name in MODELS}
 PUBLIC["claudeopus55implementer"] = "Claude Opus 5.5"
+# Review methods are skill folder names in the public Crossfire repository.
+METHOD = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 def changes(folder, before, after):
@@ -112,10 +114,12 @@ def record_batch(record, folder, current, public_title=None, base=None, publicat
     reviews = []
     for n, r in rounds.items():
         models = [v["model"] for v in record["reviews"] if v["round"] == n]
+        # A review without a "method" key predates method tracking: leave it unknown.
+        methods = {v["model"]: v["method"] or "" for v in record["reviews"] if v["round"] == n and "method" in v}
         size = pr_size(folder, r.get("base") or base, r["head"]) if n == current else None
         reviews.append([repo, ref, n, r["recorded_at"][:10], r["score"], models, r["recorded_at"],
                         delta[1] if delta and n == current else None, size, r["head"],
-                        rounds.get(n - 1, {}).get("head")])
+                        rounds.get(n - 1, {}).get("head"), methods])
     findings = []
     for f in record["findings"]:
         n = f.get("first_round")
@@ -147,7 +151,7 @@ def index(db, batches):
     db.execute("""CREATE TABLE IF NOT EXISTS review_starts (
         repo TEXT, ref TEXT, started TEXT, PRIMARY KEY(repo,ref))""")
     # Upgrade indexes created before commit identities were recorded.
-    for table, columns in (("rounds", {"head": "TEXT", "prior": "TEXT"}),
+    for table, columns in (("rounds", {"head": "TEXT", "prior": "TEXT", "methods": "TEXT"}),
                            ("findings", {"outcome_round": "INTEGER"})):
         existing = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
         for name, kind in columns.items():
@@ -162,10 +166,15 @@ def index(db, batches):
             # Retain the original position when a round is retried or arrives late.
             db.execute("""INSERT INTO review_starts VALUES(?,?,?) ON CONFLICT(repo,ref)
                           DO UPDATE SET started=min(started,excluded.started)""", (repo, ref, stamp))
-            head, prior = identity or (None, None)
+            head, prior, methods = (*identity, None, None, None)[:3]
             key = (repo, ref, n)
-            old = db.execute("SELECT updated_at,head,prior,growth,size,day FROM rounds "
+            old = db.execute("SELECT updated_at,head,prior,growth,size,day,methods FROM rounds "
                              "WHERE repo=? AND ref=? AND number=?", key).fetchone()
+            # Older clients send no methods, and a resent round can lack some: keep what is known.
+            known = {**json.loads(old[6] or "{}"), **(methods or {})} if old else (methods or {})
+            if old and known != json.loads(old[6] or "{}"):
+                db.execute("UPDATE rounds SET methods=? WHERE repo=? AND ref=? AND number=?",
+                           (json.dumps(known), *key))
             if old and old[0] > stamp:
                 if old[1:3] != (head, prior):
                     mismatched.add(key)
@@ -182,8 +191,9 @@ def index(db, batches):
                     growth = old[3]
             if old and old[1:3] != (head, prior):
                 db.execute("UPDATE findings SET in_fix=NULL WHERE repo=? AND ref=? AND first_round=?", key)
-            db.execute("""INSERT OR REPLACE INTO rounds VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                       (*key, day, score, json.dumps(models), stamp, growth, size, head, prior))
+            db.execute("""INSERT OR REPLACE INTO rounds VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (*key, day, score, json.dumps(models), stamp, growth, size, head, prior,
+                        json.dumps(known) if known else None))
         for repo, ref, fid, day, severity, outcome, models, stamp, n, hit, title, anchor, file, *version in batch["findings"]:
             if day:
                 dt.date.fromisoformat(day)
@@ -218,7 +228,7 @@ def index(db, batches):
 def display_names(raw):
     names = {model_key(m) for m in json.loads(raw)}
     known = {PUBLIC[m] for m in names if m in PUBLIC}
-    return sorted(known) + ["Other"] * len(names - PUBLIC.keys()) or ["Unknown"]
+    return sorted(known) + ["Other"] * len(names - PUBLIC.keys())
 
 
 def snapshot(db):
@@ -237,15 +247,18 @@ def snapshot(db):
         prs.append({"repo": repo if public else None, "number": int(ref[3:]) if public else None,
                     "title": title if public else None, "order": position, "rounds": []})
     incomparable = set()
-    for repo, ref, n, day, score, raw, growth, size, prior, previous in db.execute(
-            """SELECT r.repo,r.ref,r.number,r.day,r.score,r.models,r.growth,r.size,r.prior,p.head
+    for repo, ref, n, day, score, raw, growth, size, prior, previous, methods in db.execute(
+            """SELECT r.repo,r.ref,r.number,r.day,r.score,r.models,r.growth,r.size,r.prior,p.head,r.methods
                FROM rounds r LEFT JOIN rounds p ON p.repo=r.repo AND p.ref=r.ref AND p.number=r.number-1
                ORDER BY r.number"""):
         if prior != previous:
             growth = None
             incomparable.add((repo, ref, n))
         models = sorted(set(display_names(raw)))
-        prs[keys[repo, ref]]["rounds"].append([n, day, score, models, json.loads(growth) if growth else None, size])
+        # Model -> review method ("" for none). Unknown models and methods stay out of the export.
+        used = {PUBLIC[model_key(m)]: v for m, v in json.loads(methods or "{}").items()
+                if model_key(m) in PUBLIC and isinstance(v, str) and (v == "" or METHOD.match(v))}
+        prs[keys[repo, ref]]["rounds"].append([n, day, score, models, json.loads(growth) if growth else None, size, used])
     file_rounds = {}
     for repo, ref, file, n in db.execute("""SELECT DISTINCT repo,ref,file,first_round FROM findings
             WHERE file IS NOT NULL AND first_round IS NOT NULL AND severity IN ('P0','P1','P2')
@@ -261,6 +274,9 @@ def snapshot(db):
         if outcome not in ("declined", "disagree", "fixed", "narrowed", "open", "resolved"):
             continue
         labels = display_names(raw)
+        # A finding with no recorded finder cannot be credited to any model.
+        if not labels:
+            continue
         if (repo, ref, n) in incomparable:
             hit = None
         rounds = file_rounds.get((repo, ref, file), [])

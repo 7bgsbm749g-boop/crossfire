@@ -20,6 +20,10 @@
       <symbol id="repoIcon" viewBox="0 0 24 24">
         <path d="M5 18V5a2 2 0 0 1 2-2h12v18H7a2.5 2.5 0 0 1 0-5h12M9 7h6" />
       </symbol>
+      <symbol id="modelIcon" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="14" rx="2" />
+        <path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" />
+      </symbol>
       <symbol id="layers" viewBox="0 0 24 24">
         <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
       </symbol>
@@ -89,8 +93,8 @@
               <option value="">All repos</option>
             </select>
           </label>
-          <label class="picker" hidden
-            ><svg><use href="#layers" /></svg><span>All models</span><svg><use href="#down" /></svg>
+          <label class="picker"
+            ><svg><use href="#modelIcon" /></svg><span>All models</span><svg><use href="#down" /></svg>
             <select id="reviewer" aria-label="Reviewer">
               <option value="">All models</option>
             </select>
@@ -100,6 +104,7 @@
             <select id="group" aria-label="Group by">
               <option value="model">By model</option>
               <option value="severity">By severity</option>
+              <option value="combined">Combined</option>
             </select>
           </label>
           <label class="picker"
@@ -129,7 +134,6 @@
           <div id="scale" role="group" aria-label="Chart scale">
             <button id="raw" data-mode="total" aria-pressed="true">Count</button>
             <button data-mode="cumulative" aria-pressed="false">Cumulative</button>
-            <button data-mode="share" aria-pressed="false">Share</button>
           </div>
         </div>
         <div id="legend" role="group" aria-label="Highlight series"></div>

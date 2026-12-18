@@ -40,7 +40,8 @@ class DashboardTest(unittest.TestCase):
                        "found_by": ["GPT-6.3 Astra", "gpt-6.3-astra", "private label"]}
             record(1, {"findings": [finding]})
             resolved = {"resolved": [{"id": "secret", "outcome": "fixed"}],
-                        "declined": [{"id": "other", "severity": "P2", "title": "private"}]}
+                        "declined": [{"id": "other", "severity": "P2", "title": "private",
+                                      "found_by": ["GPT-6.3 Astra"]}]}
             record(2, resolved)
             result = record(2, resolved)
             self.assertNotIn("private", json.dumps(result))
@@ -48,6 +49,22 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(len(result["prs"][0]["rounds"]), 2)
             self.assertEqual([r[2] for r in result["findings"]], ["fixed", "declined"])
             self.assertEqual(result["findings"][0][3], ["GPT-6.3 Astra", "Other"])
+
+    def test_review_methods_are_kept_and_unattributed_findings_are_left_out(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        ref = ["o/r", "pr:1"]
+        known = ref + [1, "2025-03-03", 3, ["Claude Opus 5.5", "GPT-6.3 Astra"], "1", None, None, "a", None,
+                       {"Claude Opus 5.5": "opus-review", "GPT-6.3 Astra": "", "private label": "x"}]
+        # An older client resends the round without methods; the known methods stay.
+        resent = known[:11]
+        resent[6] = "2"
+        stray = ref + ["S", "2025-03-03", "P1", "open", [], "1", 1, None, None, None, "a.txt", 1]
+        stats.index(db, [{"prs": [ref + [None, "1"]], "rounds": [known], "findings": [stray]},
+                         {"prs": [], "rounds": [resent], "findings": []}])
+        data = stats.snapshot(db)
+        self.assertEqual(data["prs"][0]["rounds"][0][6], {"Claude Opus 5.5": "opus-review", "GPT-6.3 Astra": ""})
+        self.assertEqual(data["findings"], [])
 
     def test_changed_lines_and_repeated_files(self):
         patch = io.BytesIO(b"diff --git a/file b/file\n+++ b/file\n@@ -1,0 +2,3 @@\n@@ -8 +10,0 @@\n")
@@ -58,7 +75,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIsNone(stats.in_fix(None, "file", 4))
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
-        rows = [["org/project", "pr:1", str(n), "2025-03-04", "P1", "fixed", [], "2", n,
+        rows = [["org/project", "pr:1", str(n), "2025-03-04", "P1", "fixed", ["GPT-6.3 Astra"], "2", n,
                  n > 1, "Public title", None, "file"] for n in range(1, 4)]
         batch = {"prs": [["org/project", "pr:1", "Public PR", "2"]], "rounds": [], "findings": rows}
         stats.index(db, [batch])
@@ -92,7 +109,7 @@ class DashboardTest(unittest.TestCase):
         ref = ["owner/project", "pr:7"]
         first = ref + [1, "2025-03-04", 3, ["custom"], "1", None, 100, "a", None]
         second = ref + [2, "2025-03-04", 4, [], "2", [2, 3], 105, "b", "a"]
-        finding = ref + ["B", "2025-03-04", "P1", "open", [], "2", 2, True, None, None, "a.txt", 2]
+        finding = ref + ["B", "2025-03-04", "P1", "open", ["GPT-6.3 Astra"], "2", 2, True, None, None, "a.txt", 2]
         resolved = ref + ["B", None, None, "fixed", [], "3", None, None, None, None, None, 3]
         stats.index(db, [{"prs": [ref + [None, "1"]], "rounds": [], "findings": [resolved]},
                          {"prs": [], "rounds": [first, second], "findings": [finding]}])
