@@ -109,10 +109,15 @@ option. The export includes relative review order without precise times.
 
 ## Models and review methods
 
-The model filter applies to all three charts. In Findings it keeps the
-findings the model reported and counts each in full for that model. Per
-review and By round keep only the PRs and rounds the model reviewed. In
-Confidence and PR growth it selects the PRs and rounds the model reviewed.
+The legend chips under each chart are the model filter. Select one or more
+chips to keep only those reviewers; select a chip again to remove it. With
+none selected, all reviewers count. Hovering a chip highlights its series.
+The chips keep each reviewer's unfiltered share, so the selection does not
+change them. In Findings a finding counts once, split equally among its
+selected finders, and Per review and By round keep only the PRs and rounds
+the selected reviewers reviewed. In Confidence and PR growth the filter
+selects the PRs and rounds the selected reviewers reviewed. By severity
+draws P0, P1 and P2 lines and keeps the reviewer chips.
 
 A model can follow a review method, a skill in this repository such as
 `opus-review`. The review record stores the method of each reviewer, read

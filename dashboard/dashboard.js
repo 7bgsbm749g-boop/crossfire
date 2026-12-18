@@ -25,7 +25,6 @@ let records = [],
   interval = "daily",
   mode = "total",
   filter = null,
-  highlight = null,
   graph,
   selected = -1;
 
@@ -92,9 +91,9 @@ const median = (numbers) => {
 // A reviewer is a model plus the review method it followed: "Claude Opus 5.5" means no method,
 // "Claude Opus 5.5 + opus-review" means that method. Rounds record each model's method in r[6].
 const variants = new Map();
-function selection() {
-  return variants.get($("reviewer").value) || null;
-}
+// Reviewers picked in the legend. None picked means all reviewers.
+const picked = new Set();
+const none = new Set();
 function reviewerName(round, model) {
   const method = round?.[6]?.[model];
   return method ? model + " + " + method : model;
@@ -104,11 +103,11 @@ function findingNames(row) {
   const round = prs[row[4]].rounds.find((r) => r[0] === row[5]);
   return row[3].map((m) => reviewerName(round, m));
 }
-function reviewedBy(round, name = $("reviewer").value) {
-  return !name || reviewerNames(round).includes(name);
+function reviewedBy(round, set = picked) {
+  return !set.size || reviewerNames(round).some((n) => set.has(n));
 }
-function foundBy(row, name = $("reviewer").value) {
-  return !name || findingNames(row).includes(name);
+function foundBy(row, set = picked) {
+  return !set.size || findingNames(row).some((n) => set.has(n));
 }
 function modelColor(name) {
   return colors[name] || variants.get(name)?.color || colors.Other;
@@ -169,13 +168,17 @@ function series() {
   const index = new Map(dates.map((p) => [p.day, p]));
   const rounds = new Map();
   const reviews = new Map();
+  const choice = scope ? none : picked;
+  // PRs in the date range, whichever reviewers are picked; reviews holds the picked ones.
+  const inRange = new Set();
   if (interval === "review") {
     const fallback = new Map();
     for (const row of records) if (!fallback.has(row[4])) fallback.set(row[4], row[0]);
     prs.forEach((pr, key) => {
       const day = pr.rounds[0]?.[1] || fallback.get(key);
-      if (matchesRepo(pr) && index.has(day) && pr.rounds.some((r) => reviewedBy(r)))
-        reviews.set(key, { key, day, total: 0, rows: [], values: {} });
+      if (!matchesRepo(pr) || !index.has(day)) return;
+      inRange.add(key);
+      if (pr.rounds.some((r) => reviewedBy(r, choice))) reviews.set(key, { key, day, total: 0, rows: [], values: {} });
     });
   }
   function roundPoint(n, key) {
@@ -187,20 +190,18 @@ function series() {
   if (byRound) {
     prs.forEach((pr, key) => {
       if (!matchesRepo(pr) || (scope && key !== scope.key)) return;
-      for (const r of pr.rounds) if (index.has(r[1]) && reviewedBy(r)) roundPoint(r[0], key);
+      for (const r of pr.rounds) if (index.has(r[1]) && reviewedBy(r, choice)) roundPoint(r[0], key);
     });
   }
   const counts = { P0: 0, P1: 0, P2: 0 };
   const totals = {};
   const metric = $("metric").value;
-  const choice = scope ? "" : $("reviewer").value;
+  const everyone = {};
   for (const row of scope ? scope.records : records) {
     const [day, severity, status, models, , round, inFix, , , repeat] = row;
     const pr = prs[row[4]];
-    if (!matchesRepo(pr) || (interval !== "review" && !index.has(day)) || !foundBy(row, choice)) continue;
+    if (!matchesRepo(pr) || (interval === "review" ? !inRange.has(row[4]) : !index.has(day))) continue;
     if (byRound && !pr.rounds.some(([n]) => n === round)) continue;
-    const point = interval === "review" ? reviews.get(row[4]) : byRound ? roundPoint(round, row[4]) : index.get(day);
-    if (!point) continue;
     const rejected = ["declined", "disagree"].includes(status);
     if (
       rejected !== (metric === "reject") ||
@@ -212,10 +213,17 @@ function series() {
       (metric === "shared" && models.length < 2)
     )
       continue;
-    if (severity) counts[severity]++;
+    const finders = findingNames(row);
+    const point = !foundBy(row, choice) ? null
+      : interval === "review" ? reviews.get(row[4]) : byRound ? roundPoint(round, row[4]) : index.get(day);
+    if (point && severity) counts[severity]++;
     if (filter && filter !== severity) continue;
-    // With a model selected, its findings count in full for that model.
-    const groups = $("group").value === "severity" ? [severity || "Unrated"] : choice ? [choice] : findingNames(row);
+    // Legend chips show every reviewer's share, whichever reviewers are picked.
+    for (const name of finders) everyone[name] = (everyone[name] || 0) + 1 / finders.length;
+    if (!point) continue;
+    // A finding is split equally among its picked finders.
+    const mine = choice.size ? finders.filter((n) => choice.has(n)) : finders;
+    const groups = $("group").value === "severity" ? [severity || "Unrated"] : mine;
     point.total++;
     point.rows.push(row);
     for (const name of groups) {
@@ -226,9 +234,9 @@ function series() {
   const days = interval === "review" ? reviewPoints(reviews.values())
     : byRound ? [...rounds.values()].sort((a, b) => a.day.slice(1) - b.day.slice(1)) : dates;
   if (!days.length) days.push({ day: byRound ? "R1" : stamp(Date.now()), total: 0, values: {}, rows: [] });
-  const names = scope && $("group").value === "severity" && !filter
-    ? [...Object.keys(levels), ...(totals.Unrated ? ["Unrated"] : [])]
-    : reviewerOrder().filter((name) => totals[name]);
+  const names = $("group").value !== "severity" ? reviewerOrder().filter((name) => totals[name])
+    : scope && !filter ? [...Object.keys(levels), ...(totals.Unrated ? ["Unrated"] : [])]
+    : [...Object.keys(levels), "Unrated"].filter((name) => totals[name]);
   const sum = days.reduce((s, day) => s + day.total, 0);
   const running = {};
   let runningTotal = 0;
@@ -241,7 +249,7 @@ function series() {
     }
     if (mode === "cumulative") point.total = runningTotal;
   }
-  return { names, days, counts, totals, sum, hasData: !!sum || !!reviews.size || !!(scope && rounds.size) };
+  return { names, days, counts, totals, everyone, sum, hasData: !!sum || !!reviews.size || !!(scope && rounds.size) };
 }
 
 function growthSeries() {
@@ -250,8 +258,9 @@ function growthSeries() {
   const groups = new Map(dates.map((p) => [p.day, p]));
   const rounds = new Map(),
     models = new Map(),
-    cohort = [];
-  const reviewer = $("reviewer").value;
+    cohort = [],
+    everyone = {};
+  const reviewer = picked.size > 0;
   prs.forEach((pr, key) => {
     if (!matchesRepo(pr)) return;
     const history = pr.rounds;
@@ -261,7 +270,8 @@ function growthSeries() {
     const originalSize = first[5];
     const compared = [];
     // Growth since the original size, credited to the models that reviewed the round before each change.
-    const credit = {};
+    const credit = {},
+      overall = {};
     for (let i = 1; i < history.length; i++) {
       const prev = history[i - 1],
         next = history[i];
@@ -275,19 +285,27 @@ function growthSeries() {
         if (!models.has(name)) models.set(name, []);
         models.get(name).push(delta);
       }
+      // The legend shows every reviewer's share of the unfiltered comparison.
+      if (connected) for (const name of names) overall[name] = (overall[name] || 0) + delta / names.length;
       if (reviewer ? !reviewedBy(prev) : !connected) continue;
-      for (const name of names) credit[name] = (credit[name] || 0) + delta / names.length;
+      // With reviewers picked, each change is split among the picked reviewers of its round.
+      const credited = reviewer ? names.filter((n) => picked.has(n)) : names;
+      const step = {};
+      for (const name of credited) step[name] = delta / credited.length;
+      for (const name of credited) credit[name] = (credit[name] || 0) + step[name];
       const n = prev[0];
       if (!rounds.has(n)) rounds.set(n, { day: "R" + n, rows: [], values: {} });
       const from = reviewer ? prev[5] : originalSize;
-      const change = { key, from, to: next[5], round: n, delta: next[5] - from, step: delta, credit: { ...credit } };
+      const change = { key, from, to: next[5], round: n, delta: next[5] - from, step: delta,
+        credit: reviewer ? step : { ...credit } };
       rounds.get(n).rows.push(change);
       compared.push(change);
     }
+    for (const [name, n] of Object.entries(overall)) everyone[name] = (everyone[name] || 0) + n;
     if (!compared.length) return;
     const from = reviewer ? compared.reduce((sum, r) => sum + r.from, 0) : originalSize;
     const to = reviewer ? compared.reduce((sum, r) => sum + r.to, 0) : compared.at(-1).to;
-    const row = { key, day: first[1], from, to, delta: to - from, credit: compared.at(-1).credit };
+    const row = { key, day: first[1], from, to, delta: to - from, credit: { ...credit } };
     groups.get(first[1]).rows.push(row);
     cohort.push(row);
   });
@@ -324,14 +342,11 @@ function growthSeries() {
   if (!days.length) days.push({ day: "R1", rows: [], total: 0, parts: {}, values: { Original: 0, Reviewed: 0 } });
   const from = cohort.reduce((sum, r) => sum + r.from, 0);
   const to = cohort.reduce((sum, r) => sum + r.to, 0);
-  const shares = {};
-  for (const row of cohort) for (const [name, n] of Object.entries(row.credit)) shares[name] = (shares[name] || 0) + n;
   return {
     days,
     names: [original, reviewed],
-    // A selected model already defines the comparison, so only the overview splits growth by model.
-    parts: reviewer ? [] : reviewerOrder().filter((name) => Object.hasOwn(parts, name) && days.some((d) => d.parts[name])),
-    shares,
+    parts: reviewerOrder().filter((name) => Object.hasOwn(parts, name) && days.some((d) => d.parts[name])),
+    everyone,
     models,
     sum: to - from,
     from,
@@ -342,7 +357,7 @@ function growthSeries() {
 }
 
 function byModelScores() {
-  return confidence && !scope && !selection() && $("group").value !== "combined";
+  return confidence && !scope && $("group").value !== "combined";
 }
 
 const validScore = (score) => Number.isInteger(score) && score >= 1 && score <= 5;
@@ -352,16 +367,18 @@ function confidenceSeries() {
   const dates = calendar();
   const groups = new Map(dates.map((point) => [point.day, point]));
   const rounds = new Map();
-  const reviewer = scope ? "" : $("reviewer").value;
-  const cohort = [];
+  const reviewer = !scope && picked.size > 0;
+  const cohort = [],
+    all = [];
   prs.forEach((pr, key) => {
     if (!matchesRepo(pr) || (scope && key !== scope.key)) return;
     const history = pr.rounds.filter((r) => validScore(r[2]));
     const first = history[0];
     if (!first || !groups.has(first[1])) return;
-    if (reviewer && !pr.rounds.some((r) => reviewedBy(r))) return;
     const initial = first[2];
     const latest = { key, day: first[1], initial, score: history.at(-1)[2] };
+    all.push(latest);
+    if (reviewer && !pr.rounds.some((r) => reviewedBy(r))) return;
     cohort.push(latest);
     if (!scope) groups.get(first[1]).rows.push(latest);
     for (const [n, day, score] of history) {
@@ -378,8 +395,8 @@ function confidenceSeries() {
   if (!days.length) days.push({ day: "R1", rows: [], values: {} });
   // By model: one score line per model, over the PRs that model reviewed.
   const reviewers = (key) => new Set(prs[key].rounds.flatMap(reviewerNames));
-  const models = byModelScores()
-    ? reviewerOrder().filter((m) => cohort.some((r) => reviewers(r.key).has(m))) : [];
+  const models = byModelScores() ? reviewerOrder().filter((m) =>
+    (!reviewer || picked.has(m)) && cohort.some((r) => reviewers(r.key).has(m))) : [];
   let count = 0, start = 0, end = 0, lastRound, own = {};
   for (const point of days) {
     if (mode !== "cumulative" || (scope && point.rows.length)) {
@@ -409,12 +426,13 @@ function confidenceSeries() {
       point.counts[m] = own[m]?.n || 0;
     }
   }
-  const latest = {};
-  for (const m of models) {
-    const mine = cohort.filter((r) => reviewers(r.key).has(m));
-    latest[m] = { count: mine.length, score: mine.reduce((sum, r) => sum + r.score, 0) / mine.length };
+  // Legend chips: each reviewer's mean latest score over every PR it reviewed in range.
+  const everyone = {};
+  for (const m of reviewerOrder()) {
+    const mine = all.filter((r) => reviewers(r.key).has(m));
+    if (mine.length) everyone[m] = { count: mine.length, score: mine.reduce((sum, r) => sum + r.score, 0) / mine.length };
   }
-  return { days, names: models.length ? ["First", ...models] : ["First", "Score"], models, latest, cohort, hasData: cohort.length > 0 };
+  return { days, names: models.length ? ["First", ...models] : ["First", "Score"], models, everyone, cohort, hasData: cohort.length > 0 };
 }
 
 function confidenceSummary() {
@@ -436,9 +454,8 @@ function confidenceSummary() {
   $("legend").replaceChildren();
   element($("legend"), "span", "First score", "solid baseline");
   if (!graph.models.length) element($("legend"), "span", seriesLabel("Score"), "solid current");
-  if (!graph.models.includes(highlight)) highlight = null;
-  for (const m of graph.models) {
-    const { count: n, score } = graph.latest[m];
+  if (scope) return;
+  for (const [m, { count: n, score }] of Object.entries(graph.everyone)) {
     legendButton(m, scoreText(score), "Mean latest score of " + n + (n === 1 ? " PR" : " PRs") + " this model reviewed");
   }
 }
@@ -452,7 +469,7 @@ function scoreDefinition() {
 function seriesLabel(name) {
   if (confidence && graph?.models?.includes(name)) return name;
   if (confidence) return name === "First" ? "First score" : interval === "round" ? "Round score" : "Latest score";
-  return growth && name === original && $("reviewer").value ? "Before" : name;
+  return growth && name === original && picked.size ? "Before" : name;
 }
 function growthSummary() {
   const { from, to, sum, count, models } = graph;
@@ -468,9 +485,8 @@ function growthSummary() {
     $("sizes").append(div);
   }
   $("legend").innerHTML = '<span class="solid">' + seriesLabel(original) + '</span><span class="dotted">Reviewed</span>';
-  if (!graph.parts.includes(highlight)) highlight = null;
-  for (const name of graph.parts) {
-    legendButton(name, signed(Math.round(graph.shares[name] || 0)) + " LOC",
+  for (const name of reviewerOrder().filter((n) => Object.hasOwn(graph.everyone, n))) {
+    legendButton(name, signed(Math.round(graph.everyone[name])) + " LOC",
       "Net size change after rounds this model reviewed. Rounds with several reviewers split it equally.");
   }
   $("reviewers").replaceChildren();
@@ -485,10 +501,9 @@ function growthSummary() {
       " rounds</span><strong>" +
       signed(median(values)) +
       " median LOC</strong>";
-    b.setAttribute("aria-pressed", $("reviewer").value === name);
+    b.setAttribute("aria-pressed", picked.has(name));
     b.onclick = () => {
-      $("reviewer").value = $("reviewer").value === name ? "" : name;
-      $("reviewer").onchange();
+      togglePick(name);
       $("graph").scrollIntoView({ block: "center" });
     };
     $("reviewers").append(b);
@@ -496,7 +511,9 @@ function growthSummary() {
 }
 
 function focusSeries(name) {
-  for (const area of $("plot").querySelectorAll(".area")) {
+  const areas = [...$("plot").querySelectorAll(".area")];
+  if (name && !areas.some((a) => a.dataset.name === name)) name = null;
+  for (const area of areas) {
     area.style.opacity = name && area.dataset.name !== name ? 0.19 : 1;
   }
 }
@@ -505,13 +522,14 @@ function setLocation(day, pr) {
   if (scope) return;
   const params = new URLSearchParams();
   if (confidence || growth) params.set("view", confidence ? "confidence" : "growth");
-  const ids = growth ? ["repo", "reviewer", "range"] : confidence ? ["repo", "reviewer", "group", "range"]
-    : ["repo", "reviewer", "metric", "group", "range"];
+  const ids = growth ? ["repo", "range"] : confidence ? ["repo", "group", "range"]
+    : ["repo", "metric", "group", "range"];
   for (const id of ids) {
     const selected = $(id).value;
     if (selected && !["0", "all", "model"].includes(selected)) params.set(id, selected);
   }
   if (!growth && !confidence && filter) params.set("level", filter);
+  for (const name of reviewerOrder()) if (picked.has(name)) params.append("reviewer", name);
   if (mode !== "total") params.set("mode", mode);
   if (interval !== "daily") params.set("interval", interval);
   if (day) params.set("point", day);
@@ -526,9 +544,11 @@ function restoreView() {
   filter = null;
   const params = new URLSearchParams(location.search);
   const view = ["growth", "confidence"].includes(params.get("view")) ? params.get("view") : "findings";
-  for (const id of ["metric", "range", "group", "reviewer", "repo"]) {
+  picked.clear();
+  for (const name of params.getAll("reviewer")) if (variants.has(name) || name === "Other") picked.add(name);
+  for (const id of ["metric", "range", "group", "repo"]) {
     const el = $(id);
-    el.value = { metric: "all", range: "0", group: "model", reviewer: "", repo: "" }[id];
+    el.value = { metric: "all", range: "0", group: "model", repo: "" }[id];
     if ([...el.options].some((o) => o.value === params.get(id))) el.value = params.get(id);
     el.parentNode.querySelector("span").textContent = el.selectedOptions[0].text;
   }
@@ -569,11 +589,10 @@ function update() {
   graph.today = stamp(Date.now());
   const comparison = growth || confidence;
   $("metricLabel").hidden = $("severity").hidden = comparison;
-  group.parentNode.hidden = growth || (confidence && (!!scope || !!selection()));
+  group.parentNode.hidden = growth || (confidence && !!scope);
   $("confidenceLabel").hidden = !confidence;
   $("growthLabel").hidden = $("comparison").hidden = !growth;
   $("sizes").hidden = !comparison;
-  $("reviewer").parentNode.hidden = !!scope;
   document.querySelector(".controls").hidden = confidence && !!scope;
   $("definition").textContent = confidence ? scoreDefinition() : growth
     ? "Size counts added and deleted text lines in the PR diff. Daily groups PRs by first review date. Cumulative adds the sizes through each point. By round compares mean original size with mean size after that round. Selecting a reviewer compares only their rounds, summing paired before and after sizes by date. The reviewer table shows median size change after each model’s rounds. Models can review the same PR. Rebased or missing comparisons are skipped."
@@ -581,8 +600,9 @@ function update() {
   if (interval === "review") {
     $("definition").textContent += " Each step is one PR, ordered by its first review. The date filter uses that date.";
   }
-  if (selection() && !comparison) {
-    $("definition").textContent += " The model filter counts each finding the model reported in full. A model with a method, such as “+ opus-review”, is a separate reviewer; the round that first reported a finding decides which one found it.";
+  if (!scope) {
+    $("definition").textContent += " Select models in the legend to filter; select several to compare them. A model with a method, such as “+ opus-review”, is a separate reviewer" +
+      (comparison ? "." : "; the round that first reported a finding decides which one found it. A finding is split equally among its selected finders.");
   }
   if (mode === "cumulative" && !comparison) {
     $("definition").textContent += " Cumulative counts all matching findings through each point.";
@@ -618,16 +638,26 @@ function findingSummary() {
     button.lastChild.textContent = format.format(counts[level]);
     button.setAttribute("aria-pressed", !filter || filter === level);
   });
-  if (!names.includes(highlight)) highlight = null;
   $("legend").replaceChildren();
-  for (const name of names) {
-    const counted = selection() && $("group").value !== "severity";
-    legendButton(name, counted ? format.format(totals[name] || 0) : (((totals[name] || 0) / (sum || 1)) * 100).toFixed(1) + "%",
-      format.format(totals[name] || 0) + ($("group").value === "model" && !selection() ? " · Shared finds split equally" : ""));
+  // Inside a PR the legend is a key for its severity lines; otherwise it picks reviewers.
+  if (scope) {
+    for (const name of names) legendButton(name, format.format(totals[name] || 0), "", false);
+    return;
+  }
+  const all = Object.values(graph.everyone).reduce((a, b) => a + b, 0) || 1;
+  for (const name of reviewerOrder().filter((n) => graph.everyone[n])) {
+    legendButton(name, ((100 * graph.everyone[name]) / all).toFixed(1) + "%",
+      format.format(graph.everyone[name]) + " findings · shared finds split equally");
   }
 }
 
-function legendButton(name, value, title) {
+function togglePick(name) {
+  if (!picked.delete(name)) picked.add(name);
+  update();
+}
+
+// Hovering a chip highlights its series; clicking a reviewer chip adds it to or removes it from the filter.
+function legendButton(name, value, title, pick = true) {
   const button = document.createElement("button");
   button.dataset.name = name;
   button.style.setProperty("--color", modelColor(name));
@@ -635,15 +665,12 @@ function legendButton(name, value, title) {
   button.children[1].textContent = name;
   button.lastChild.textContent = value;
   button.title = title;
-  button.setAttribute("aria-pressed", name === highlight);
   button.onpointerenter = () => focusSeries(name);
-  button.onpointerleave = () => focusSeries(highlight);
-  button.onclick = () => {
-    highlight = name === highlight ? null : name;
-    for (const b of $("legend").querySelectorAll("button"))
-      b.setAttribute("aria-pressed", b.dataset.name === highlight);
-    focusSeries(highlight);
-  };
+  button.onpointerleave = () => focusSeries(null);
+  if (pick) {
+    button.setAttribute("aria-pressed", picked.has(name));
+    button.onclick = () => togglePick(name);
+  }
   $("legend").append(button);
 }
 
@@ -747,7 +774,7 @@ function draw() {
         if (i - start === 1) svg("circle", { cx: x(start), cy: y(curve[0]), r: 3.5, fill: modelColor(name) }, area);
       }
     }
-    focusSeries(highlight);
+    focusSeries(null);
   } else if (growth && graph.hasData) {
     const before = controls(days.map((d) => d.values.Original));
     const after = controls(days.map((d) => d.values.Reviewed));
@@ -786,7 +813,7 @@ function draw() {
       });
       if (days.length === 1) svg("circle", { cx: x(0), cy: y(curve[0]), r: 4, fill: modelColor(name) });
     }
-    focusSeries(highlight);
+    focusSeries(null);
   } else if (lines) {
     for (const name of names) {
       const group = svg("g", { class: "area", "data-name": name });
@@ -795,7 +822,7 @@ function draw() {
         "stroke-linecap": "round" }, group);
       if (days.length === 1) svg("circle", { cx: x(0), cy: y(curve[0]), r: 4, fill: modelColor(name) }, group);
     }
-    focusSeries(highlight);
+    focusSeries(null);
   } else if (!growth) {
     let stack = Array(days.length * 3 - 2).fill(0);
     names
@@ -846,7 +873,7 @@ function draw() {
         });
       }
     }
-    focusSeries(highlight);
+    focusSeries(null);
   }
   graph.cursor = svg("g", { visibility: "hidden" });
   svg("line", { y1: 10, y2: bottom, stroke: "#ffffff70", "stroke-dasharray": "4 4" }, graph.cursor);
@@ -887,7 +914,7 @@ function inspect(i) {
   if (confidence) row(heading, point.count + (point.count === 1 ? " PR" : " PRs"));
   else row(heading, growth ? signed(point.total) + " LOC" : format.format(point.total));
   if (!growth && !confidence && interval === "round" && !scope) row("PRs reviewed", point.reviews.size);
-  if (growth && point.step != null && !$("reviewer").value) row("This round", signed(point.step) + " LOC");
+  if (growth && point.step != null && !picked.size) row("This round", signed(point.step) + " LOC");
   if (growth) row(interval === "round" ? "PRs · mean size" : "PRs", format.format(point.count));
   if (growth) {
     for (const name of graph.parts) {
@@ -991,7 +1018,7 @@ $("download").onclick = () => {
       "crossfire",
       $("repo").value.replace("/", "-"),
       confidence ? "confidence" : growth ? "growth" : $("metric").value,
-      !scope && $("reviewer").value.replace(/[^A-Za-z0-9.]+/g, "-"),
+      !scope && [...picked].join("-").replace(/[^A-Za-z0-9.-]+/g, "-"),
       !growth && !confidence && filter,
       interval,
       mode !== "total" && mode,
@@ -1059,7 +1086,7 @@ function openPR(key, details, restoring) {
   $("selection").textContent = "Review rounds";
   interval = pr.rounds.length ? "round" : "daily";
   mode = "total";
-  filter = highlight = null;
+  filter = null;
   for (const [id, value] of [["group", "severity"], ["metric", "all"]]) {
     $(id).value = value;
     $(id).parentNode.querySelector("span").textContent = $(id).selectedOptions[0].text;
@@ -1097,7 +1124,7 @@ function expandPR(parent, key, rows, change, restoring) {
     element(numbers, "b", change.initial + " → " + change.score + "/5", "scorePair");
   } else if (change) {
     element(numbers, "b", signed(change.delta) + " LOC");
-    if (change.step != null && !$("reviewer").value)
+    if (change.step != null && !picked.size)
       element(numbers, "span", signed(change.step) + " this round");
   }
   if (!confidence) {
@@ -1278,16 +1305,12 @@ async function refresh() {
         if (r[6]?.[model]) methods.get(model).add(r[6][model]);
       }
     }
-    const reviewer = $("reviewer").value;
-    $("reviewer").length = 1;
     variants.clear();
     for (const model of Object.keys(colors).filter((m) => methods.has(m) && m !== "Other")) {
       variants.set(model, { model });
       for (const method of [...methods.get(model)].sort())
         variants.set(model + " + " + method, { model, method, color: tint(colors[model]) });
     }
-    for (const name of variants.keys()) $("reviewer").add(new Option(name, name));
-    if (variants.has(reviewer)) $("reviewer").value = reviewer;
     restoreView();
   } catch (error) {
     console.error(error);
