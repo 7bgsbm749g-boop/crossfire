@@ -23,7 +23,8 @@ const dateLabel = (day, year = false) =>
 const dayMs = 86400000;
 const stamp = (time) => new Date(time).toISOString().slice(0, 10);
 let records = [],
-  mode = "daily",
+  interval = "daily",
+  mode = "total",
   filter = null,
   highlight = null,
   graph,
@@ -133,12 +134,12 @@ function calendar() {
 }
 
 function series() {
-  const byRound = mode === "round";
+  const byRound = interval === "round";
   const dates = calendar();
   const index = new Map(dates.map((p) => [p.day, p]));
   const rounds = new Map();
   const reviews = new Map();
-  if (mode === "review") {
+  if (interval === "review") {
     const fallback = new Map();
     for (const row of records) if (!fallback.has(row[4])) fallback.set(row[4], row[0]);
     prs.forEach((pr, key) => {
@@ -164,9 +165,9 @@ function series() {
   for (const row of scope ? scope.records : records) {
     const [day, severity, status, models, , round, inFix, , , repeat] = row;
     const pr = prs[row[4]];
-    if (!matchesRepo(pr) || (mode !== "review" && !index.has(day))) continue;
+    if (!matchesRepo(pr) || (interval !== "review" && !index.has(day))) continue;
     if (byRound && !pr.rounds.some(([n]) => n === round)) continue;
-    const point = mode === "review" ? reviews.get(row[4]) : byRound ? roundPoint(round, row[4]) : index.get(day);
+    const point = interval === "review" ? reviews.get(row[4]) : byRound ? roundPoint(round, row[4]) : index.get(day);
     if (!point) continue;
     const rejected = ["declined", "disagree"].includes(status);
     if (
@@ -189,7 +190,7 @@ function series() {
       totals[name] = (totals[name] || 0) + 1 / groups.length;
     }
   }
-  const days = mode === "review" ? reviewPoints(reviews.values())
+  const days = interval === "review" ? reviewPoints(reviews.values())
     : byRound ? [...rounds.values()].sort((a, b) => a.day.slice(1) - b.day.slice(1)) : dates;
   if (!days.length) days.push({ day: byRound ? "R1" : stamp(Date.now()), total: 0, values: {}, rows: [] });
   const names = scope && $("group").value === "severity" && !filter
@@ -212,7 +213,7 @@ function series() {
 }
 
 function growthSeries() {
-  const byRound = mode === "round",
+  const byRound = interval === "round",
     dates = calendar();
   const groups = new Map(dates.map((p) => [p.day, p]));
   const rounds = new Map(),
@@ -254,7 +255,7 @@ function growthSeries() {
     groups.get(first[1]).rows.push(row);
     cohort.push(row);
   });
-  const days = mode === "review" ? comparisonPoints(cohort)
+  const days = interval === "review" ? comparisonPoints(cohort)
     : byRound ? [...rounds.values()].sort((a, b) => a.rows[0].round - b.rows[0].round) : dates;
   const totals = { Original: 0, Reviewed: 0 };
   let running = 0;
@@ -314,8 +315,8 @@ function confidenceSeries() {
       if (scope) groups.get(day).rows = [row];
     }
   });
-  const byRound = mode === "round";
-  const days = mode === "review" ? comparisonPoints(cohort)
+  const byRound = interval === "round";
+  const days = interval === "review" ? comparisonPoints(cohort)
     : byRound ? [...rounds.values()].sort((a, b) => a.rows[0].round - b.rows[0].round) : dates;
   if (!days.length) days.push({ day: "R1", rows: [], values: {} });
   let count = 0, start = 0, end = 0, lastRound;
@@ -361,11 +362,11 @@ function confidenceSummary() {
 function scoreDefinition() {
   const scale = "5 = no open findings. 4 = P2 only. 3 = one P1. 2 = multiple P1s. 1 = any P0.";
   if (scope) return "Each round uses its recorded score. Daily shows the last score of each day. Cumulative carries it forward. " + scale;
-  return "Average latest score and share at 5/5 for PRs grouped by their first scored review date. Cumulative includes each PR once. By round compares only PRs that reached that round. The model filter includes PRs the model reviewed. " + scale;
+  return "Average latest score and share at 5/5 for PRs grouped by their first scored review date. Cumulative shows running averages, counting each PR once. By round compares only PRs that reached that round. The model filter includes PRs the model reviewed. " + scale;
 }
 
 function seriesLabel(name) {
-  if (confidence) return name === "First" ? "First score" : mode === "round" ? "Round score" : "Latest score";
+  if (confidence) return name === "First" ? "First score" : interval === "round" ? "Round score" : "Latest score";
   return growth && name === original && $("reviewer").value ? "Before" : name;
 }
 function growthSummary() {
@@ -420,7 +421,8 @@ function setLocation(day, pr) {
     if (selected && !["0", "all", "model"].includes(selected)) params.set(id, selected);
   }
   if (!growth && !confidence && filter) params.set("level", filter);
-  if (mode !== "daily") params.set("mode", mode);
+  if (mode !== "total") params.set("mode", mode);
+  if (interval !== "daily") params.set("interval", interval);
   if (day) params.set("point", day);
   if (pr?.repo) params.set("pr", pr.repo + "-" + pr.number);
   window.history.replaceState(history.state, "", params.size ? "?" + params : "/");
@@ -431,7 +433,6 @@ function restoreView() {
   const returning = !!scope;
   scope = null;
   filter = null;
-  mode = "daily";
   const params = new URLSearchParams(location.search);
   const view = ["growth", "confidence"].includes(params.get("view")) ? params.get("view") : "findings";
   for (const id of ["metric", "range", "group", "reviewer", "repo"]) {
@@ -441,12 +442,15 @@ function restoreView() {
     el.parentNode.querySelector("span").textContent = el.selectedOptions[0].text;
   }
   if (Object.hasOwn(levels, params.get("level"))) filter = params.get("level");
-  if (["daily", "review", "cumulative", "round", ...(view === "findings" ? ["share"] : [])].includes(params.get("mode")))
-    mode = params.get("mode");
+  // Older links store both the interval and the scale in a single parameter.
+  const saved = params.get("mode");
+  const grouping = params.get("interval") || saved;
+  interval = ["review", "round"].includes(grouping) ? grouping : "daily";
+  mode = interval !== "round" && ["cumulative", "share"].includes(saved) ? saved : "total";
   setView(view);
   const target = params.get("pr") ?? history.state?.key;
   const i = graph.days.findIndex((d) => {
-    if (mode !== "review" || target == null) return (d.id || d.day) === params.get("point");
+    if (interval !== "review" || target == null) return (d.id || d.day) === params.get("point");
     const pr = prs[d.key];
     return pr?.repo ? target === pr.repo + "-" + pr.number : d.key === target;
   });
@@ -462,8 +466,8 @@ function update() {
   pinned = -1;
   $("scope").hidden = !scope;
   $("range").parentNode.hidden = $("repoLabel").hidden = !!scope;
-  $("range").parentNode.title = growth || confidence || mode === "review" ? "Date of first review" : "Date first found";
-  $("stepper").hidden = mode !== "review";
+  $("range").parentNode.title = growth || confidence || interval === "review" ? "Date of first review" : "Date first found";
+  $("stepper").hidden = interval !== "review";
   $("explorer").hidden = !scope;
   graph = confidence ? confidenceSeries() : growth ? growthSeries() : series();
   graph.today = stamp(Date.now());
@@ -475,18 +479,31 @@ function update() {
   $("reviewer").parentNode.hidden = !comparison || !!scope;
   document.querySelector(".controls").hidden = confidence && !!scope;
   $("definition").textContent = confidence ? scoreDefinition() : growth
-    ? "Size counts added and deleted text lines in the PR diff. Daily groups PRs by first review date. Cumulative adds those groups. By round compares mean original size with mean size after that round. Selecting a reviewer compares only their rounds, summing paired before and after sizes by date. The reviewer table shows median size change after each model’s rounds. Models can review the same PR. Rebased or missing comparisons are skipped."
-    : definitions[$("metric").value] + (mode === "round" ? " By round groups first reports by round number within the selected dates. Unknown rounds are excluded." : "");
-  if (mode === "review") {
+    ? "Size counts added and deleted text lines in the PR diff. Daily groups PRs by first review date. Cumulative adds the sizes through each point. By round compares mean original size with mean size after that round. Selecting a reviewer compares only their rounds, summing paired before and after sizes by date. The reviewer table shows median size change after each model’s rounds. Models can review the same PR. Rebased or missing comparisons are skipped."
+    : definitions[$("metric").value] + (interval === "round" ? " By round groups first reports by round number within the selected dates. Unknown rounds are excluded." : "");
+  if (interval === "review") {
     $("definition").textContent += " Each step is one PR, ordered by its first review. The date filter uses that date.";
+  }
+  if (mode === "share") {
+    $("definition").textContent += interval === "review"
+      ? " Share uses each PR’s matching findings as 100%."
+      : " Share uses each day’s matching findings as 100%.";
+  } else if (mode === "cumulative" && !comparison) {
+    $("definition").textContent += " Cumulative counts all matching findings through each point.";
   }
   $("graph").setAttribute(
     "aria-label",
     (confidence ? "Confidence score" : growth ? "PR size" : $("metric").selectedOptions[0].text) + ". Use arrow keys and Enter to explore.",
   );
+  for (const b of document.querySelectorAll("[data-interval]")) {
+    b.hidden = !!scope && (b.dataset.interval === "review" ||
+      (b.dataset.interval === "round" && !prs[scope.key].rounds.length));
+    b.setAttribute("aria-pressed", b.dataset.interval === interval);
+  }
+  $("scale").hidden = interval === "round";
+  $("raw").textContent = confidence ? "Score" : growth ? "Size" : "Count";
   for (const b of document.querySelectorAll("[data-mode]")) {
-    b.hidden = (comparison && b.dataset.mode === "share") || (!!scope && b.dataset.mode === "review") ||
-      (!!scope && !prs[scope.key].rounds.length && b.dataset.mode === "round");
+    b.hidden = comparison && b.dataset.mode === "share";
     b.setAttribute("aria-pressed", b.dataset.mode === mode);
   }
   if (confidence) confidenceSummary();
@@ -583,8 +600,8 @@ function draw() {
   for (let i = 0; i <= ticks; i++) {
     const j = Math.round((i * (days.length - 1)) / (ticks || 1));
     svg("text", { x: x(j), y: h - 5, "text-anchor": "middle" }).textContent =
-      mode === "review" ? (days[j].index ? "#" + days[j].index : "")
-        : mode === "round" ? days[j].day : dateLabel(days[j].day);
+      interval === "review" ? (days[j].index ? "#" + days[j].index : "")
+        : interval === "round" ? days[j].day : dateLabel(days[j].day);
   }
   const defs = svg("defs");
   const path = (points, reverse = false, offset = 0) => {
@@ -679,7 +696,7 @@ function draw() {
         }
         stack = next;
       });
-    if (names.length || (mode === "review" && graph.hasData)) {
+    if (names.length || (interval === "review" && graph.hasData)) {
       if (days.length === 1) svg("circle", { cx: x(0), cy: y(stack[0]), r: 4, fill: "#ff8b37" });
       for (const [width, opacity] of [
         [9, 0.055],
@@ -732,15 +749,15 @@ function inspect(i) {
     line.append(b);
     tip.append(line);
   }
-  if (mode === "review") row(reviewName(point.key), "Step " + point.index);
+  if (interval === "review") row(reviewName(point.key), (mode === "cumulative" ? "Through step " : "Step ") + point.index);
   const heading = pointLabel(point);
   if (confidence) row(heading, point.count + (point.count === 1 ? " PR" : " PRs"));
   else row(heading, growth ? signed(point.total) + " LOC" : format.format(point.total));
-  if (!growth && !confidence && mode === "round" && !scope) row("PRs reviewed", point.reviews.size);
+  if (!growth && !confidence && interval === "round" && !scope) row("PRs reviewed", point.reviews.size);
   if (growth && point.step != null && !$("reviewer").value) row("This round", signed(point.step) + " LOC");
-  if (growth) row(mode === "round" ? "PRs · mean size" : "PRs", format.format(point.count));
+  if (growth) row(interval === "round" ? "PRs · mean size" : "PRs", format.format(point.count));
   for (const name of names) {
-    if (mode === "review" && !confidence && !growth && !point.values[name]) continue;
+    if (interval === "review" && !confidence && !growth && !point.values[name]) continue;
     row(
       seriesLabel(name),
       confidence ? scoreText(point.values[name]) : format.format(point.values[name]) + (mode === "share" ? "%" : ""),
@@ -798,10 +815,11 @@ for (const control of document.querySelectorAll("select")) {
     update();
   };
 }
-for (const button of document.querySelectorAll("[data-mode]")) {
+for (const button of document.querySelectorAll("[data-interval], [data-mode]")) {
   button.onclick = () => {
-    mode = button.dataset.mode;
-    for (const b of button.parentNode.children) b.setAttribute("aria-pressed", b === button);
+    if (button.dataset.interval) interval = button.dataset.interval;
+    if (button.dataset.mode) mode = button.dataset.mode;
+    if (interval === "round") mode = "total";
     update();
   };
 }
@@ -809,17 +827,17 @@ $("download").onclick = () => {
   const { days, names } = graph;
   const csv = [
     [
-      ...(mode === "review" ? ["Step", "Review"] : []),
-      mode === "round" ? (growth ? "After round" : "Round") : "Date (UTC)",
+      ...(interval === "review" ? ["Step", "Review"] : []),
+      interval === "round" ? (growth ? "After round" : "Round") : "Date (UTC)",
       confidence ? "PRs" : growth ? "Growth (LOC)" : "Total",
-      ...(mode === "round" && growth ? ["This round (LOC)"] : []),
+      ...(interval === "round" && growth ? ["This round (LOC)"] : []),
       ...names.map((n) => seriesLabel(n) + (mode === "share" ? " (%)" : "")),
     ],
     ...days.map((p) => [
-      ...(mode === "review" ? [p.index, reviewName(p.key)] : []),
+      ...(interval === "review" ? [p.index, reviewName(p.key)] : []),
       p.day,
       confidence ? p.count : p.total,
-      ...(mode === "round" && growth ? [p.step] : []),
+      ...(interval === "round" && growth ? [p.step] : []),
       ...names.map((n) => p.values[n] == null ? "" : +p.values[n].toFixed(4)),
     ]),
   ];
@@ -833,7 +851,8 @@ $("download").onclick = () => {
       $("repo").value.replace("/", "-"),
       confidence ? "confidence" : growth ? "growth" : $("metric").value,
       growth || confidence ? (scope ? "" : $("reviewer").value) : filter,
-      mode,
+      interval,
+      mode !== "total" && mode,
       days.at(-1).day,
     ]
       .filter(Boolean)
@@ -858,7 +877,7 @@ function link(parent, url, text) {
 }
 
 function pointLabel(point) {
-  if (mode !== "round") return dateLabel(point.day, true);
+  if (interval !== "round") return dateLabel(point.day, true);
   return (growth ? "After round " : "Round ") + point.day.slice(1);
 }
 
@@ -896,7 +915,8 @@ function openPR(key, details, restoring) {
   details.querySelector(".numbers").replaceChildren();
   element(details.querySelector(".numbers"), "span", "Close");
   $("selection").textContent = "Review rounds";
-  mode = pr.rounds.length ? "round" : "daily";
+  interval = pr.rounds.length ? "round" : "daily";
+  mode = "total";
   filter = highlight = null;
   for (const [id, value] of [["group", "severity"], ["metric", "all"]]) {
     $(id).value = value;
@@ -1002,17 +1022,17 @@ function explore(i, target) {
     const headings = [...$("list").querySelectorAll(".round")];
     const target = headings.find((h) => {
       if (confidence) return h.dataset.round === "R" + point.round;
-      return (mode === "round" ? h.dataset.round : h.dataset.day) === point.day;
+      return (interval === "round" ? h.dataset.round : h.dataset.day) === point.day;
     });
     (target || $("explorer")).scrollIntoView({ block: "start" });
     return;
   }
-  if (mode === "review") {
+  if (interval === "review") {
     $("previous").disabled = i === 0;
     $("next").disabled = i === graph.days.length - 1;
     group.set(point.key, { rows: [], change: growth || confidence ? point.rows[0] : null });
   }
-  const points = mode === "cumulative" ? graph.days.slice(0, i + 1) : [point];
+  const points = interval === "daily" && mode === "cumulative" ? graph.days.slice(0, i + 1) : [point];
   for (const item of points) {
     for (const row of item.rows) {
       const key = growth || confidence ? row.key : row[4];
@@ -1023,7 +1043,7 @@ function explore(i, target) {
   if (growth) {
     for (const row of records) group.get(row[4])?.rows.push(row);
   }
-  $("selection").textContent = mode === "review" ? "Step " + point.index + " · " + pointLabel(point) :
+  $("selection").textContent = interval === "review" ? "Step " + point.index + " · " + pointLabel(point) :
     (mode === "cumulative" ? "Through " : "") + pointLabel(point) +
     " · " +
     group.size +
@@ -1045,7 +1065,7 @@ function explore(i, target) {
   if (!ordered.length) element(list, "p", "No matching reviews");
   $("explorer").hidden = false;
   if (active) active.open = true;
-  (active || $("explorer")).scrollIntoView({ block: mode === "review" ? "nearest" : "start" });
+  (active || $("explorer")).scrollIntoView({ block: interval === "review" ? "nearest" : "start" });
 }
 
 $("previous").onclick = () => explore(pinned - 1);
@@ -1076,7 +1096,7 @@ function setView(next) {
   }
   growth = next === "growth";
   confidence = next === "confidence";
-  if ((growth || confidence) && mode === "share") mode = "daily";
+  if ((growth || confidence) && mode === "share") mode = "total";
   for (const button of document.querySelectorAll(".views button"))
     button.setAttribute("aria-pressed", button.id === next);
   update();

@@ -310,8 +310,14 @@ output {
   padding-top: 24px;
   flex-direction: row-reverse;
 }
-.switch {
-  gap: 20px;
+.switch,
+.switch > div {
+  display: flex;
+  gap: 16px;
+}
+#scale {
+  padding-left: 16px;
+  border-left: 1px solid var(--edge);
 }
 .switch button {
   font-size: 14px;
@@ -333,7 +339,7 @@ output {
   right: 0;
 }
 #legend {
-  gap: 18px clamp(20px, 2.55vw, 48px);
+  gap: 18px clamp(18px, 2vw, 40px);
   flex-wrap: wrap;
 }
 #legend button {
@@ -370,6 +376,8 @@ i {
   main {
     width: 91%;
   }
+}
+@media (max-width: 1390px) {
   .foot {
     flex-direction: column;
     gap: 24px;
@@ -378,6 +386,8 @@ i {
   .switch button[aria-pressed="true"]:before {
     top: -17px;
   }
+}
+@media (max-width: 1150px) {
   #legend {
     width: 100%;
     justify-content: space-between;
@@ -480,9 +490,6 @@ i {
   }
   #legend button {
     gap: 2px 7px;
-  }
-  .switch {
-    gap: 22px;
   }
 }
 [hidden] {
@@ -920,7 +927,6 @@ details[open] .prName b,
   content: none;
 }
 @media (max-width: 560px) {
-  .switch { gap: 14px; flex-wrap: wrap; font-size: 13px; }
   .trends th, .trends td { min-width: 34px; }
 }
 .baseline:before {
@@ -1005,12 +1011,33 @@ details[open] .prName b,
     display: none;
   }
   .switch {
-    gap: clamp(8px, 3vw, 15px);
-    max-width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    width: 100%;
+  }
+  .switch > div {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 0;
+    justify-items: center;
+  }
+  .foot {
+    padding-top: 0;
+    gap: 16px;
+  }
+  #scale {
+    padding-left: 0;
+    border-left: none;
+    border-top: 1px solid var(--edge);
   }
   .switch button {
-    font-size: clamp(11px, 3.25vw, 14px);
-    white-space: nowrap;
+    padding: 10px 0;
+    font-size: 13px;
+  }
+  .switch button[aria-pressed="true"]:before {
+    top: -1px;
   }
   #stepper {
     margin-right: 4px;

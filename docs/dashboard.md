@@ -50,14 +50,14 @@ names and finding identifiers stay in the private index and transfer queue.
   later rounds. The tooltip shows how many reached each round. Select a
   point and open a review to plot its P0, P1 and P2 trends. Zero means
   no new bugs of that severity were recorded in that round. Findings with
-  no known round appear only in date views. Back restores the overview.
+  no known round appear in Daily and Per review. Back restores the overview.
 - Convergence flags new P0 or P1 reports on a line added or changed since
   the previous review. Repeat files counts new findings in a file after
   two earlier rounds with new findings there. Late finds starts at round
   three. These are leads for inspection. They cannot prove that a fix
   caused a fault or that a report was unnecessary.
 - Growth measures additions plus deletions against the merge base, including
-  tests and documentation. Daily and cumulative group paired PR sizes by
+  tests and documentation. Daily groups paired PR sizes by
   first review date. By round compares mean original size with mean size at
   the next reviewed commit for the same PRs. This round shows the change
   since the preceding snapshot. The overall comparison stops at the first
@@ -79,7 +79,7 @@ score is 5. A model filter selects PRs that model reviewed. Each PR counts
 once, including when multiple models reviewed it.
 
 - Daily groups PRs by the UTC date of the first scored review.
-- Cumulative includes all PRs in the selected range through each date.
+- Cumulative shows the running mean through each date or review.
 - By round compares the first score with the score at that round for PRs
   that reached it. The tooltip gives the number of PRs behind each point.
 
@@ -89,12 +89,19 @@ The Findings tab shows new P0, P1 and P2 counts for the same PR.
 
 ## Per review and repository filters
 
+Choose Daily or Per review independently of the chart scale. Cumulative
+adds findings or PR sizes through each point, starting at the beginning
+of the selected range. In Findings, Share shows the percentage for each
+model or severity within a single day or review. Points with no matching
+findings stay at zero. By round groups the data separately.
+
 Per review gives each reviewed PR one point, in order of its first review.
 The date range selects PRs by that date. Findings includes all rounds of
 each selected PR, including reviews with zero matching bugs. Entries with
 only finding history use the earliest finding date. Confidence compares the
 first and latest scores. PR growth includes reviews with comparable sizes.
-Open a point to inspect the PR or use the arrows to step between reviews.
+Open a point to inspect that PR, even in Cumulative, or use the arrows
+to step between reviews.
 Within a PR, By round shows the individual rounds.
 
 The repository filter applies to all charts and CSV downloads. Public

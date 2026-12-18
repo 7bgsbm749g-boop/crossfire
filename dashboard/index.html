@@ -120,12 +120,17 @@
         <div id="notice" role="status" hidden></div>
       </div>
       <div class="foot">
-        <div class="switch" role="group" aria-label="Chart scale">
-          <button data-mode="review" aria-pressed="false">Per review</button>
-          <button data-mode="daily" aria-pressed="true">Daily</button>
-          <button data-mode="cumulative" aria-pressed="false">Cumulative</button>
-          <button data-mode="share" aria-pressed="false">Share</button>
-          <button data-mode="round" aria-pressed="false">By round</button>
+        <div class="switch">
+          <div role="group" aria-label="Chart interval">
+            <button data-interval="daily" aria-pressed="true">Daily</button>
+            <button data-interval="review" aria-pressed="false">Per review</button>
+            <button data-interval="round" aria-pressed="false">By round</button>
+          </div>
+          <div id="scale" role="group" aria-label="Chart scale">
+            <button id="raw" data-mode="total" aria-pressed="true">Count</button>
+            <button data-mode="cumulative" aria-pressed="false">Cumulative</button>
+            <button data-mode="share" aria-pressed="false">Share</button>
+          </div>
         </div>
         <div id="legend" role="group" aria-label="Highlight series"></div>
       </div>
