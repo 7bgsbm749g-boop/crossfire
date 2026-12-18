@@ -116,8 +116,8 @@ Confidence and PR growth it selects the PRs and rounds the model reviewed.
 
 A model can follow a review method, a skill in this repository such as
 `opus-review`. The review record stores the method of each reviewer, read
-from the reviewer's brief or else from the config. Once a model has a
-recorded method, the filter also offers that model with each method and
-without one. A finding uses the method its finder followed in the round
-that first reported it. Rounds recorded before method tracking count only
-under the plain model name unless a backfill added their method.
+from the reviewer's brief or else from the config. A model with a method is
+a separate reviewer everywhere: "Claude Opus 5.5" means its reviews without
+a method and "Claude Opus 5.5 + opus-review" its reviews with that method,
+drawn in a lighter tint. A finding belongs to the reviewer of the round that
+first reported it. A round with no recorded method counts as no method.

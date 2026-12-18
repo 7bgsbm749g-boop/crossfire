@@ -89,31 +89,36 @@ const median = (numbers) => {
   const mid = Math.floor(sorted.length / 2);
   return sorted.length ? (sorted[mid] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2 : 0;
 };
-// Model filter values: a model name, or "<model> + <method>" / "<model> without a method".
-// Rounds record each model's review method in r[6]; a model missing there has no known method.
+// A reviewer is a model plus the review method it followed: "Claude Opus 5.5" means no method,
+// "Claude Opus 5.5 + opus-review" means that method. Rounds record each model's method in r[6].
 const variants = new Map();
-const noMethod = " without a method";
 function selection() {
   return variants.get($("reviewer").value) || null;
 }
-function methodOf(round, model) {
-  const methods = round?.[6] || {};
-  return Object.hasOwn(methods, model) ? methods[model] : undefined;
+function reviewerName(round, model) {
+  const method = round?.[6]?.[model];
+  return method ? model + " + " + method : model;
 }
-function reviewedBy(round, choice = selection()) {
-  return !choice || (round[3].includes(choice.model) &&
-    (choice.method === undefined || methodOf(round, choice.model) === choice.method));
-}
-function foundBy(row, choice = selection()) {
-  if (!choice) return true;
-  if (!row[3].includes(choice.model)) return false;
-  if (choice.method === undefined) return true;
+const reviewerNames = (round) => round[3].map((m) => reviewerName(round, m));
+function findingNames(row) {
   const round = prs[row[4]].rounds.find((r) => r[0] === row[5]);
-  return methodOf(round, choice.model) === choice.method;
+  return row[3].map((m) => reviewerName(round, m));
+}
+function reviewedBy(round, name = $("reviewer").value) {
+  return !name || reviewerNames(round).includes(name);
+}
+function foundBy(row, name = $("reviewer").value) {
+  return !name || findingNames(row).includes(name);
 }
 function modelColor(name) {
-  return colors[name] || colors[variants.get(name)?.model] || colors.Other;
+  return colors[name] || variants.get(name)?.color || colors.Other;
 }
+// Draw a method variant in a lighter tint of its model's color.
+function tint(hex) {
+  return "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.5 + 127.5)
+    .toString(16).padStart(2, "0")).join("");
+}
+const reviewerOrder = () => [...variants.keys(), "Other"];
 
 function matchesRepo(pr) {
   const repo = $("repo").value;
@@ -188,7 +193,7 @@ function series() {
   const counts = { P0: 0, P1: 0, P2: 0 };
   const totals = {};
   const metric = $("metric").value;
-  const choice = scope ? null : selection();
+  const choice = scope ? "" : $("reviewer").value;
   for (const row of scope ? scope.records : records) {
     const [day, severity, status, models, , round, inFix, , , repeat] = row;
     const pr = prs[row[4]];
@@ -210,7 +215,7 @@ function series() {
     if (severity) counts[severity]++;
     if (filter && filter !== severity) continue;
     // With a model selected, its findings count in full for that model.
-    const groups = $("group").value === "severity" ? [severity || "Unrated"] : choice ? [$("reviewer").value] : models;
+    const groups = $("group").value === "severity" ? [severity || "Unrated"] : choice ? [choice] : findingNames(row);
     point.total++;
     point.rows.push(row);
     for (const name of groups) {
@@ -223,7 +228,7 @@ function series() {
   if (!days.length) days.push({ day: byRound ? "R1" : stamp(Date.now()), total: 0, values: {}, rows: [] });
   const names = scope && $("group").value === "severity" && !filter
     ? [...Object.keys(levels), ...(totals.Unrated ? ["Unrated"] : [])]
-    : [...new Set([...Object.keys(colors), ...variants.keys()])].filter((name) => totals[name]);
+    : reviewerOrder().filter((name) => totals[name]);
   const sum = days.reduce((s, day) => s + day.total, 0);
   const running = {};
   let runningTotal = 0;
@@ -265,12 +270,13 @@ function growthSeries() {
         continue;
       }
       const delta = next[5] - prev[5];
-      for (const name of [...prev[3], ...[...variants].filter(([, v]) => v.method !== undefined && reviewedBy(prev, v)).map(([n]) => n)]) {
+      const names = reviewerNames(prev);
+      for (const name of names) {
         if (!models.has(name)) models.set(name, []);
         models.get(name).push(delta);
       }
       if (reviewer ? !reviewedBy(prev) : !connected) continue;
-      for (const name of prev[3]) credit[name] = (credit[name] || 0) + delta / prev[3].length;
+      for (const name of names) credit[name] = (credit[name] || 0) + delta / names.length;
       const n = prev[0];
       if (!rounds.has(n)) rounds.set(n, { day: "R" + n, rows: [], values: {} });
       const from = reviewer ? prev[5] : originalSize;
@@ -324,7 +330,7 @@ function growthSeries() {
     days,
     names: [original, reviewed],
     // A selected model already defines the comparison, so only the overview splits growth by model.
-    parts: reviewer ? [] : Object.keys(colors).filter((name) => Object.hasOwn(parts, name) && days.some((d) => d.parts[name])),
+    parts: reviewer ? [] : reviewerOrder().filter((name) => Object.hasOwn(parts, name) && days.some((d) => d.parts[name])),
     shares,
     models,
     sum: to - from,
@@ -371,9 +377,9 @@ function confidenceSeries() {
     : byRound ? [...rounds.values()].sort((a, b) => a.rows[0].round - b.rows[0].round) : dates;
   if (!days.length) days.push({ day: "R1", rows: [], values: {} });
   // By model: one score line per model, over the PRs that model reviewed.
-  const reviewers = (key) => new Set(prs[key].rounds.flatMap((r) => r[3]));
+  const reviewers = (key) => new Set(prs[key].rounds.flatMap(reviewerNames));
   const models = byModelScores()
-    ? Object.keys(colors).filter((m) => cohort.some((r) => reviewers(r.key).has(m))) : [];
+    ? reviewerOrder().filter((m) => cohort.some((r) => reviewers(r.key).has(m))) : [];
   let count = 0, start = 0, end = 0, lastRound, own = {};
   for (const point of days) {
     if (mode !== "cumulative" || (scope && point.rows.length)) {
@@ -468,10 +474,7 @@ function growthSummary() {
       "Net size change after rounds this model reviewed. Rounds with several reviewers split it equally.");
   }
   $("reviewers").replaceChildren();
-  const order = (name) => variants.get(name)?.model || name;
-  const ranked = [...models].sort((a, b) => (models.get(order(b[0]))?.length || 0) - (models.get(order(a[0]))?.length || 0) ||
-    order(a[0]).localeCompare(order(b[0])) || (a[0] === order(a[0]) ? -1 : b[0] === order(b[0]) ? 1 : a[0].localeCompare(b[0])));
-  for (const [name, values] of ranked) {
+  for (const [name, values] of [...models].sort((a, b) => b[1].length - a[1].length)) {
     const b = document.createElement("button");
     b.style.setProperty("--color", modelColor(name));
     b.innerHTML =
@@ -579,7 +582,7 @@ function update() {
     $("definition").textContent += " Each step is one PR, ordered by its first review. The date filter uses that date.";
   }
   if (selection() && !comparison) {
-    $("definition").textContent += " The model filter counts each finding the model reported in full. A method choice uses the method the model followed in the round that first reported the finding.";
+    $("definition").textContent += " The model filter counts each finding the model reported in full. A model with a method, such as “+ opus-review”, is a separate reviewer; the round that first reported a finding decides which one found it.";
   }
   if (mode === "cumulative" && !comparison) {
     $("definition").textContent += " Cumulative counts all matching findings through each point.";
@@ -1267,24 +1270,21 @@ async function refresh() {
       $("repo").add(new Option(unique ? name : repo, repo));
     }
     if (prs.some((p) => !p.repo)) $("repo").add(new Option("Private reviews", "private"));
-    // Offer each model, then its review methods and "without a method" once any method is recorded.
+    // Each model, followed by the review methods recorded for it.
     const methods = new Map();
     for (const r of prs.flatMap((p) => p.rounds)) {
       for (const model of r[3]) {
         if (!methods.has(model)) methods.set(model, new Set());
-        const method = methodOf(r, model);
-        if (method !== undefined) methods.get(model).add(method);
+        if (r[6]?.[model]) methods.get(model).add(r[6][model]);
       }
     }
     const reviewer = $("reviewer").value;
     $("reviewer").length = 1;
     variants.clear();
-    for (const model of Object.keys(colors).filter((m) => methods.has(m))) {
+    for (const model of Object.keys(colors).filter((m) => methods.has(m) && m !== "Other")) {
       variants.set(model, { model });
-      const used = [...methods.get(model)].sort();
-      if (!used.some(Boolean)) continue;
-      for (const method of used)
-        variants.set(model + (method ? " + " + method : noMethod), { model, method });
+      for (const method of [...methods.get(model)].sort())
+        variants.set(model + " + " + method, { model, method, color: tint(colors[model]) });
     }
     for (const name of variants.keys()) $("reviewer").add(new Option(name, name));
     if (variants.has(reviewer)) $("reviewer").value = reviewer;
