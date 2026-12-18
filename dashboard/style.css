@@ -951,3 +951,77 @@ details[open] .prName b,
     margin-bottom: 3px;
   }
 }
+.controls .picker span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+.controls .picker svg,
+.switch {
+  flex-shrink: 0;
+}
+#stepper {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+  margin-right: 14px;
+}
+#stepper button {
+  font-size: 20px;
+  width: 36px;
+  height: 34px;
+  color: var(--accent);
+}
+#stepper button:disabled {
+  color: #69696d;
+  cursor: default;
+}
+@media (max-width: 1260px) {
+  .headline {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .controls {
+    align-self: flex-start;
+    margin: 0;
+    flex-wrap: wrap;
+  }
+  .summary {
+    justify-content: space-between;
+  }
+}
+@media (max-width: 560px) {
+  .controls {
+    gap: 7px;
+  }
+  .controls .picker {
+    padding: 9px 8px;
+    gap: 5px;
+  }
+  .controls .picker span {
+    max-width: 125px;
+  }
+  .controls .picker > svg:first-child {
+    display: none;
+  }
+  .switch {
+    gap: clamp(8px, 3vw, 15px);
+    max-width: 100%;
+  }
+  .switch button {
+    font-size: clamp(11px, 3.25vw, 14px);
+    white-space: nowrap;
+  }
+  #stepper {
+    margin-right: 4px;
+  }
+  .sectionHead:has(#stepper:not([hidden])) h2 {
+    font-size: 16px;
+  }
+}
+#tooltip > div {
+  overflow-wrap: anywhere;
+}
+#tooltip {
+  max-width: min(96%, 330px);
+}

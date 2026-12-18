@@ -111,3 +111,21 @@ class DashboardTest(unittest.TestCase):
         self.assertIsNone(data["prs"][0]["rounds"][0][5])
         self.assertIsNone(data["prs"][0]["rounds"][1][4])
         self.assertIsNone(data["findings"][0][6])
+
+    def test_review_order_uses_first_submission_without_exporting_times(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+
+        def submit(num, clock):
+            key = ["owner/project", f"pr:{num}"]
+            stamp = "2026-01-01T" + clock + "Z"
+            stats.index(db, [{"prs": [key + [None, stamp]], "findings": [],
+                              "rounds": [key + [1, stamp[:10], 5, [], stamp, None, None]]}])
+
+        submit(1, "12:30:00")
+        submit(2, "09:15:00")
+        submit(2, "16:00:00")
+        result = stats.snapshot(db)
+        self.assertEqual([pr["order"] for pr in result["prs"]], [2, 1])
+        self.assertNotIn("09:15", json.dumps(result))
+        self.assertNotIn("owner", json.dumps(result))

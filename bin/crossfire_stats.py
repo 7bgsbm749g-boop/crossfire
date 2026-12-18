@@ -144,6 +144,8 @@ def index(db, batches):
     db.execute("""CREATE TABLE IF NOT EXISTS rounds (
         repo TEXT, ref TEXT, number INTEGER, day TEXT, score INTEGER, models TEXT, updated_at TEXT, growth TEXT, size INTEGER,
         PRIMARY KEY(repo,ref,number))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS review_starts (
+        repo TEXT, ref TEXT, started TEXT, PRIMARY KEY(repo,ref))""")
     # Upgrade indexes created before commit identities were recorded.
     for table, columns in (("rounds", {"head": "TEXT", "prior": "TEXT"}),
                            ("findings", {"outcome_round": "INTEGER"})):
@@ -157,6 +159,9 @@ def index(db, batches):
                 WHERE excluded.updated_at >= updated_at AND excluded.updated_at <> ''""", batch["prs"])
         mismatched = set()
         for repo, ref, n, day, score, models, stamp, delta, size, *identity in batch["rounds"]:
+            # Retain the original position when a round is retried or arrives late.
+            db.execute("""INSERT INTO review_starts VALUES(?,?,?) ON CONFLICT(repo,ref)
+                          DO UPDATE SET started=min(started,excluded.started)""", (repo, ref, stamp))
             head, prior = identity or (None, None)
             key = (repo, ref, n)
             old = db.execute("SELECT updated_at,head,prior,growth,size,day FROM rounds "
@@ -219,11 +224,18 @@ def display_names(raw):
 def snapshot(db):
     """Private reviews have only a numeric index, scores, dates and model labels."""
     prs, findings, keys = [], [], {}
-    for repo, ref, title in db.execute("SELECT repo,ref,public_title FROM prs ORDER BY rowid"):
+    # Keep the existing anonymous indexes stable. Only expose relative order,
+    # never the precise time of a private review.
+    for repo, ref, title, position in db.execute("""
+            SELECT p.repo,p.ref,p.public_title,
+                   row_number() OVER (ORDER BY coalesce(s.started,r.first_seen),p.rowid)
+            FROM prs p LEFT JOIN review_starts s USING(repo,ref)
+            LEFT JOIN (SELECT repo,ref,min(updated_at) AS first_seen FROM rounds GROUP BY repo,ref) r USING(repo,ref)
+            ORDER BY p.rowid"""):
         keys[repo, ref] = len(prs)
         public = title and ref.startswith("pr:")
         prs.append({"repo": repo if public else None, "number": int(ref[3:]) if public else None,
-                    "title": title if public else None, "rounds": []})
+                    "title": title if public else None, "order": position, "rounds": []})
     incomparable = set()
     for repo, ref, n, day, score, raw, growth, size, prior, previous in db.execute(
             """SELECT r.repo,r.ref,r.number,r.day,r.score,r.models,r.growth,r.size,r.prior,p.head

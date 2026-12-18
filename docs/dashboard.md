@@ -86,3 +86,17 @@ once, including when multiple models reviewed it.
 Open a PR to see its score history. Within a PR, Daily uses the last score
 for each day and Cumulative carries that score forward across quiet days.
 The Findings tab shows new P0, P1 and P2 counts for the same PR.
+
+## Per review and repository filters
+
+Per review gives each reviewed PR one point, in order of its first review.
+The date range selects PRs by that date. Findings includes all rounds of
+each selected PR, including reviews with zero matching bugs. Entries with
+only finding history use the earliest finding date. Confidence compares the
+first and latest scores. PR growth includes reviews with comparable sizes.
+Open a point to inspect the PR or use the arrows to step between reviews.
+Within a PR, By round shows the individual rounds.
+
+The repository filter applies to all charts and CSV downloads. Public
+repositories appear by name. Private and local reviews share one anonymous
+option. The export includes relative review order without precise times.
