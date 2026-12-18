@@ -66,3 +66,23 @@ names and finding identifiers stay in the private index and transfer queue.
   median change in size from one review to the next. A round can have
   multiple reviewers. These changes include any other edits between reviews.
   Missing and rebased commit pairs do not supply round deltas.
+
+## Confidence
+
+Crossfire scores each round from its open findings. Any P0 gives 1/5,
+multiple P1s give 2/5, one P1 gives 3/5, P2s alone give 4/5, and no open
+findings gives 5/5. The score can fall when a later review finds a new bug.
+
+Confidence compares the first and latest recorded scores for the same PRs.
+The headline shows the mean latest score. At 5/5 is the share whose latest
+score is 5. A model filter selects PRs that model reviewed. Each PR counts
+once, including when multiple models reviewed it.
+
+- Daily groups PRs by the UTC date of the first scored review.
+- Cumulative includes all PRs in the selected range through each date.
+- By round compares the first score with the score at that round for PRs
+  that reached it. The tooltip gives the number of PRs behind each point.
+
+Open a PR to see its score history. Within a PR, Daily uses the last score
+for each day and Cumulative carries that score forward across quiet days.
+The Findings tab shows new P0, P1 and P2 counts for the same PR.

@@ -923,3 +923,31 @@ details[open] .prName b,
   .switch { gap: 14px; flex-wrap: wrap; font-size: 13px; }
   .trends th, .trends td { min-width: 34px; }
 }
+.baseline:before {
+  border-top: 2px dashed #b6b5bd;
+}
+.current:before {
+  border-top: 3px solid var(--accent);
+}
+.scoreRow,
+.numbers .scorePair {
+  color: var(--accent);
+}
+.summary:has(#confidenceLabel:not([hidden])) {
+  gap: clamp(18px, 3vw, 44px);
+}
+@media (max-width: 1000px) {
+  .summary:has(#confidenceLabel:not([hidden])) {
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 720px) {
+  .views {
+    gap: clamp(14px, 5vw, 26px);
+  }
+  .summary:has(#confidenceLabel:not([hidden])) #sizes {
+    gap: clamp(12px, 4vw, 28px);
+    margin-bottom: 3px;
+  }
+}
