@@ -76,12 +76,20 @@ next step (see [Roadmap](#roadmap)).
    everything since it last looked, run alongside the next round. The bot
    refuses to approve until then, so a 5/5 means the whole panel reviewed the
    code that merges.
-7. **Done** at 5/5 (the bot approves), or when you decide at a checkpoint:
-   continue, merge with follow-ups, or rethink the design.
+7. **Rethink.** The command watches the loop. It can stop converging: three
+   rounds in a row do not bring the open P0/P1 count down, confirmation rounds
+   keep finding new things, or a P0/P1 is still open after four rounds. Then
+   the next round is refused until a **strategist** has studied every round
+   and decided: continue, change the approach, merge with follow-ups, or stop.
+   The strategist is your strongest model, with a fresh context. The agent
+   acts on the verdict and tells you. It asks you only when the plan takes
+   away something you asked for, when a merge would leave a P0/P1 open, or
+   when two rethinks did not end the loop.
+8. **Done** at 5/5 (the bot approves), or at a rethink's verdict.
 
 After every round the agent shows you a status card: the goal, the state before
 review, what "done" means, what this round found (new bugs, variants, fixes of
-fixes, invented inputs), the P0/P1 trend, and a recommendation.
+fixes, invented inputs), the P0/P1 trend, any rethink, and what happens next.
 
 ### Severity and score
 
@@ -198,16 +206,26 @@ agent uses the first one that works in its harness.
 can read the repo, run `git diff`, and is kept **read-only** (a sandbox or a
 tool allowlist): reviewers must never edit your code.
 
+**Strategist** (`strategist`, default `null`): the model that does a rethink
+when a loop stops converging. It takes `name`, `effort` and the same runners
+as a reviewer. Use your strongest model at its highest effort, for example
+`{"name": "Claude Fable 5.2", "effort": "xhigh", "t3": {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": {"effort": "xhigh"}}}`.
+With none set, the agent picks the strongest model it can reach. The
+strategist measures designs against your real data, so a `command` runner must
+let it run scripts and write in a scratch folder. It must not edit the repo.
+
 **Limits** (`limits`)
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `sensitive_lines` | 400 | Changed lines above which a change counts as sensitive. |
 | `new_change_lines` | 200 | Changed lines a round 1 reviewer may miss before it needs a coverage review; no approval until then. |
-| `checkpoint_every` | 4 | Ask you whether to continue every N fix rounds. There is no hard cap. |
-| `convergence_guard` | 3 | Rounds in a row of fixing the previous fix before the agent questions the design with you. |
-| `same_weakness` | 2 | Fix rounds on one weakness before the approach must change. |
-| `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. |
+| `checkpoint_every` | 4 | Rounds of review and fixes after which a rethink is due if a P0/P1 is still open. There is no hard cap. |
+| `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
+| `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
+| `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. Also: rounds that may bring new findings after a round with no P0/P1 before a rethink is due. |
+| `rethinks` | 2 | Rethinks on one change before the agent stops and asks you. |
+| `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
 `record_dir` (default `null`): a folder for one JSON record per reviewed PR
 (rounds, scores, reviewers, findings with their finders and outcomes, tokens)
@@ -332,7 +350,25 @@ Every result lists `coverage_gaps`: round 1 reviewers that have not reviewed
 more than `new_change_lines` changed lines of this head (lockfiles excluded),
 counted from the rounds they were not in, with the commit they last reviewed.
 A 5/5 round with a gap is refused and posts nothing. `--accept-stale REASON`
-approves anyway and puts the gap and the reason on the card.
+approves anyway and puts the gap and the reason on the card. `--base` is the
+base of the change at that head (default: the PR's base) and goes on the card
+as a hidden marker. When history was rewritten between two rounds (a rebase,
+an amended commit), the two versions of the change are compared, so a rebase
+alone counts as zero changed lines.
+
+Every result also has `loop`: the open P0/P1 count of each round
+(`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
+`rethink` with `due`, `after_round` and `reasons`. The command refuses a round
+(`not posted: …`, nothing is posted) in two cases:
+
+- a rethink is due after the last round, and no [`rethink`](#rethink) is
+  recorded for it;
+- the round lists only `--confirmers`, and it has an open P0/P1 or a finding
+  id that no earlier round had. A confirmation round reports nothing new.
+
+If the PR has moved on since the review, inline comments are placed with the
+reviewed commit's own diff. If GitHub still refuses them, the round is posted
+with those findings in full on the card, and a warning.
 
 The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
@@ -350,6 +386,37 @@ Adds a round to `<record_dir>/<repo>-pr<N>.json` (or `<repo>-<branch>.json`)
 without posting anything. Same input as `round`. Use it for local reviews;
 `round` already records PR rounds. Running a round again replaces it.
 A filename collision with another repository or branch adds a short hash to the new record name.
+With `--branch`, the record is where the loop rules read the earlier rounds:
+the result has the same `loop`, and the same two refusals apply.
+
+### `rethink`
+
+```sh
+crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 \
+  --head SHA --by "Claude Fable 5.2 (xhigh)" --input rethink.json
+```
+
+```json
+{
+  "verdict": "change-approach",
+  "diagnosis": "Each fix made the matcher guess more; four of the last five P1s are in fix code.",
+  "plan": "Match one clear candidate or ask the user. Delete the tie-break rules added in rounds 2-4.",
+  "stop_rule": "One fix round with the whole panel, then one confirmation round.",
+  "narrows": "",
+  "report": "/path/to/report.md"
+}
+```
+
+Records the strategist's verdict on a loop: `continue`, `change-approach`,
+`merge-with-follow-ups` or `stop`. `diagnosis` and `plan` are required. It
+posts a rethink card on the PR (why the rethink ran, the verdict, the
+diagnosis, the plan, how the review ends), adds the rethink to the review
+record, and lets the next round through. The counts that made the rethink due
+start again. A non-empty `narrows` puts a ⚠️ line on the card: the plan takes
+away part of what the user asked for and needs their yes. After `rethinks`
+rethinks on one change, the next due rethink tells the agent to stop and ask
+you; `--by "the user"` records your decision. Running it again for the same
+round changes nothing.
 
 ### `reply`
 
@@ -373,7 +440,8 @@ crossfire status --repo OWNER/REPO --pr 12
 ```
 
 The bot's finding threads, open ids, every round with its score, the latest
-round, and the current `coverage_gaps`.
+round, the current `coverage_gaps`, and `loop` (the trend, and whether a
+rethink is due).
 
 ### `config`
 

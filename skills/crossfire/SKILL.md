@@ -18,13 +18,18 @@ wait on GitHub for review content.
 **The `crossfire` command.** Run `crossfire <subcommand>`. If it is not on
 PATH, run `python3 <repo>/bin/crossfire` (`python` on Windows), where `<repo>`
 is the folder two levels above this skill's real path (resolve symlinks). It
-prints JSON; check it. If it fails, report the error and continue the loop; the
-mirror never blocks review.
+prints JSON; check it. It can fail in two ways:
+- **A failure** (GitHub, the network, sign-in): report the error and continue
+  the loop. The mirror never blocks review.
+- **A refusal** (the message starts with `not posted:` or `not approved:`): the
+  command enforces a rule of this skill. Do what the message says. Never work
+  around it: do not change the round number, the reviewer lists, the ids or
+  the severities to get a round accepted, and do not skip the mirror.
 
 **Config.** At the start, run `crossfire config --repo-dir <repo under review>`.
-It prints the reviewers and limits: built-in defaults, then the user's
-`~/.config/crossfire/config.json`, then the repo's `.crossfire.json`. The
-limits below name their config key in brackets.
+It prints the reviewers, the strategist and the limits: built-in defaults, then
+the user's `~/.config/crossfire/config.json`, then the repo's
+`.crossfire.json`. The limits below name their config key in brackets.
 
 ## Severity
 
@@ -75,6 +80,13 @@ input the reviewer **invented** (a message wording, a file name, a format that
 no source shows) makes the finding P2 at most, as a follow-up. "Supported"
 needs a named setup and the steps a user takes to reach it, not only "it is
 possible".
+
+The **kind** of input must be real, not its exact values. If the real data
+shows that a kind of input occurs (two payments of the same amount in one
+month, the same path in another letter case), an example of that kind with
+other values is real. Before you call an input invented, check it against the
+real data and the sources that the brief names. A finding that breaks what the
+PR is for on a real kind of input is P1, also when it looks like an edge case.
 
 **Best-effort guesses.** Code that guesses (a parser of free text, a matcher, a
 heuristic) can never be perfect, and refusing the input it is unsure of is
@@ -148,41 +160,55 @@ worked, or adding a cap on what users can do, only to end a finding.
 
 ## Rules that stop runaway loops
 
+A review loop goes wrong in a few known ways: each fix brings the next finding,
+confirmation rounds keep finding new things, or the fixes grow larger than the
+change. The implementer inside the loop is the last to see it, and the user
+cannot judge it from a question. So the command watches the loop, and a
+**rethink** by a strong model with a fresh context decides what to do. The
+user is told, not asked.
+
 - **Stable findings.** A finding keeps its id and severity unless its code
   changed or the reviewer gives new evidence. Reviewers must not re-rate
-  unchanged findings.
-- **Convergence guard.** If a P0/P1 is in code that the previous round's fix
-  added, do not add another guard: simplify or revert the previous fix (your
-  own code, never a requirement). After 3
-  [`convergence_guard`] rounds in a row of this (usually rounds 2-4), stop and
-  question the design with the user before the next round. If the user says
-  continue, count again from zero: the guard asks again after 3 more such rounds.
-- **Checkpoint every 4 [`checkpoint_every`] fix rounds. No hard cap.** Before
-  fix round 5, and again before fix rounds 9, 13, 17 and so on, stop and ask the
-  user whether to continue, even if the convergence guard did not trip. When
-  both apply at the same time, ask one question.
-- **Same-weakness limit.** A weakness is one finding and its variants (the same
-  code or rule, a new input that gets past it). After 2 [`same_weakness`] fix
-  rounds on the same weakness, the next round must change approach: replace the
-  stacked fixes with one simpler design, refuse only the unsure input, or move
-  the rest of its variants to follow-ups. Narrowing a requirement still needs
-  the user's yes ("Keep what the user asked for"). A variant of a fixed finding
-  is P2 unless it has a real input (see "Real input").
-- **Common-sense check, before every fix round from round 3.** Answer in the
-  status card: Did any real input or real user fail in the last round? Does the
-  PR already do what it is for (the goal from step 1)? Are the new findings new
-  real bugs, or variants, fixes of earlier fixes, and invented inputs? If no
-  real input failed and the goal is met, do not start a full fix round: stop
-  and ask the user now. If every open P0/P1 has a small, direct fix, recommend
-  one more normal fix round that fixes them and the small P2s ("Fix now"), and
-  a merge if it ends at 5/5. Otherwise recommend merge with follow-ups. Do not
-  wait for a checkpoint. Ask yourself plainly whether a sensible engineer would keep
-  going; if not, say so.
-- **How to ask (all cases).** Follow "Asking the user" below. Recommend
-  continue, merge with follow-ups, stop, or rethink the design. If the user
-  says continue, run until the next checkpoint, guard or common-sense stop. If
-  there is no answer, stop and report. P2 confirmation rounds do not count
-  toward either limit.
+  unchanged findings. A severity that the user gives is final: use it in the
+  ledger and on the card.
+- **The review method does not change during a loop.** The severity rules, the
+  briefs, the reviewers and the kinds of round stay as this skill gives them,
+  from round 1 to the end. Never narrow a brief, tell a reviewer to report
+  less, drop a reviewer, lower a severity or rename a round to make a loop end.
+  If the loop does not end, the fault is in the design or in the fixes. A
+  rethink looks at those.
+- **What the user says.** An answer from the user applies to the question that
+  was asked, on that PR. "Continue" means: do the next step. It never turns off
+  a limit, a refusal of the command or a rethink, on this PR or on another.
+  When the user corrects one thing (a severity, a fix, a brief), apply that
+  correction and keep every other rule.
+- **A finding in the previous fix.** If a P0/P1 is in code that the previous
+  round's fix added, do not add another guard: simplify or revert the previous
+  fix (your own code, never a requirement).
+- **A variant** of a fixed finding (the same code or rule, a new input that
+  gets past it) is P2 unless it has a real input (see "Real input").
+- **A rethink, not a question.** Do not ask the user whether to continue. When
+  one of these holds, start no fix and no review, and run a rethink ("Rethink"
+  below):
+  - **Not converging:** 3 [`convergence_guard`] rounds in a row each left a
+    P0/P1 open, and the third has as many as the first, or more.
+  - **P2 loop:** 2 [`confirmation_rounds`] rounds that followed a round with no
+    P0/P1 each brought new findings.
+  - **Long loop:** after 4 [`checkpoint_every`] rounds of review and fixes, a
+    P0/P1 is still open.
+  - **Same weakness:** 2 [`same_weakness`] fix rounds on one weakness (one
+    finding and its variants) did not end it.
+  - **Common sense** (check before every fix round from round 3): no real input
+    and no real user failed in the last round, and the PR already does what it
+    is for; or the fixes have added more code than the change itself; or a
+    sensible engineer would not keep going.
+  - **The user** asks why the loop is long, or says that the approach is wrong.
+
+  The command computes the first three from the posted rounds. The results of
+  `crossfire round` and `crossfire status` have `loop.trend` and
+  `loop.rethink` (`due`, `after_round`, `reasons`), and `crossfire round`
+  refuses the next round until the rethink is recorded. The last three are
+  yours to see. All counts start again after a rethink.
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
 - **Fix now; a follow-up is the exception.** When a round runs anyway (a fix
@@ -193,7 +219,8 @@ worked, or adding a cap on what users can do, only to end a finding.
   - the bug is in code that the change did not add or touch;
   - the fix needs a new design, or so much new code that it needs its own full
     review;
-  - it is a variant at the same-weakness limit, with no real input;
+  - it is a variant with no real input;
+  - a rethink's plan moves it;
   - the user chose it.
   In PR mode, file a GitHub issue for each follow-up before the merge: id,
   severity, what goes wrong for users, file:line, and a link to its review
@@ -202,6 +229,105 @@ worked, or adding a cap on what users can do, only to end a finding.
 - Prefer deleting code that review rounds added over a new lock, cache, helper,
   option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
+
+## Rethink
+
+A rethink is one review of the whole loop by a **strategist**: a strong model
+with a fresh context that made none of the fixes and none of the reviews. It
+answers: is the loop converging, is the approach right, and how does the
+review end. You then act on its verdict without asking the user.
+
+**When.** As soon as a reason in "A rethink, not a question" holds: before the
+next fix, not after one more try. Reviews that already run may finish.
+
+**Who.** The config's `strategist`, with its own model and settings. With none
+configured, or if it cannot run: the strongest model available, at its highest
+reasoning effort; if there is a choice, not your own model and not the model
+whose findings make the loop. Start it with the runners of step 2. For `t3`: `delegate_task` with
+the `t3` object as `target`, `role: "research"`, `mode: "async"`. If no
+strategist can run, say so and ask the user the brief's four questions.
+
+**Material.** The strategist reads the loop's evidence folder (step 3): every
+round's raw reviewer replies, briefs and ledgers, and every test or probe you
+ran on a finding. In PR mode, add the output of `crossfire status`. Do not
+summarise the rounds for it: a summary carries your view of the loop, and your
+view is what it checks.
+
+**Brief.**
+```
+Rethink of a review loop. You judge the loop as a whole, not one finding.
+Read-only: do not edit, commit or push in the repo, do not comment on PRs, do not start subagents.
+You may run read-only commands, and write scripts and notes only under <scratch folder>.
+Repo: <abs path>  Base: <sha>  Head: <sha>  PR: <link, or the branch>
+What the change is for: <the goal, one line>
+Requirements (the user's; a plan must keep them): <one per line>
+The user's own words: <each message about this change and about this loop, copied whole>
+The loop: <loop.trend> · why the rethink is due: <loop.rethink.reasons, or your reason> · <the kind and score of each round>
+Evidence: <folder> holds each round's raw reviewer replies, briefs and ledgers, and the probes.
+Real data to test against: <path, or "none">
+What keeps coming back, as the implementer sees it: <2-4 lines>
+What the implementer wants to do next: <its plan, in its own words>
+
+Answer in this order:
+1. Is the loop converging? Give the counts per round: new real bugs, variants of an earlier finding,
+   bugs in an earlier fix, findings whose input no source shows. Give the code that the fixes added
+   against the size of the change. For each P0/P1 since round 2, name its cause: the change or a fix.
+2. Can this design end the loop? Say which cases the code can decide from the data it has, and which
+   it cannot decide at all. A case that cannot be decided is not a bug to fix: the code must ask the
+   software's user or refuse.
+3. Review the implementer's plan. Give 2 to 6 options; one of them is "keep the code as it is and
+   stop". Rate each out of 10 for: correct on real input, simple, effort for the software's user,
+   cost to build, cost to review. Mark each: keeps every requirement, yes or no.
+4. Recommend one option. Say how the review ends after it: what is built first (for guessing code,
+   a test from the real data that must pass before the code changes), which rounds run, and the rule
+   that ends them.
+
+Rules: ground every claim in a file, a line or a command you ran, and cite it. Where two designs
+differ, measure them on the real data; do not argue. Do not propose to weaken the review (fewer
+reviewers, a narrower brief, lower severities): the review is not the fault to fix. Prefer removing
+code that fix rounds added to adding code. If a P0 is open, say so first.
+
+Write the full report to <scratch folder>/report.md. Reply in plain English, at most about 900 words,
+with the ratings as one table, and end with only this JSON:
+{"verdict":"continue|change-approach|merge-with-follow-ups|stop",
+ "diagnosis":"2-3 sentences: what the loop is, and why",
+ "plan":"what to do next, in order",
+ "stop_rule":"how the review ends",
+ "narrows":"the requirement that the plan takes away from, and what users lose; empty if none",
+ "report":"<path of report.md>"}
+```
+
+**Act on the verdict.** It binds you. If you have evidence that a claim in it
+is wrong, send it to the strategist once, in the same conversation; it decides.
+- `continue`: the findings are real, separate bugs. Run the next fix round.
+- `change-approach`: build the plan. Write its acceptance test first, if it
+  names one. Delete what the plan replaces (code that fix rounds added). The
+  next round is a fix round on the new code, with coverage reviews from the
+  whole round 1 panel (step 5).
+- `merge-with-follow-ups`: with only P2s open, decline them as follow-ups with
+  issues ("Fix now"), mirror, and finish at 5/5. With a P0/P1 open, the user
+  decides.
+- `stop`: leave the change unmerged and report (step 6).
+
+**Record it.** Write the JSON to a file and run `crossfire rethink --repo
+OWNER/REPO --pr N --after-round K --head <sha> --by "<model (effort)>" --input
+<file>` (local mode: `--branch <branch>` in place of `--pr N`). It posts a
+rethink card on the PR, adds the rethink to the review record, and lets the
+next round through. Record every rethink, also one whose reason was yours to
+see.
+
+**Tell the user.** Send 5-10 plain lines (in T3 with `send_to_user`): why the
+rethink ran, whether the loop converges, the options with their ratings, the
+verdict, and what you do now. Do not wait for an answer.
+
+**Ask the user only when:**
+- the plan narrows a requirement (`narrows` is not empty). Show what users
+  lose. Without a yes, use the best-rated option that keeps every requirement;
+- the verdict is `merge-with-follow-ups` and a P0/P1 is open;
+- a P0 is disputed, or a P1 stays disputed after two replies;
+- a third rethink is due [`rethinks`: 2]. Two changes of approach did not end
+  the loop: stop, report, and let the user decide. Record their decision with
+  `crossfire rethink --by "the user"`.
 
 ## Status card (every round)
 
@@ -216,29 +342,32 @@ Before crossfire: <what worked and was tested when review started>
 Done means: <the realistic boundary from step 1, one line>
 This round: <n> new real bugs · <n> variants of earlier findings · <n> in an earlier
   round's fix · <n> with invented inputs (P0/P1 open: <n>)
-Trend: P0/P1 per round: r1 <n>, r2 <n>, ...
+Trend: <loop.trend from the round's result: P0/P1 per round: r1 <n>, r2 <n>, ...>
 Requirements: all kept / narrowed with the user's yes: <ids and what users lose>
 Converging on: <what the fixes are moving toward, one line>
-Recommend: continue / merge with follow-ups / change approach, because <reason>
+Rethink: not due / due, because <reason> / done after round <K> by <model>: <verdict>
+Next: <what you do now, one line>
 ```
 
-If "Converging on" is "handling more invented inputs" or the trend does not go
-down, say so in the recommendation.
+The card informs; it does not ask. If "Converging on" is "handling more
+invented inputs", or the trend does not go down, a rethink is due (common
+sense).
 
 ## Asking the user
 
-Every question crossfire asks (a stop rule, a disputed finding, a fix that
-narrows a requirement, a coverage gap) uses this format. The user often sees
-only the question dialog, much later, without the conversation. The dialog
-alone must let them decide. Use the question tool (`AskUserQuestion` in Claude
-Code, `request_user_input` in Codex).
+Crossfire asks rarely: a loop that does not end goes to a rethink, never to a
+question. The questions that remain (a disputed finding, a fix or a plan that
+narrows a requirement, a merge with a P0/P1 open, a coverage gap, a third
+rethink) use this format. The user often sees only the question dialog, much
+later, without the conversation. The dialog alone must let them decide. Use
+the question tool (`AskUserQuestion` in Claude Code, `request_user_input` in
+Codex).
 
 The question text, in this order:
 1. The PR link (or repo and branch), the round number and the score now:
    "<repo>#<N>, round <K>, score 3/5".
-2. Why you stop and ask: the rule that stopped you (common-sense check,
-   checkpoint, convergence guard, disputed finding, a fix that narrows a
-   requirement), in one line.
+2. Why you ask, in one line: the case from the list above. If a rethink ran,
+   add who did it, what it found and its verdict, in two lines.
 3. Each open finding: its id and severity, then what goes wrong for a user, as
    one full sentence (who does what, what happens). Not a compressed label.
 4. The question, asked to the user: "Which way do you want to finish?". Never
@@ -277,28 +406,29 @@ not, rewrite it.
 
 Example:
 ```
-akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I stop because of the common-sense
-check: the real Windows test passes, and the last rounds find edge cases of
-earlier fixes.
+akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because a merge with a P1
+open needs your yes. The rethink after round 6 (Claude Fable 5.2, xhigh) found
+that the real Windows test passes and that rounds 4-6 only found edge cases of
+earlier fixes. Its verdict: merge with follow-ups.
 - F52 (P1): when a user reruns setup with the same path in other letter case,
   the broker restarts and the user must unlock the vault again.
 - F53 (P2): docs/windows.md gives a relay command that fails in Windows
   PowerShell.
 - F54 (P2): if the first setup stops halfway, a rerun can lose the custom relay
   URL.
-I recommend the first option: all three have small, direct fixes in code
-this PR added, so one fix round can end them.
+I recommend the first option, as the rethink does: no real input failed in the
+last three rounds, and each fix so far brought a new finding.
 Which way do you want to finish?
 
-> Fix all three in fix round 7, merge if it ends at 5/5 (Recommended)
-  Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
-  reviews the changed code; it can report new findings. If the round ends at
-  5/5, the bot approves, I merge when CI is green and release v0.82.0. If it
-  finds a new P0/P1, I ask you again.
-> Merge now at 3/5, all three as issues
+> Merge now at 3/5, all three as issues (Recommended)
   No more changes. I file an issue for each. The PR merges without the bot's
   approval, with F52 (P1) open: users who rerun setup with other letter case
   must unlock again.
+> Fix all three in fix round 7, merge if it ends at 5/5
+  Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
+  reviews the changed code; it can report new findings. If the round ends at
+  5/5, the bot approves, I merge when CI is green and release v0.82.0. If it
+  finds a new P0/P1, the next rethink decides.
 > Stop here
   The PR stays open and unmerged at 3/5.
 ```
@@ -334,6 +464,13 @@ file, a record, a reply), find who or what acts on it and what it does with
 it, and add that to the brief's "Who it is for" line.
 
 **Mode:** PR mode if a PR exists for the branch, else local mode.
+
+**Stacked PRs** (the base of a PR is the branch of another PR). Review the
+stack from the bottom up, one PR at a time. Start round 1 of a PR only when
+the PR below it is at 5/5, and rebase onto that final head first. A fix in a
+lower PR changes every PR above it: reviews that run at the same time then
+read code that is already old, and each rebase brings code that no reviewer
+saw. Review them at the same time only if the user asks for that.
 
 ## 2. Pick reviewers
 
@@ -385,6 +522,19 @@ your harness:
 
 Do not edit scoped files while a review runs. Timeout, error or no reply is not
 approval: stop that reviewer, then start it again with the ledger.
+
+**A reviewer that did not start is not a review.** A `t3` task that is still
+`starting` after about 5 minutes, a command that ends with no JSON, or a
+reviewer with no reply after 30 [`review_minutes`] minutes has failed. Check
+the status of each pending reviewer each time you become active (a notice, a
+message from the user). Never say that a review runs unless its status says so
+now. Stop a failed reviewer and start it once more. If it fails again (no
+usage left, the model is not available, no runner works), it cannot run:
+- use the next configured reviewer that can run, in list order, whatever its
+  `when`; prefer one whose model is not your own;
+- if none can run, use the "No configured reviewers" rule;
+- say in the round's note and in the report which reviewer was replaced, by
+  which, and why. Do not ask the user which model to use.
 
 **Run id.** Give every round (fix or confirmation) one run id, for example
 `<repo>-pr<N>-r<K>-<4 random hex>` (`myapp-pr52-r2-7f3a`; letters, digits, `.`,
@@ -450,7 +600,11 @@ what is gained or lost. Check `input_source` against its evidence: an invented
 input, or one with no evidence, caps the finding at P2. A security P0 with no
 named attacker and gain is not P0. Mark each finding as a new bug, a variant of
 an earlier finding, or a bug in an earlier round's fix; the status card counts
-them, and the same-weakness limit uses them.
+them, and the same-weakness count uses them.
+
+**Keep the raw material.** Save each round's brief, each reviewer's raw reply
+and your ledger in one folder outside the repo (the loop's evidence folder),
+with every test or probe you ran on a finding. A rethink reads them.
 
 - **Agree:** the most direct fix that keeps every requirement (see "Keep what
   the user asked for"); among those, the smallest. Add one focused test that
@@ -472,6 +626,22 @@ Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
 severity each one gave. A finding from CI or from you has no reviewer finder;
 note its source. Never guess usage numbers.
 
+**A fix by a subagent.** You may hand a round's fixes to a subagent. The rules
+of this skill go with the work. You check the findings first (above), and you
+read the diff of the fix before the next round (size check included). The fix
+brief carries the requirements, the ledger (each finding marked as a new bug,
+a variant or a bug in an earlier fix), and these lines:
+```
+Fix only the listed findings, each with the most direct change that keeps every requirement.
+If a finding is in code that an earlier fix added, simplify or revert that fix. Do not add a guard.
+Do not make guessing code cleverer (more rules, more words, more special cases): remove what the
+wrong guess exposes, or refuse the unsure input and say so.
+Stop and report, without a commit, if the fix of one finding adds more than about 100 code lines,
+a new stored field, a new setting or a new design.
+One focused test per P0/P1 that fails without the fix. Commit locally. Do not push.
+Report per finding: what you changed, the lines added and removed, and what you were unsure of.
+```
+
 After fixes, re-run the checks that cover the fixed code (typecheck and the related
 tests) and `git diff --shortstat <base>`. Do not re-run full test suites, benchmarks
 or simulations after each round unless the project's own rules ask for it: numbers
@@ -481,6 +651,8 @@ measured on an earlier commit stay valid unless a fix changes the measured work.
 
 In PR mode every round reviews a **pushed** head, so inline comments point at
 commits GitHub has. The rhythm is: push → review → mirror → fix → push → review.
+Mirror a round before you push its fixes: its card and inline comments belong
+to the reviewed commit.
 
 1. After you have checked the round's findings (step 3), write the open
    findings (new and carried over, with your final severities) and the ids
@@ -507,6 +679,10 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    more than [`new_change_lines`] changed lines, with the commit it last
    reviewed (`since_sha`). Give each one a coverage review in the next round.
    A 5/5 round with a gap is refused and posts nothing; see "Coverage review".
+   `--base` is the base of the change at that head; after a rebase it is the new
+   base. With it, a rebase between two rounds does not count as changed lines.
+   The result's `loop` has the trend and says if a rethink is due ("Rules that
+   stop runaway loops"). While one is due, the next round is refused.
 2. Fix, commit and **push** the fixes.
 3. Answer each mirrored finding in its thread from the user's account:
    `crossfire reply --repo OWNER/REPO --pr N --finding ID --body-file <file> [--resolve]`.
@@ -522,12 +698,12 @@ commits GitHub has. The rhythm is: push → review → mirror → fix → push �
    **Approved** review. Otherwise it is a plain comment. A later round with open
    findings dismisses the bot's earlier approval.
 
-`crossfire status` lists the bot's threads, rounds and `coverage_gaps`.
+`crossfire status` lists the bot's threads, rounds, `coverage_gaps` and `loop`.
 
 ## 5. Next round
 
-**Fix round.** Start one only if the last round had a P0/P1 and you changed
-code to fix it.
+**Fix round.** Start one only if the last round had a P0/P1, you changed code to
+fix it, and no rethink is due.
 
 Who reviews it. Each P0/P1 you fixed is re-checked by at least one of its
 finders:
@@ -552,7 +728,10 @@ Start each reviewer fresh (same runner as in round 1), with the round 1 brief, t
 ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
 command, and the diff since the last round. Tell the reviewer: check the open
 ids and the changed code only; mark each old id `resolved` or `still open:
-<reason>`; new findings only in changed code. Also check that each fix keeps
+<reason>`; new findings only in changed code. For each new finding it adds
+`"origin"`: `new` (a separate bug), `variant` (an earlier finding's weakness
+with a new input) or `fix` (a bug in an earlier round's fix), and `"of"`: that
+earlier id. Also check that each fix keeps
 every requirement: a fix that narrows one is a new P1 finding, unless the ledger
 says the user approved it.
 
@@ -602,6 +781,13 @@ card says who did not review how many lines, and why.
    (and any coverage reviewers of this round in `--coverage`): `resolved` lists
    the confirmed and the declined ids; open findings are the `still_open` ones.
    No open findings means 5/5 and the approval, if coverage is complete.
+   A confirmation round reports nothing new: `crossfire round` refuses a round
+   that lists only confirmers and has a P0/P1 or an id that no earlier round
+   had. If a P2 fix broke something, that is `still_open` for the id of that
+   fix. If a confirmer reports something else, check it: a real P0/P1 in
+   changed code starts a fix round; anything else is a follow-up under
+   `"declined"`. Do not change this brief, and do not add a wider review to a
+   confirmation round.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
    with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
    follow-up (with its issue), mirror, and report it.
@@ -614,17 +800,21 @@ card says who did not review how many lines, and why.
 Done: the last round is 5/5 on the current head (in PR mode the bot approved
 it), every round 1 reviewer reviewed the final code (coverage), and you have no
 P0/P1 concern of your own. In local mode nothing checks coverage for you: count
-it with `git diff --shortstat` per reviewer, as in step 5, before you stop. Stuck: a P1 stays disputed after
-two replies, a P0 is disputed, or the user chose to stop at a convergence
-guard, 4-round checkpoint or common-sense question; show both sides in 2-3
-lines each and let the user decide. Merge with follow-ups: the user chose it at
-one of those questions; file an issue for each open finding and link the
-issues in the report and in the PR body.
+it with `git diff --shortstat` per reviewer, as in step 5, before you stop.
+
+Stuck: a P1 stays disputed after two replies, or a P0 is disputed. Show both
+sides in 2-3 lines each and let the user decide. Stopped: a rethink's verdict
+was `stop`, or a third rethink was due. The change stays unmerged; report the
+state, each rethink and the options. Merge with follow-ups: a rethink's verdict
+with only P2s open, or the user's choice with a P0/P1 open. File an issue for
+each open finding and link the issues in the report and in the PR body.
 
 In local mode, do not push unless the user or the shipping skill asked.
 
 Report: rounds (fix, coverage and confirmation), reviewer models with their
-reasoning levels, final score, any coverage gap approved with `--accept-stale`
+reasoning levels, each reviewer that could not run and what replaced it, each
+rethink (after which round, the strategist, its verdict and what changed),
+final score, any coverage gap approved with `--accept-stale`
 and its reason, every P0, fixed and declined findings with reasons
 (each follow-up with its issue link), every `narrowed` finding with what users lose,
 diff size before and after, and whether the PR mirror posted.
@@ -638,7 +828,11 @@ a write failure is only a warning. In local mode there is no mirror, so after
 step 3 of each round run `crossfire record` with the same arguments, but
 `--branch <branch>` instead of `--pr N` (file `<repo>-<branch>.json`). Every
 round must be recorded, including confirmation rounds and a round that only
-declines the last P2s.
+declines the last P2s. In local mode the record is also where the command
+reads the loop from: `crossfire record` gives the same `loop` result and the
+same refusals as `crossfire round`. With no `record_dir`, nothing watches a
+local loop for you: count the rounds yourself and run the rethink when a
+reason holds.
 
 **Missed findings (only when the config sets `miss_watch`).** When a round
 resolves a finding as `fixed` or `narrowed`, and the watched model reviewed the

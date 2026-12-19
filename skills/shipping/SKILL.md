@@ -168,8 +168,10 @@ and approval at merge, what stays open, the release). Recommendation first.
 Ask only when:
 - you cannot prove the change;
 - the gate cannot pass and you cannot fix that yourself;
-- crossfire stopped on a disputed P0, a disputed P1 after two replies, the
-  convergence guard, a round checkpoint, or its common-sense check;
+- crossfire asks: a disputed P0, a disputed P1 after two replies, a fix or a
+  rethink plan that narrows a requirement, a merge with a P0/P1 open, or a
+  third rethink. A loop that does not converge is not a reason to ask:
+  crossfire runs a rethink and acts on its verdict;
 - the user said "no crossfire" but the change needs review and they gave no
   compelling reason (see "Deciding on crossfire");
 - the next step is outside the permissions above;

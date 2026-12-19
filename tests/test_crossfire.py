@@ -63,7 +63,10 @@ class FakeGitHub(ppr.Client):
         self.dismissals: list[tuple[int, dict]] = []
         self.next_id = 100
         self.refuse_approve = False
-        self.compare: dict[tuple[str, str], int] = {}   # (from sha, to sha) -> changed lines in src/app.py
+        self.refuse_inline = False
+        self.base_sha: str | None = None
+        # (from sha, to sha) -> changed lines in src/app.py, or a whole compare response
+        self.compare: dict[tuple[str, str], int | dict] = {}
         self.lockfile_lines = 0
 
     def _id(self):
@@ -79,7 +82,8 @@ class FakeGitHub(ppr.Client):
         if method == "GET" and clean == "/user":
             return {"login": self.login}
         if method == "GET" and clean == pr:
-            return {"number": self.pr, "head": {"sha": self.head}}
+            return {"number": self.pr, "head": {"sha": self.head},
+                    **({"base": {"sha": self.base_sha}} if self.base_sha else {})}
         if method == "GET" and clean == f"{self.base}/issues/{self.pr}/comments":
             return list(self.issue_comments) if page == 1 else []
         if method == "POST" and clean == f"{self.base}/issues/{self.pr}/comments":
@@ -91,6 +95,8 @@ class FakeGitHub(ppr.Client):
         if method == "GET" and m:
             if (m.group(1), m.group(2)) not in self.compare:
                 raise ppr.ApiError(404, "Not Found")
+            if isinstance(self.compare[(m.group(1), m.group(2))], dict):
+                return self.compare[(m.group(1), m.group(2))]
             return {"files": [{"filename": "src/app.py", "additions": self.compare[(m.group(1), m.group(2))],
                                "deletions": 0},
                               {"filename": "web/package-lock.json", "additions": self.lockfile_lines, "deletions": 0}]}
@@ -104,6 +110,8 @@ class FakeGitHub(ppr.Client):
                 raise ppr.ApiError(422, "Can not approve your own pull request")
             if any(r["state"] == "PENDING" for r in self.reviews):
                 raise ppr.ApiError(422, "User can only have one pending review per pull request")
+            if self.refuse_inline and body["comments"]:
+                raise ppr.ApiError(422, "Unprocessable Entity (Line could not be resolved)")
             rid = self._id()
             state = {"APPROVE": "APPROVED", "COMMENT": "COMMENTED", None: "PENDING"}[event]
             r = {"id": rid, "state": state, "body": body["body"], "commit_id": body["commit_id"],
@@ -1282,6 +1290,304 @@ class TestMethod(Base):
         for method, msg in (("../crossfire", "skill folder name"), ("no-such-method", "has no")):
             with self.assertRaisesRegex(ppr.CliError, msg):
                 self.config({"name": "Opus", "t3": {}, "method": method})
+
+
+BASE1 = "d" * 40
+BASE2 = "e" * 40
+
+
+def card(k, p1=0, p2=0, new=0, sha=None, **roles):
+    """A posted round as `loop_state` reads it: p1 and p2 open findings, of which `new` are new this round."""
+    fresh = [f"R{k}N{i}" for i in range(new)]
+    kept = [f"K{i}" for i in range(p1 + p2 - new)]              # carried over from round 1
+    ids = fresh + kept
+    return {"round": k, "sha": sha or f"{k:040x}", "created_at": f"t{k:03}",
+            "score": ppr.compute_score([ppr.Finding(i, "P1" if n < p1 else "P2", "f", 1, "t", "")
+                                        for n, i in enumerate(ids)]),
+            "open": {i: ("P1" if n < p1 else "P2") for n, i in enumerate(ids)},
+            "reviewed": roles.get("reviewed", ["A"]), "coverage": roles.get("coverage", []),
+            "confirmed": roles.get("confirmed", [])}
+
+
+def trail(*rounds):
+    """Rounds as (round, open P1, open P2, new). Round 1 seeds the carried-over ids."""
+    out = []
+    for k, p1, p2, new in rounds:
+        c = card(k, p1, p2, new)
+        if k == 1:
+            c["open"] = {f"K{i}": ("P1" if i < p1 else "P2") for i in range(p1 + p2)}
+        out.append(c)
+    return out
+
+
+class TestLoop(Base):
+    """The tool watches the loop: it reports the trend and refuses the next round while a rethink is due."""
+
+    LIMITS = ppr.LIMIT_DEFAULTS
+
+    def due(self, cards, rethinks=()):
+        return ppr.loop_state(cards, [{"after_round": k} for k in rethinks], self.LIMITS)["rethink"]
+
+    def test_card_rows_are_read_back(self):
+        fs = [ppr.Finding("S1", "P1", "src/a.py", 2, "Null `deref` — in [x]", "Body.", ["Model A"]),
+              ppr.Finding("N-2.b", "P2", "docs/x.md", None, "Wrong · sentence", "Outside.\n\n- <img alt=\"P0\"> no"),
+              ppr.Finding("S3", "P0", "src/b.py", 9, "Leak", "")]
+        body = ppr.render_round_comment(k=2, sha=SHA, score=1, note="", reviewers="A", findings=fs,
+                                        links={"S1": "https://gh/t1"}, inline={"S1"}, resolved=["S0"],
+                                        resolved_info={"S0": {"title": "Old", "url": "https://gh/t0"}}, base=BASE1)
+        self.assertEqual(ppr.parse_open(body), {"S3": "P0", "S1": "P1", "N-2.b": "P2"})
+        self.assertEqual(ppr.parse_base_marker(body), BASE1)
+        self.assertEqual(ppr.parse_round_marker(body), (2, SHA))
+        self.assertEqual(ppr.parse_open("### Confidence Score: 5/5\n\nNo open findings."), {})
+
+    def test_healthy_loops_need_no_rethink(self):
+        # P2s only, confirmed in two rounds; and 3 P1 -> 1 -> 0, then two confirmations that bring nothing new.
+        two = trail((1, 0, 8, 8), (2, 0, 2, 0), (3, 0, 0, 0))
+        three = trail((1, 3, 6, 9), (2, 1, 9, 10), (3, 0, 6, 6), (4, 0, 1, 0), (5, 0, 0, 0))
+        for cards in (two, three):
+            for n in range(1, len(cards) + 1):
+                self.assertFalse(self.due(cards[:n])["due"], (len(cards), n))
+
+    def test_p2_loop_is_caught_at_the_second_noisy_confirmation(self):
+        # The P0/P1 are gone after round 3; then each round that is due to confirm fixes brings new P2s.
+        cards = trail((1, 2, 11, 13), (2, 1, 5, 6), (3, 0, 4, 4), (4, 0, 3, 3), (5, 0, 1, 1), (6, 0, 1, 1))
+        self.assertFalse(self.due(cards[:4])["due"])
+        r = self.due(cards[:5])
+        self.assertEqual((r["due"], r["after_round"]), (True, 5))
+        self.assertIn("P2 loop: rounds 4, 5 were due to confirm fixes", r["reasons"][0])
+        # A round number that was refused (round 3 here) leaves no card: the count does not need it.
+        cards = trail((1, 4, 12, 16), (2, 0, 8, 7), (4, 0, 4, 4), (5, 0, 2, 1))
+        self.assertEqual(self.due(cards)["after_round"], 5)
+
+    def test_not_converging_is_caught_after_round_3(self):
+        # Open P1 per round: 1, 2, 1, 3, 4.
+        cards = trail((1, 1, 10, 11), (2, 2, 6, 6), (3, 1, 5, 4), (4, 3, 1, 4), (5, 4, 2, 5))
+        self.assertFalse(self.due(cards[:2])["due"])
+        r = self.due(cards[:3])
+        self.assertEqual((r["due"], r["after_round"], r["limit_reached"]), (True, 3, False))
+        self.assertIn("not converging: 1 P0/P1 open after round 3, 1 after round 1", r["reasons"])
+        self.assertEqual(ppr.loop_state(cards, [], self.LIMITS)["trend"],
+                         "P0/P1 per round: r1 1, r2 2, r3 1, r4 3, r5 4")
+
+    def test_long_loop_and_falling_counts(self):
+        cards = trail((1, 5, 0, 5), (2, 4, 0, 1), (3, 3, 0, 1), (4, 2, 0, 1))
+        self.assertFalse(self.due(cards[:3])["due"])                    # falling: no rethink yet
+        self.assertEqual(self.due(cards)["reasons"],
+                         ["long loop: 4 rounds of review and fixes, and a P0/P1 is still open"])
+        # A P0/P1 found after a round without one is a new start, not three rounds without progress.
+        self.assertFalse(self.due(trail((1, 1, 0, 1), (2, 0, 2, 2), (3, 1, 0, 1)))["due"])
+
+    def test_a_rethink_starts_the_counts_again_and_the_third_stops(self):
+        cards = trail((1, 1, 0, 1), (2, 1, 0, 1), (3, 1, 0, 1), (4, 1, 0, 1), (5, 1, 0, 1), (6, 1, 0, 1))
+        self.assertFalse(self.due(cards[:3], rethinks=[3])["due"])
+        self.assertFalse(self.due(cards[:5], rethinks=[3])["due"])      # rounds 4 and 5: two rounds only
+        r = self.due(cards, rethinks=[3])
+        self.assertEqual((r["due"], r["after_round"], r["limit_reached"]), (True, 6, False))
+        more = cards + trail((7, 1, 0, 1), (8, 1, 0, 1), (9, 1, 0, 1))[0:3]
+        r = self.due(more, rethinks=[3, 6])
+        self.assertEqual((r["due"], r["limit_reached"]), (True, True))
+        self.assertIn("stop, leave it open and report to the user",
+                      ppr.rethink_text(ppr.loop_state(more, [{"after_round": 3}, {"after_round": 6}], self.LIMITS)))
+
+    def test_unreadable_old_card_uses_its_score(self):
+        old = {"round": 1, "sha": SHA, "score": 2, "open": {}, "created_at": "t1"}
+        self.assertEqual(ppr.loop_state([old], [], self.LIMITS)["rounds"][0]["p0p1"], 2)
+
+    def rethink(self, gh, after=3, verdict="change-approach", **kw):
+        inp = self.write("rethink.json", {"verdict": verdict, "diagnosis": "One weakness keeps coming back.",
+                                          "plan": "Ask on a tie; delete the stacked rules.",
+                                          "stop_rule": "One review, one fix round, one confirmation.", **kw})
+        args = argparse.Namespace(repo="o/r", pr=1, branch=None, after_round=after, head=SHA,
+                                  by="Model S (xhigh)", input=inp, repo_dir=".")
+        return ppr.cmd_rethink(args, ppr.Auth(gh, "app", "bot[bot]"))
+
+    def test_next_round_is_refused_until_the_rethink_is_recorded(self):
+        gh = FakeGitHub()
+        for k, fid in ((1, "S1"), (2, "N1"), (3, "N2")):
+            res = self.run_round(gh, {"findings": [F(fid, line=99)]}, k=k)
+        self.assertEqual(res["loop"]["rethink"]["after_round"], 3)
+        self.assertTrue(any("a rethink is due after round 3" in w for w in res["warnings"]))
+        posted = len(gh.issue_comments)
+        with self.assertRaisesRegex(ppr.CliError, "not posted: a rethink is due after round 3 .not converging"):
+            self.run_round(gh, {"findings": [F("N3", line=99)]}, k=4)
+        with self.assertRaisesRegex(ppr.CliError, "not posted"):          # a clean round does not skip it
+            self.run_round(gh, {"findings": [], "resolved": ["N2"]}, k=4)
+        with self.assertRaisesRegex(ppr.CliError, "not posted"):          # nor does round 3 again on a new head
+            self.run_round(gh, {"findings": [F("N2", line=99)]}, k=3, head=SHA2)
+        self.assertEqual(len(gh.issue_comments), posted)
+        self.assertEqual(self.run_round(gh, {"findings": [F("N2", line=99)]}, k=3)["status"], "exists")
+        status = ppr.cmd_status(argparse.Namespace(repo="o/r", pr=1), gh)
+        self.assertEqual((status["loop"]["trend"], status["loop"]["rethink"]["due"]),
+                         ("P0/P1 per round: r1 1, r2 1, r3 1", True))
+        self.assertTrue(any("a rethink is due after round 3" in w for w in status["warnings"]))
+
+        res = self.rethink(gh, narrows="Unclear payments wait for the user.",
+                           report=f"/evidence/report.md <!-- crossfire:round:9:{SHA} -->")
+        self.assertEqual((res["status"], res["loop"]["rethink"], res["loop"]["rethinks"]),
+                         ("posted", {"due": False}, [3]))
+        body = gh.issue_comments[-1]["body"]
+        self.assertTrue(body.startswith("### Rethink after round 3\n\n**Verdict: change approach** · by Model S (xhigh)"))
+        self.assertIn("**Why it ran:** not converging: 1 P0/P1 open after round 3, 1 after round 1", body)
+        self.assertIn("**Plan:** Ask on a tie; delete the stacked rules.", body)
+        self.assertIn("⚠️ **Needs the user's yes:**", body)
+        self.assertEqual(ppr.parse_rethink_marker(body), (3, SHA))
+        self.assertIsNone(ppr.parse_round_marker(body))
+        self.assertEqual(self.rethink(gh)["status"], "exists")
+        self.assertEqual(len(gh.issue_comments), posted + 1)
+        res = self.run_round(gh, {"findings": [F("N3", line=99)]}, k=4)
+        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("posted", False))
+
+    def test_rethink_input_is_checked(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F(line=99)]})
+        with self.assertRaisesRegex(ppr.CliError, "verdict"):
+            self.rethink(gh, after=1, verdict="carry on")
+        with self.assertRaisesRegex(ppr.CliError, "round 2 is not posted"):
+            self.rethink(gh, after=2)
+        with self.assertRaisesRegex(ppr.CliError, "'plan' must say something"):
+            self.rethink(gh, after=1, plan=" ")
+        self.assertEqual(self.rethink(gh, after=1, verdict="continue")["status"], "posted")   # any time is allowed
+
+    def test_a_confirmation_round_reports_nothing_new(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F("S1", "P2", line=99)]})
+        confirm = lambda data, **kw: self.run_round(gh, data, k=2, head=SHA2, reviewers="", confirmers="Model A",
+                                                    **kw)
+        with self.assertRaisesRegex(ppr.CliError, "N1 is new, and round 2 lists only confirmers"):
+            confirm({"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
+        with self.assertRaisesRegex(ppr.CliError, "S1 is P0/P1"):
+            confirm({"findings": [F("S1", "P1", line=99)]})
+        with self.assertRaisesRegex(ppr.CliError, "N1 is new"):           # the old way to mark a confirmation
+            self.run_round(gh, {"findings": [F("N1", "P2", line=99)], "kind": "confirm"}, k=2, head=SHA2,
+                           reviewers="Model A")
+        self.assertEqual(len(gh.issue_comments), 1)
+        # A coverage review in the same round reviewed code: it may report new findings.
+        res = confirm({"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]}, coverage="Model B")
+        self.assertEqual(res["status"], "posted")
+
+    def test_refused_inline_comments_still_post_the_round(self):
+        gh = FakeGitHub()
+        gh.refuse_inline = True
+        res = self.run_round(gh, {"findings": [F("S1", "P1", line=2, body="Why it breaks.")]})
+        self.assertEqual((res["status"], res["findings"][0]["inline"]), ("posted", False))
+        self.assertTrue(any("inline comments refused" in w for w in res["warnings"]))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn("outside the diff", body)
+        self.assertIn("Why it breaks.", body)
+        self.assertEqual(ppr.parse_open(body), {"S1": "P1"})
+
+    def test_inline_lines_come_from_the_reviewed_commit_when_the_pr_moved_on(self):
+        gh = FakeGitHub()                      # the PR's files (its newest head) have line 2 in the diff
+        gh.head, gh.base_sha = SHA2, BASE1     # the reviewed commit is SHA: its own diff has line 30 only
+        gh.compare[(BASE1, SHA)] = {"files": [{"filename": "src/app.py", "status": "modified",
+                                               "patch": "@@ -30,1 +30,1 @@\n-a\n+b"}]}
+        res = self.run_round(gh, {"findings": [F("S1", line=2), F("S2", line=30)]})
+        self.assertEqual({f["id"]: f["inline"] for f in res["findings"]}, {"S1": False, "S2": True})
+        self.assertEqual(ppr.parse_base_marker(gh.reviews[0]["body"]), BASE1)
+
+
+class TestRewrittenHistory(Base):
+    """A rebase or an amended commit between two rounds must not count as lines nobody reviewed."""
+
+    def files(self, *lines, sha="blob1", other="blobX"):
+        patch = "@@ -1,2 +1,9 @@\n ctx\n" + "\n".join(lines)
+        return {"status": "ahead", "files": [
+            {"filename": "src/app.py", "sha": sha, "additions": 5, "deletions": 1, "patch": patch},
+            {"filename": "src/same.py", "sha": other, "additions": 400, "deletions": 0, "patch": "@@ -1 +1 @@\n+x"},
+            {"filename": "yarn.lock", "sha": sha + "l", "additions": 9000, "deletions": 0}]}
+
+    def setUp(self):
+        super().setUp()
+        self.gh = FakeGitHub()
+        self.gh.base_sha = BASE1
+        self.run_round(self.gh, {"findings": [F()]}, reviewers="Model A (high), Model B (high)")
+        self.gh.base_sha = BASE2                                        # the branch below moved: a rebase
+        # The commits differ by the whole change and by what the new base brought in.
+        self.gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": [
+            {"filename": "src/app.py", "additions": 3000, "deletions": 400}]}
+        self.gh.compare[(BASE1, SHA)] = self.files("+one", "+two", "-old", "+same", "+same")
+
+    def approve(self, **kw):
+        return self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A",
+                              **kw)
+
+    def test_a_pure_rebase_changes_nothing(self):
+        self.gh.compare[(BASE2, SHA2)] = self.files("+one", "+two", "-old", "+same", "+same", sha="blob2")
+        res = self.approve()
+        self.assertEqual((res["event"], res["coverage_gaps"]), ("APPROVE", []))
+
+    def test_only_the_changes_own_lines_count(self):
+        # Model B missed round 2: one line dropped, one of two equal lines dropped, 250 lines added.
+        self.gh.compare[(BASE2, SHA2)] = self.files("+one", "-old", "+same", *(f"+n{i}" for i in range(250)),
+                                                    sha="blob2")
+        self.assertEqual(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), 252)
+        with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed 252 changed lines"):
+            self.approve()
+
+    def test_without_a_known_base_everything_counts(self):
+        self.gh.issue_comments.clear()
+        for r in self.gh.reviews:                                       # a card from before the base marker
+            r["body"] = re.sub(r"\n<!-- crossfire:base:[0-9a-f]+ -->", "", r["body"])
+        with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed 3400 changed lines"):
+            self.approve()
+
+    def test_a_file_without_a_patch_counts_in_full(self):
+        new = self.files("+one", "+two", "-old", "+same", "+same", sha="blob2")
+        new["files"].append({"filename": "big.bin", "sha": "b9", "additions": 70, "deletions": 1})
+        self.assertEqual(ppr.rewritten_lines(self.gh.compare[(BASE1, SHA)]["files"], new["files"]), 71)
+
+    def test_a_linear_history_counts_as_before(self):
+        self.gh.compare[(SHA, SHA2)] = {"status": "ahead", "files": [
+            {"filename": "src/app.py", "additions": 30, "deletions": 4}]}
+        self.assertEqual(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), 34)
+
+
+class TestLocalLoop(Base):
+    """Local mode has no PR cards: the review record carries the same loop rules."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.tmp.name) / "user"
+        self.user.mkdir()
+        self.records = Path(self.tmp.name) / "records"
+        (self.user / "config.json").write_text(json.dumps(
+            {"record_dir": str(self.records),
+             "strategist": {"name": "Model S", "effort": "xhigh", "native": {"model": "s"}}}), encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def record(self, k, findings, **kw):
+        inp = self.write(f"in{k}.json", {"findings": findings})
+        return ppr.cmd_record(argparse.Namespace(**{
+            "repo": "o/r", "pr": None, "branch": "feat/x", "head": SHA, "round": k, "reviewers": "Model A",
+            "input": inp, "run": [], "repo_dir": ".", "confirmers": "", "coverage": "", **kw}))
+
+    def test_record_refuses_the_round_after_a_due_rethink(self):
+        for k in (1, 2, 3):
+            res = self.record(k, [F(f"S{k}")])
+        self.assertEqual(res["loop"]["rethink"]["after_round"], 3)
+        with self.assertRaisesRegex(ppr.CliError, "a rethink is due after round 3"):
+            self.record(4, [F("S4")])
+        inp = self.write("rethink.json", {"verdict": "continue", "diagnosis": "Three real bugs.", "plan": "Go on."})
+        res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
+                                                 by="Model S (xhigh)", input=inp, repo_dir="."))
+        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
+        rec = json.loads((self.records / "r-feat-x.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r["after_round"], r["verdict"], r["by"]) for r in rec["rethinks"]],
+                         [(3, "continue", "Model S (xhigh)")])
+        self.assertEqual(self.record(4, [F("S4")])["status"], "recorded")
+        with self.assertRaisesRegex(ppr.CliError, "S9 is new"):
+            self.record(5, [F("S9", "P2")], reviewers="", confirmers="Model A")
+
+    def test_strategist_config(self):
+        cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]
+        self.assertEqual((cfg["strategist"]["name"], cfg["limits"]["rethinks"]), ("Model S", 2))
+        for bad, msg in (({"name": "S"}, "at least one runner"), ({"t3": {}}, "needs a \"name\""),
+                         ({"name": "S", "command": "claude -p"}, "list of strings")):
+            (self.user / "config.json").write_text(json.dumps({"strategist": bad}), encoding="utf-8")
+            with self.assertRaisesRegex(ppr.CliError, msg):
+                ppr.cmd_config(argparse.Namespace(repo_dir="."))
 
 
 class TestMain(Base):
