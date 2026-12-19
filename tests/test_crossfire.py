@@ -910,6 +910,28 @@ class TestRecord(Base):
         self.assertEqual(rec["reviews"][1]["options"], {"effort": "max"})
         self.assertEqual(rec["rounds"][0]["unmatched_sessions"][0]["model"], "other-model")
 
+    def test_review_method_comes_from_the_brief_then_the_config(self):
+        inp = ppr.load_round_input({"findings": [], "reviews": [{"model": "Model C", "method": None}]})
+        rec = ppr.merge_record({}, repo="o/r", pr=1, branch=None, k=1, sha=SHA, score=5,
+                               reviewers="", inp=inp, sessions=[], runs=[], when="t", methods={})
+        self.assertIsNone(rec["reviews"][0]["method"])
+        inp = ppr.load_round_input({"findings": []})
+        rec = ppr.merge_record({}, repo="o/r", pr=1, branch=None, k=1, sha=SHA, score=5,
+                               reviewers="Claude Opus 5.5 (xhigh), GPT-6.3 Astra, Model B", inp=inp,
+                               sessions=[{"model": "claude-opus-5-5", "method": "opus-review", "input": 1},
+                                         {"model": "gpt-6.3-astra", "method": None, "input": 1}],
+                               runs=["x-r1-abcd"], when="t",
+                               methods={"gpt63astra": "opus-review", "modelb": "opus-review"})
+        got = {r["model"]: (r.get("method"), "method_sha" in r) for r in rec["reviews"]}
+        self.assertEqual(got, {"Claude Opus 5.5": ("opus-review", True), "GPT-6.3 Astra": (None, False),
+                               "Model B": ("opus-review", True)})
+        self.assertEqual(ppr.METHOD_LINE_RE.search(
+            "Crossfire run: x\nMethod: before you review, read /a/skills/opus-review/SKILL.md and follow it.").group(1),
+            "opus-review")
+        old = ppr.merge_record({}, repo="o/r", pr=1, branch=None, k=1, sha=SHA, score=5,
+                               reviewers="Model B", inp=inp, sessions=[], runs=[], when="t")
+        self.assertNotIn("method", old["reviews"][0])
+
     def test_record_command_for_local_mode(self):
         inp = self.write("in.json", {"findings": [F(sev="P2")]})
         ns = lambda **kw: argparse.Namespace(**{"repo": "o/my.repo", "pr": None, "branch": "feat/x", "head": SHA,

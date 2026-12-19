@@ -310,8 +310,14 @@ output {
   padding-top: 24px;
   flex-direction: row-reverse;
 }
-.switch {
-  gap: 20px;
+.switch,
+.switch > div {
+  display: flex;
+  gap: 16px;
+}
+#scale {
+  padding-left: 16px;
+  border-left: 1px solid var(--edge);
 }
 .switch button {
   font-size: 14px;
@@ -333,7 +339,7 @@ output {
   right: 0;
 }
 #legend {
-  gap: 18px clamp(20px, 2.55vw, 48px);
+  gap: 18px clamp(18px, 2vw, 40px);
   flex-wrap: wrap;
 }
 #legend button {
@@ -370,6 +376,8 @@ i {
   main {
     width: 91%;
   }
+}
+@media (max-width: 1390px) {
   .foot {
     flex-direction: column;
     gap: 24px;
@@ -378,6 +386,8 @@ i {
   .switch button[aria-pressed="true"]:before {
     top: -17px;
   }
+}
+@media (max-width: 1150px) {
   #legend {
     width: 100%;
     justify-content: space-between;
@@ -480,9 +490,6 @@ i {
   }
   #legend button {
     gap: 2px 7px;
-  }
-  .switch {
-    gap: 22px;
   }
 }
 [hidden] {
@@ -920,6 +927,128 @@ details[open] .prName b,
   content: none;
 }
 @media (max-width: 560px) {
-  .switch { gap: 14px; flex-wrap: wrap; font-size: 13px; }
   .trends th, .trends td { min-width: 34px; }
+}
+.baseline:before {
+  border-top: 2px dashed #b6b5bd;
+}
+.current:before {
+  border-top: 3px solid var(--accent);
+}
+.scoreRow,
+.numbers .scorePair {
+  color: var(--accent);
+}
+.summary:has(#confidenceLabel:not([hidden])) {
+  gap: clamp(18px, 3vw, 44px);
+}
+@media (max-width: 1000px) {
+  .summary:has(#confidenceLabel:not([hidden])) {
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 720px) {
+  .views {
+    gap: clamp(14px, 5vw, 26px);
+  }
+  .summary:has(#confidenceLabel:not([hidden])) #sizes {
+    gap: clamp(12px, 4vw, 28px);
+    margin-bottom: 3px;
+  }
+}
+.controls .picker span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 230px;
+}
+.controls .picker svg,
+.switch {
+  flex-shrink: 0;
+}
+#stepper {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+  margin-right: 14px;
+}
+#stepper button {
+  font-size: 20px;
+  width: 36px;
+  height: 34px;
+  color: var(--accent);
+}
+#stepper button:disabled {
+  color: #69696d;
+  cursor: default;
+}
+@media (max-width: 1260px) {
+  .headline {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .controls {
+    align-self: flex-start;
+    margin: 0;
+    flex-wrap: wrap;
+  }
+  .summary {
+    justify-content: space-between;
+  }
+}
+@media (max-width: 560px) {
+  .controls {
+    gap: 7px;
+  }
+  .controls .picker {
+    padding: 9px 8px;
+    gap: 5px;
+  }
+  .controls .picker span {
+    max-width: 125px;
+  }
+  .controls .picker > svg:first-child {
+    display: none;
+  }
+  .switch {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    width: 100%;
+  }
+  .switch > div {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 0;
+    justify-items: center;
+  }
+  .foot {
+    padding-top: 0;
+    gap: 16px;
+  }
+  #scale {
+    padding-left: 0;
+    border-left: none;
+    border-top: 1px solid var(--edge);
+  }
+  .switch button {
+    padding: 10px 0;
+    font-size: 13px;
+  }
+  .switch button[aria-pressed="true"]:before {
+    top: -1px;
+  }
+  #stepper {
+    margin-right: 4px;
+  }
+  .sectionHead:has(#stepper:not([hidden])) h2 {
+    font-size: 16px;
+  }
+}
+#tooltip > div {
+  overflow-wrap: anywhere;
+}
+#tooltip {
+  max-width: min(96%, 330px);
 }

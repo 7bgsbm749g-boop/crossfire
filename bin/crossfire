@@ -516,6 +516,10 @@ RUN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$")
 TOKEN_KEYS = ("input", "cache_read", "cache_write", "output")
 
 
+# The brief line that tells a reviewer to follow a review method (see the crossfire skill).
+METHOD_LINE_RE = re.compile(r"^Method: before you review, read \S*?([a-z0-9][a-z0-9-]{0,63})/SKILL\.md\b", re.M)
+
+
 def run_marker(run_id: str) -> str:
     """The line crossfire puts first in every reviewer brief of one round."""
     return f"Crossfire run: {run_id}"
@@ -627,8 +631,9 @@ def find_run_sessions(run_ids: list[str], since_hours: float = 72.0) -> list[dic
             texts = _first_user_texts(head, kind)
             hit = next((r for r, m in zip(run_ids, markers) if any(m in t for t in texts)), None)
             if hit:
+                method = next((m.group(1) for t in texts for m in [METHOD_LINE_RE.search(t)] if m), None)
                 try:
-                    out.append({"run": hit, **session_usage(path, kind)})
+                    out.append({"run": hit, "method": method, **session_usage(path, kind)})
                 except OSError:
                     continue
     return out
@@ -1105,7 +1110,7 @@ def now_iso() -> str:
 def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k: int, sha: str,
                  score: int, reviewers: str, inp: RoundInput, sessions: list[dict], runs: list[str],
                  when: str, source: str = "crossfire", confirmers: str = "", coverage: str = "",
-                 base: str = "") -> dict:
+                 base: str = "", methods: dict[str, str | None] | None = None) -> dict:
     """Add one round to a review record. Running the same round again replaces it."""
     rec = dict(rec)
     rec["repo"] = repo
@@ -1129,11 +1134,14 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
 
     # Token counts: each reviewer session found by run id is matched to a reviewer by model name.
     by_model: dict[str, dict[str, int]] = {}
+    briefed: dict[str, str | None] = {}
     for sess in sessions:
         key = norm_model(sess.get("model") or "")
         tot = by_model.setdefault(key, dict.fromkeys(TOKEN_KEYS, 0))
         for t in TOKEN_KEYS:
             tot[t] += int(sess.get(t) or 0)
+        if "method" in sess and (sess["method"] or key not in briefed):
+            briefed[key] = sess["method"]
     reviews = [r for r in rec.get("reviews") or []
                if not (r.get("round") == k and r.get("source") in ("crossfire", "backfill"))]
     listed = inp.reviews or [
@@ -1147,6 +1155,21 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
         if r.get("effort"):
             opts["effort"] = r["effort"]
         review = {"round": k, "kind": r.get("kind") or inp.kind, "model": model, "options": opts}
+        # Which review method the reviewer followed: stated in the input, else read from its brief,
+        # else the config's. None means no method; a missing key means unknown.
+        key = norm_model(model)
+        if "method" in r:
+            method = r["method"]
+        elif key in briefed:
+            method = briefed[key]
+        elif methods is not None:
+            method = methods.get(key)
+        else:
+            method = ...
+        if method is not ...:
+            review["method"] = method if isinstance(method, str) and METHOD_RE.match(method) else None
+            if review["method"] and method_path(review["method"]).is_file():
+                review["method_sha"] = hashlib.sha256(method_path(review["method"]).read_bytes()).hexdigest()[:12]
         for t in ("start", "end"):
             if r.get(t):
                 review[t] = r[t]
@@ -1257,7 +1280,8 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
             rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
             reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
             confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or "",
-            base=(getattr(args, "base", None) or "").lower()))
+            base=(getattr(args, "base", None) or "").lower(),
+            methods={norm_model(r["name"]): r.get("method") for r in cfg.get("reviewers") or []}))
         # Connection settings come only from the user's private configuration.
         if (config_dir() / "dashboard.json").is_file():
             try:

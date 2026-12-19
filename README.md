@@ -311,7 +311,11 @@ confirmation round. `--reviewers` lists who reviewed this round's change,
 and `--confirmers` who only checked named fixes; the card footer shows all
 three. `--run` (optional, repeatable) is the round's run id; the
 review record gets the token counts of the reviewer sessions whose brief starts
-with `Crossfire run: <id>`. Each round posts exactly one score card ("Confidence Score:
+with `Crossfire run: <id>`. Each reviewer in the record also gets its review
+`method` (a skill folder name, or `null` for none) and a hash of that skill
+file, so the dashboard can compare a model with and without its method. The
+method comes from the reviewer's brief when its session is found, otherwise
+from the config. Each round posts exactly one score card ("Confidence Score:
 N/5", the open findings linked to their threads, "Resolved since last round",
 and a footer with the round, commit and reviewers):
 
