@@ -133,7 +133,7 @@ class FakeGitHub(ppr.Client):
                 raise ppr.ApiError(422, "Unprocessable Entity (Line could not be resolved)")
             rid = self._id()
             state = {"APPROVE": "APPROVED", "COMMENT": "COMMENTED", None: "PENDING"}[event]
-            r = {"id": rid, "state": state, "body": body["body"], "commit_id": body["commit_id"],
+            r = {"id": rid, "node_id": f"R{rid}", "state": state, "body": body["body"], "commit_id": body["commit_id"],
                  "html_url": f"https://gh/pr/1#pullrequestreview-{rid}", "user": {"login": "bot[bot]"},
                  "comments": []}
             self.reviews.append(r)
@@ -245,6 +245,10 @@ class FakeGitHub(ppr.Client):
                     key = "resolveReviewThread" if want else "unresolveReviewThread"
                     return {"data": {key: {"thread": {"id": t["id"], "isResolved": want}}}}
             return {"errors": [{"message": "not found"}]}
+        if "PullRequestReview" in q:
+            r = next((r for r in self.reviews if r["node_id"] == v["id"]), None)
+            return {"data": {"node": r and {"state": r["state"], "body": r["body"],
+                                            "comments": {"totalCount": len(r["comments"])}}}}
         pending = {r["id"] for r in self.reviews if r["state"] == "PENDING"}    # only their author sees them
         nodes = [{"id": t["id"], "isResolved": t["resolved"], "isOutdated": False, "path": t["path"],
                   "line": t["line"], "comments": {"nodes": [{
@@ -672,6 +676,46 @@ class TestRound(Base):
             self.assertEqual(len(gh.posts("/events")), 1 if gh.refuse_submit else 0, when)
             self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), when)
             self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
+
+    def test_a_pending_review_is_read_again_before_it_is_published(self):
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        note = {"id": 7, "body": "My own note.", "html_url": "https://gh/pr/1#discussion_r7"}
+        for what in ("the developer wrote a summary", "GitHub's list leaves out the developer's comment"):
+            gh = FakeGitHub()
+            real = gh._send
+
+            def write(method, path, body):
+                res = real(method, path, body)
+                if method == "POST" and path.endswith("/pulls/1/reviews"):
+                    res = dict(res)                                     # what the command got
+                    if what.startswith("the developer"):
+                        gh.reviews[0]["body"] += "\nMy summary."
+                    else:
+                        gh.reviews[0]["comments"].append(note)
+                        gh.hidden = {7}
+                return res
+
+            with mock.patch.object(gh, "_send", side_effect=write):
+                res = self.run_round(gh, data, **own)
+            self.assertEqual((res["status"], res["event"]), ("posted", "NONE"), what)
+            self.assertEqual(gh.reviews[0]["state"], "PENDING", what)
+            self.assertFalse([c for c in gh.calls if c[0] == "DELETE"], what)
+            self.assertFalse(gh.posts("/events"), what)
+            self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), what)
+            self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
+
+    def test_a_comment_without_a_link_gets_one_from_its_id(self):
+        gh = FakeGitHub()
+        data = {"findings": [F()]}
+        self.interrupted(gh, data)
+        comment = gh.reviews[0]["comments"][0]
+        del comment["html_url"]
+        res = self.run_round(gh, data)
+        found = res["findings"][0]
+        self.assertEqual((res["event"], found["inline"]), ("COMMENT", True))
+        self.assertEqual(found["url"], f"https://gh/pr/1#discussion_r{comment['id']}")
+        self.assertNotIn("outside the diff", gh.reviews[0]["body"])
 
     def test_a_card_that_is_too_long_keeps_what_fits_of_the_details(self):
         gh = FakeGitHub()
@@ -2052,6 +2096,35 @@ class TestRewrittenHistory(Base):
         gh.compare[(BASE1, BASE2)] = self.MANY
         self.assertEqual(count(), 1)
 
+    def test_an_added_file_that_the_new_base_has_counts_only_what_differs(self):
+        gh = self.gh
+        first = [f"page {i}" for i in range(132)]
+        final = first[:40] + ["page 40, changed"] + first[41:] + ["one more"]
+        gh.put(SHA, {"web/page.html": self.text(final)})               # the change adds the file, in two commits
+        gh.comparison(BASE1, SHA)
+        # The base branch took the first commit, and the file is the same at both heads. Only the line
+        # of the base that the second commit replaces counts.
+        self.assertEqual(self.rebase(self.old, base={"web/page.html": self.text(first)},
+                                     head={"web/page.html": self.text(final)}), 1)
+        # The base branch took the whole file.
+        self.assertEqual(self.rebase(self.old, base={"web/page.html": self.text(final)}), 0)
+        # The base branch added another file at that path, and the new version dropped its lines.
+        other = self.text([f"other {i}" for i in range(50)])
+        self.assertEqual(self.rebase(self.old, base={"web/page.html": other},
+                                     head={"web/page.html": self.text(final)}), 50)
+
+    def test_a_base_rename_that_github_does_not_report_gives_no_count(self):
+        gh = self.gh
+        lib = self.text([f"lib {i}" for i in range(300)])
+        gh.put(BASE1, {"old/lib.py": lib})
+        gh.put(SHA, {"old/lib.py": None})                               # the first version removes the file
+        gh.comparison(BASE1, SHA)
+        # The base branch moved the file, and GitHub lists a removed file and an added file. The second
+        # version keeps the added one: it can be the removed file under another name.
+        self.assertIsNone(self.rebase(self.old, base={"new/lib.py": lib}))
+        # The base branch removed the file and added no file with its content: the removal is in the base.
+        self.assertEqual(self.rebase(self.old, base={"new/lib.py": None}), 0)
+
     def test_a_base_change_that_the_new_version_dropped_counts(self):
         # The new base added a line to the file. The new version has the file as it was before the rebase.
         below = self.BELOW[:300] + ["base added"] + self.BELOW[300:]
@@ -2141,7 +2214,7 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
 
     def case(self, rng, steps, cut):
         """One case: the count, the lines by which the new version differs from the rebase alone, the
-        lines of those that a right count can leave out, and the steps of the author."""
+        lines that the replay keeps from the base branch, and the steps of the author."""
         names = [f"f{i}.py" for i in range(6)]
         base = {n: [f"{n} line {j}" for j in range(30)] for n in names}
         # The change: what it does to each file of the base, and the files that it adds.
@@ -2183,6 +2256,11 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                 del new_base[n]
         if rng.random() < 0.3:
             new_base["upstream.py"] = ["up"] * 10
+        # The base branch can take a file that the change adds: all of it, or an earlier version.
+        took = {p: rng.choice(["no", "no", "all", "earlier"]) for p in added}
+        for p, how in took.items():
+            if how != "no":
+                new_base[p] = list(added[p]) if how == "all" else ["an earlier line"] + added[p][1:]
         rebased, renames = change(new_base, dict(base_renames))
         head = {p: list(c) for p, c in rebased.items()}
 
@@ -2191,7 +2269,7 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         for uid in range(1, steps + 1):
             step = rng.choice(self.STEPS)
             files, sources = sorted(head), {s for s, _ in renames}
-            own = [p for p in sorted(added) if p in head]
+            own = [p for p in sorted(added) if p in head and took[p] == "no"]
             as_base = [p for p in files if p not in sources and head[p] == new_base.get(p)]
             gone = [p for p in (dict(base_renames).get(n, n) for n in names if fate[n] == "remove")
                     if p in new_base and p not in head]
@@ -2259,16 +2337,19 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         # A rename moves no line, so the lines of all files together are compared.
         was, now = (collections.Counter(line for c in tree.values() for line in c) for tree in (rebased, head))
         differ = sum(((was - now) + (now - was)).values())
-        # The replay keeps the base's new line in a file that the change removes. When the author brings
-        # that file back, the line was there already and does not count.
-        kept = sum(fate[n] == "remove" and new_base.get(n) not in (None, base[n]) for n in names)
+        # The replay keeps a line of the base branch that the change does not have: the new line in a
+        # file that the change removes, and the line of an earlier version that the change replaced. A
+        # rebase alone counts these lines. When the author brings such a file back, the line was there
+        # already and does not count.
+        kept = (sum(fate[n] == "remove" and new_base.get(n) not in (None, base[n]) for n in names)
+                + sum(how == "earlier" for how in took.values()))
         return count, differ, kept, done
 
     def test_the_count_is_never_below_what_the_author_changed(self):
         rng = random.Random(20)
         counted = 0
         for i in range(3000):
-            steps, cut = rng.randint(1, 3), rng.random() < 0.5
+            steps, cut = rng.randint(0, 3), rng.random() < 0.5
             count, differ, kept, done = self.case(rng, steps, cut)
             about = f"case {i}: {done}, the list of the base's changes is {'cut off' if cut else 'complete'}"
             if count is None:
@@ -2277,6 +2358,8 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
             counted += 1
             self.assertGreaterEqual(count + kept, differ, about)
             self.assertTrue(count or not differ, about)
+            if not done:
+                self.assertLessEqual(count, kept, about)                # a rebase alone
         self.assertGreater(counted, 2000)
 
 

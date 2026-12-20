@@ -1294,7 +1294,10 @@ def replayed(base: list[str], old: list[str], onto: list[str]) -> list[str]:
 
     A base line stays if both kept it. Lines that either one added stay where they were added. Where
     both added lines at the same place, equal lines stay once and different lines stay both, so that
-    whatever the author then wrote there differs from the result."""
+    whatever the author then wrote there differs from the result. A file that both added has no base:
+    the lines that the two share stand in for it, so that they stay once."""
+    if not base:
+        base = [line for m in line_matcher(old, onto).get_matching_blocks() for line in old[m.a:m.a + m.size]]
     i, j = shared_ends(base, old, onto)
     out, tail = base[:i], base[len(base) - j:]
     base, old, onto = base[i:len(base) - j], old[i:len(old) - j], onto[i:len(onto) - j]
@@ -1321,21 +1324,22 @@ def head_path(f: dict) -> str | None:
     return None if f.get("status") == "removed" else f["filename"]
 
 
-def base_moves(gh: Client, base: str, mb_a: str, mb_b: str) -> tuple[dict[str, str], set[str] | None]:
-    """What the base branch did between two bases of a change: the paths it renamed (old to new), and
-    every path it changed (None if GitHub does not tell)."""
+def base_moves(gh: Client, base: str, mb_a: str, mb_b: str) -> tuple[dict[str, str], set[str] | None, set[str]]:
+    """What the base branch did between two bases of a change: the paths it renamed (old to new), every
+    path it changed (None if GitHub does not tell), and the blob ids of the files it added."""
     if mb_a == mb_b:
-        return {}, set()
+        return {}, set(), set()
     try:
         res = gh.request("GET", f"{base}/compare/{mb_a}...{mb_b}") or {}
     except CliError:
-        return {}, None
+        return {}, None, set()
     files = res.get("files") or []
     if res.get("status") not in ("ahead", "identical") or len(files) >= COMPARE_FILE_LIMIT:
-        return {}, None
+        return {}, None, set()
     moved = {f["previous_filename"]: f["filename"] for f in files
              if f.get("status") == "renamed" and f.get("previous_filename") and f.get("filename")}
-    return moved, {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n}
+    return (moved, {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n},
+            {f["sha"] for f in files if f.get("status") in ("added", "copied") and f.get("sha")})
 
 
 def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
@@ -1355,7 +1359,7 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     mb_a, mb_b = ((c.get("merge_base_commit") or {}).get("sha") for c in (old, new))
     if not (mb_a and mb_b):
         return sum(file_lines(f) for side in sides for f in side)
-    moved, touched = base_moves(gh, base, mb_a, mb_b)
+    moved, touched, base_added = base_moves(gh, base, mb_a, mb_b)
     unmoved = {new_path: old_path for old_path, new_path in moved.items()}
 
     # One entry per file: what the old version and the new version did to it. A file that is in both
@@ -1368,10 +1372,17 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
             if pair[side] is not None:
                 return None                     # two files of one version on one path of the base
             pair[side] = f
-    # A file that the change adds can have another name in the other version: the same content pairs them.
+    # A file that the old version adds can be in the new base: the base branch then added it too.
+    for key, pair in list(pairs.items()):
+        there = pairs.get(("=", key[1]))
+        if key[0] == "+" and pair[1] is None and there and there[0] is None:
+            there[0] = pairs.pop(key)[0]
+    # A file that the change adds can have another name in the other version: the same content pairs
+    # them. Not if the base branch can have the old file at its path: then it is still there, and the
+    # other file is a copy.
     lone = {key: pair[1] for key, pair in pairs.items() if key[0] == "+" and pair[0] is None}
     for key, pair in list(pairs.items()):
-        if key[0] == "+" and pair[1] is None:
+        if key[0] == "+" and pair[1] is None and touched is not None and key[1] not in touched:
             other = next((k for k, f in lone.items() if f.get("sha") and f.get("sha") == pair[0].get("sha")), None)
             if other is not None:
                 pair[1] = lone.pop(other)
@@ -1420,10 +1431,11 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     for o, n, where in files:
         four = [next(answers) if p else {} for p in where]
         blobs.append([v if v.get("__typename") == "Blob" else {} for v in four])
-        if touched is None and o and n is None and base_path(o) and not blobs[-1][2]:
-            # What the base branch renamed is not known, and a file of the old base that only the old
-            # version lists is not at its path in the new base. The base branch removed it or renamed
-            # it, and under another name the new version can have it: no count is given.
+        if o and n is None and base_path(o) and not blobs[-1][2] and (
+                touched is None or blobs[-1][0].get("oid") in base_added):
+            # A file of the old base that only the old version lists is not at its path in the new base,
+            # and the base branch can have renamed it: what it renamed is not known, or it added a file
+            # with the same content. Under another name the new version can have the file: no count.
             return None
 
     def needed(o: dict | None, n: dict | None, four: list[dict]) -> list[dict]:
@@ -2348,13 +2360,16 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         comments = gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments")
         # The findings of the pending review: the ones just put in it, and the ones its comments name.
         drafted = {f.id for f in new} | {fid for fid in (parse_finding_marker(c.get("body")) for c in comments) if fid}
+        page = str(pending.get("html_url") or "").partition("#")[0]
         for c in comments:
             fid = parse_finding_marker(c.get("body"))
-            if fid and c.get("html_url"):
-                links[fid] = c["html_url"]
+            # GitHub does not always give a comment's link: it is the PR's page with the comment's id.
+            url = c.get("html_url") or (f"{page}#discussion_r{c['id']}" if page and c.get("id") else None)
+            if fid and url:
+                links[fid] = url
                 inline.add(fid)
         res, published = None, False
-        if not own_draft(pending, comments, auth):
+        if not own_draft(gh, pending, comments, auth):
             # The developer wrote in this pending review: crossfire neither publishes nor deletes it.
             warnings.append(f"the pending review of this round stays as it is ({NOT_OWN}); the findings are"
                             f" on the card only. {DRAFT_HELP[0].upper()}{DRAFT_HELP[1:]}.")
@@ -2434,26 +2449,36 @@ def draft_marker(bodies: Any) -> str:
     return f"<!-- crossfire:draft:{digest} -->"
 
 
-def own_draft(review: dict, comments: list[dict], auth: Auth) -> bool:
+DRAFT_QUERY = """
+query($id:ID!){node(id:$id){... on PullRequestReview{state body comments{totalCount}}}}"""
+
+
+def own_draft(gh: Client, review: dict, comments: list[dict], auth: Auth) -> bool:
     """Whether crossfire wrote all of a pending review, so that it may publish or delete it.
 
     Only crossfire writes with the App's account. With the developer's own account (the gh fallback),
-    the developer can add comments to the same pending review and change its comments. Then the body
-    must be crossfire's markers alone, and the comments must be the ones that the body's marker was
-    made from."""
+    the developer can write in the same pending review: a summary, more comments, other text in a
+    comment. So the review is read again, in one request. It must still be pending, its text must be
+    crossfire's markers alone, `comments` must be all of its comments, and they must be the ones that
+    the text's marker was made from. A review that cannot be read is not taken as crossfire's own."""
     if auth.mode == "app":
         return True
-    body = same_text(review.get("body"))
-    return (not DRAFT_MARKER_RE.sub("", REVIEW_MARKER_RE.sub("", body, 1), 1).strip()
+    try:
+        now = gh.graphql(DRAFT_QUERY, {"id": review.get("node_id")}).get("node") or {}
+    except CliError:
+        return False
+    body = same_text(now.get("body"))
+    return (now.get("state") == "PENDING" and (now.get("comments") or {}).get("totalCount") == len(comments)
+            and not DRAFT_MARKER_RE.sub("", REVIEW_MARKER_RE.sub("", body, 1), 1).strip()
             and draft_marker(c.get("body") for c in comments) in body)
 
 
 def delete_draft(gh: Client, base: str, pr: int, review: dict, auth: Auth) -> str | None:
-    """Delete a pending review if crossfire wrote all of it, as its comments are now. Returns why it
-    is still there, or None if it is gone."""
+    """Delete a pending review if crossfire wrote all of it, as it is now. Returns why it is still
+    there, or None if it is gone."""
     try:
         if auth.mode != "app" and not own_draft(
-                review, gh.paginate(f"{base}/pulls/{pr}/reviews/{review['id']}/comments"), auth):
+                gh, review, gh.paginate(f"{base}/pulls/{pr}/reviews/{review['id']}/comments"), auth):
             return NOT_OWN
         gh.request("DELETE", f"{base}/pulls/{pr}/reviews/{review['id']}")
     except CliError as e:

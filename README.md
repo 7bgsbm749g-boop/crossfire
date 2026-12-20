@@ -387,17 +387,24 @@ alone counts no line. A file that one version renames and the other removes
 or copies counts as the removed or added file. Lines are counted as Git
 counts them.
 
-GitHub's data does not decide every case. In each of these the command
-counts too much or gives no count, and never too little:
+GitHub's data does not decide every case. The command then counts too much
+or gives no count:
 
 - **A conflict that the author resolved.** Where the new base and the change
   both changed the same lines, the replay keeps the lines of both. So a
   resolved conflict counts a few lines, a line of the base branch that the
   new version dropped counts, and so do the lines that the base branch added
-  to a file that the change removes.
-- **A rename that GitHub does not report as one,** and a file that the change
-  adds and that a later version both renames and edits. The file counts in
-  full, as a removed file and an added file.
+  to a file that the change removes. A file that the change and the base
+  branch both added is replayed in the same way: the lines that the two
+  share stay once. So when the base branch took the first commits of the
+  change, only the lines that the later commits replaced count.
+- **A rename that GitHub does not report as one** is a removed file and an
+  added file for the command, as it is for Git. A file that a version of the
+  change renames this way counts in full, and so does a file that the change
+  adds and that a later version both renames and edits. When the base branch
+  renamed a file this way, and only the old version lists it, the count is
+  unknown if the base branch added a file with the same content. If the
+  content changed too, the two are different files.
 - **The lines of a changed block.** The count can differ from
   `git diff --numstat` by a few lines, because the two can pair the lines of
   a changed block in different ways.
@@ -427,8 +434,8 @@ A confirmation round checks named fixes. A fix that it does not confirm
 stays open, and a new finding that it has all the same goes on the card.
 After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
 the next confirmation round. Each confirmation round that leaves a finding
-open counts toward the rethink: after two such rounds the strategists step
-in.
+open counts toward the rethink: after `confirmation_rounds` such rounds (2
+unless [the config](#configure) says otherwise) the strategists step in.
 
 If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
@@ -441,9 +448,9 @@ own account (the `gh` fallback) a pending review is also where you draft your
 own comments. So there the command publishes or deletes a pending review only
 when all of its text is the command's own, and leaves it as it is otherwise,
 with a warning that says what to do. It reads the review again just before it
-deletes it. GitHub has no request that changes a review only if nobody wrote
-in it, so a comment that you add in the moment after that read is deleted or
-published with the review. A comment of a pending review is never
+publishes or deletes it: its text, its comments and their number. GitHub has
+no request that changes a review only if nobody wrote in it, so what you
+write in the moment after that read is deleted or published with the review. A comment of a pending review is never
 linked from a card, because only its author can read it: the card carries
 that finding in full. A card that is too long for one GitHub
 comment (65,536 characters) keeps as much of each finding's details as fits,
