@@ -75,22 +75,30 @@ bypassing a harness approval prompt.
 8. **Ship: merge.** Use the method the repo uses (check allowed methods and
    recent merges). Respect branch protection; never `--admin`. If the repo uses
    a merge queue or auto-merge, stay until GitHub reports the PR merged.
-   **Slip: stop here.** Leave the PR open and unmerged.
+   **Slip: do not merge.** Leave the PR open and unmerged, skip step 9 and
+   go on with step 10.
 9. **Ship: release.** See "Releasing".
 10. **Follow-ups.** A follow-up issue that this flow filed is part of the task,
-   not a new request (crossfire, "Fix it"). Take each one through this same
-   flow, from step 2, as its own PR. Follow-ups in the same code can share one
-   PR.
+   not a new request (crossfire, "Fix it"). Keep a list of these issues and
+   take each one through this same flow, from step 2, as its own PR: one PR
+   for each issue, one after the other.
    - Ship: after the release, from the updated default branch. Merge and
      release it like this one.
-   - Slip: a PR whose base is this task's branch, taken to "ready to merge".
+   - Slip: a PR whose base is this task's branch, or the PR of the follow-up
+     before it when both change the same code. Take it to "ready to merge".
+     Merge and release nothing.
 
-   Start its brief with the issue and its review thread, and with the rethink
-   card if a rethink moved the finding. In that PR the finding is fixed: it
-   is not moved to a follow-up a second time. If its review cannot end (a
-   rethink's verdict is `stop`, or every fix narrows a requirement), leave
-   that PR open and say so in the report. A follow-up PR starts no further
-   follow-up PRs: what its own review leaves goes in the report.
+   Start its brief with the issue, the finding's id and its review thread (the
+   score card that lists it, if it has no thread), and with the rethink card
+   if a rethink moved the finding. In that PR the finding is fixed: the same
+   finding is not moved to a follow-up a second time. If its review cannot end
+   (a rethink's verdict is `stop`, or every fix narrows a requirement), leave
+   that PR open and say so in the report.
+   The review of a follow-up PR can find other real bugs. They are fixed in
+   that PR, like every finding. If that review moves a different finding out
+   (the same four cases, crossfire "Fix it"), file its issue, put it on the
+   list and take it through this flow too. The work ends when the list is
+   empty; crossfire's loop rules limit each PR.
    Do not start a follow-up that the user chose to leave, one whose fix needs
    the user's decision on a requirement, or one whose fix is outside the
    permissions above (another repository, production, third-party code).

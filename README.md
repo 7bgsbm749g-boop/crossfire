@@ -75,8 +75,9 @@ next step (see [Roadmap](#roadmap)).
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
 5. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
-   on the code that changed. When only P2s are left, one confirmation round
-   checks the P2 fixes.
+   on the code that changed. When only P2s are left, a confirmation round
+   checks the P2 fixes. If it leaves one open or finds something new, that is
+   fixed and confirmed again; after two such rounds the strategists step in.
 6. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
@@ -110,7 +111,7 @@ fixes, invented inputs), the P0/P1 trend, any rethink, and what happens next.
 | --- | --- | --- |
 | <img src="assets/badges/p0.svg" height="18" alt="P0"> | A reachable security hole (a named attacker gains something past a defence the project has), a secret leak, loss or corruption of user data, or a crash. | yes |
 | <img src="assets/badges/p1.svg" height="18" alt="P1"> | A reachable path the change adds or touches where users get a wrong result they rely on. | yes |
-| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses. | no, but approval waits for its fix or a reason |
+| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses (a bug there that the change makes reachable is rated as the change's own). | no, but approval waits for its fix or a reason |
 
 A P0 or P1 needs a real input: one seen in real use, documented, or one an
 attacker would send. A reviewer's invented input caps a finding at P2. The full
@@ -380,9 +381,16 @@ GitHub and replays the old version on the new base, as a rebase does. The
 lines by which the new version differs from that result count: what the
 author added, removed, changed or moved. So a rebase alone counts as zero
 changed lines, and a block that moved to another place counts as removed
-lines and added lines, as in a normal diff. Where the new base and the change
+lines and added lines, as in a normal diff. A file is followed across a
+rename, by the base branch or by either version of the change, so a rename
+alone counts no line. (A file that the change adds, and that a later version
+both renames and edits, counts in full.) Where the new base and the change
 both changed the same lines, the replay keeps the lines of both, so a
-conflict that the author resolved counts a few lines. A file that cannot be
+conflict that the author resolved counts a few lines, and a line of the base
+branch that the new version dropped counts too. Lines are counted as Git
+counts them. The count can still differ from `git diff --numstat` by a few
+lines, because the two can pair the lines of a changed block in different
+ways. A file that cannot be
 compared counts every line of both of its diffs: a binary file, a version
 above 1 MB, a file too long to compare line by line, each file after the
 first 200, or no answer from GitHub. When any comparison lists 300 files or
@@ -408,9 +416,15 @@ If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
 with those findings in full on the card, marked "inline comment refused", and
 a warning. The same happens when GitHub refuses to publish the review that
-holds the inline comments: the command deletes that pending review, so that a
-later run does not find it and fail again. If GitHub refuses the card because
-it is too long, the card is posted without the details of the findings.
+holds the inline comments: the command deletes that pending review, because
+GitHub accepts no other review from the account while it is there. If the
+deletion fails, the next run deletes it before it posts a review. With your
+own account (the `gh` fallback) a pending review is also where you draft your
+own comments. So there the command publishes or deletes a pending review only
+when all of its text is the command's own, and leaves it as it is otherwise,
+with a warning that says what to do. A card that is too long for one GitHub
+comment (65,536 characters) keeps as much of each finding's details as fits,
+and marks each cut.
 
 The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run

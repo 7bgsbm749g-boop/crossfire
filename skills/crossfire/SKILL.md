@@ -117,8 +117,11 @@ The score is computed from the open findings, never chosen by a model:
 5 = none · 4 = P2 only · 3 = one P1 · 2 = two or more P1 · 1 = any P0.
 
 - **Fix rounds** continue while a P0 or P1 is open (score 1-3).
-- When only P2s are left (score 4), run **one P2 confirmation round** (step 5).
-  It checks only that the P2 fixes work, and takes the score to 5.
+- When only P2s are left (score 4), fix them and run a **P2 confirmation
+  round** (step 5). It checks only that the P2 fixes work. When it confirms
+  every fix and finds nothing else, the score is 5. When it leaves a finding
+  open or finds a new one, fix that and confirm again; after 2
+  [`confirmation_rounds`] such rounds a rethink is due.
 - **Approval needs 5/5.** The bot approves only a round with no open findings,
   and the approval is that round's score comment.
 - **Approval also needs coverage.** Every round 1 reviewer must have reviewed
@@ -222,9 +225,10 @@ do. The user is told, not asked.
   follow-up costs the user a new request later. The fix costs you little now.
   So fix in this review every real finding, P2s included, that is in this
   change's code or in code that the changed code uses:
-  - also when the fix is large or needs a new design. Then the next round has
-    coverage reviews from the whole round 1 panel (step 5). The size check
-    (step 3) still applies: look for the smaller fix first;
+  - also when the fix is large or needs a new design. The coverage rule
+    (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
+    over the line limit, and the whole round 1 panel for a new design. The
+    size check (step 3) still applies: look for the smaller fix first;
   - also when no source shows its input. For guessing code, "Best-effort
     guesses" still applies: remove what the wrong guess exposes, or refuse
     the unsure input. Do not add a rule.
@@ -242,8 +246,10 @@ do. The user is told, not asked.
   "no real case was seen" are not reasons.
   In PR mode, file a GitHub issue for each follow-up before the merge: id,
   severity, what goes wrong for users, file:line, and a link to its review
-  thread. Link the issues in the PR body and the report. A follow-up with no
-  issue is lost after the merge.
+  thread. A finding that has no thread (the card marks it "outside the diff"
+  or "inline comment refused") gets a link to the score card that lists it,
+  and its details go in the issue. Link the issues in the PR body and the
+  report. A follow-up with no issue is lost after the merge.
   **A follow-up is still your work.** When this change is done, fix each
   follow-up yourself in its own change, without a new request, if you have
   the permission (the shipping skill gives it, and the steps). Two kinds wait
@@ -693,7 +699,8 @@ P2 = real bug that is not reachable (needs an earlier failure, a narrow timing w
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
      an error or status text; a docs sentence; a missing test; a real bug in code that the changed
-     code uses but that the change did not add or touch (a P0 there stays P0).
+     code uses but that the change did not add or touch (a P0 there stays P0, and a bug there that
+     this change makes reachable is rated as the change's own bug).
 Real input: a P0/P1 needs an input that is observed (logs, a real service's output), documented (spec,
 vendor docs), or one an in-scope attacker would send for a gain. An input you invented is P2 at most.
 For guessing code (free-text parsers, matchers, heuristics), refusing when unsure is correct; a finding
@@ -844,7 +851,11 @@ finders:
    only as one of its `--reviewers` or with a coverage review: a confirmer
    reviews no code, and a later fix review does not clear an earlier miss.
    Count with `git show --numstat <sha>` for each commit, without lockfiles
-   (the command does not count them). Keep this sum per reviewer in the
+   (the command does not count them). After a rebase or an amended commit the
+   command compares the file versions itself. Its count can differ from Git's
+   by a few lines, because the two can pair the lines of a changed block in
+   different ways; near the limit, the command's count decides. Keep this sum
+   per reviewer in the
    ledger: `coverage_gaps` in a round's result lists only the reviewers that
    are already over the limit.
    Never count `<last round head>..HEAD` across a rebase: that also counts
@@ -854,8 +865,10 @@ finders:
    adds a new design (a new protocol, crypto, auth flow or storage format) gets
    coverage reviews from the whole round 1 panel, whatever its size.
 
-Use the same model and options each reviewer had in round 1. A P2 fix never
-adds a reviewer to a fix round.
+Use the same model and options each reviewer had in round 1. A P2 never
+starts a fix round, and a P2 fix adds no finder to this list (rules 1-3).
+Rule 4 applies to every fix, also to a P2 fix: a large one, or one with a new
+design, gets its coverage reviews.
 
 Start each reviewer fresh (same runner as in round 1), with the round 1 brief, the
 ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
