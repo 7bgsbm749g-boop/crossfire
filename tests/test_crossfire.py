@@ -705,6 +705,64 @@ class TestRound(Base):
             self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), what)
             self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
 
+    def test_a_pending_review_that_cannot_be_read_again_is_kept_and_says_why(self):
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        for what, said in (("GitHub refuses the read", "GitHub did not show it again"),
+                           ("GitHub gives no review", "GitHub did not show it again"),
+                           ("the review is no longer pending", "it is no longer pending")):
+            gh = FakeGitHub()
+            real = gh._graphql
+
+            def read(q, v):
+                if "PullRequestReview" not in q:
+                    return real(q, v)
+                if what == "GitHub refuses the read":
+                    return {"errors": [{"message": "Something went wrong"}]}
+                node = real(q, v)["data"]["node"]
+                return {"data": {"node": None if what == "GitHub gives no review" else {**node, "state": "COMMENTED"}}}
+
+            with mock.patch.object(gh, "_graphql", side_effect=read):
+                res = self.run_round(gh, data, **own)
+                self.assertEqual((res["status"], res["event"], gh.reviews[0]["state"]), ("posted", "NONE", "PENDING"),
+                                 what)
+                self.assertFalse([c for c in gh.calls if c[0] == "DELETE" or c[1].endswith("/events")], what)
+                # Nothing shows that the developer wrote in it, so the message does not say so.
+                kept = next(w for w in res["warnings"] if "stays as it is" in w)
+                self.assertIn(said, kept, what)
+                self.assertNotIn(ppr.NOT_OWN, kept, what)
+                self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
+                # The next round cannot delete it either, and gives the same reason.
+                res = self.run_round(gh, data, k=2, **own)
+                self.assertTrue(any("still on the PR" in w and said in w for w in res["warnings"]), what)
+            # When GitHub shows the review again, the next run deletes it: all of it is crossfire's.
+            self.run_round(gh, data, k=3, **own)
+            self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED"], what)
+
+    def test_a_comment_that_the_list_leaves_out_is_not_called_outside_the_diff(self):
+        gh = FakeGitHub()
+        data = {"findings": [F(body="Why it breaks."), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}                # GitHub's list of the comments is not complete
+        res = self.run_round(gh, data)
+        self.assertEqual((res["event"], gh.reviews[0]["state"]), ("COMMENT", "COMMENTED"))
+        # The card is written before the review is public: it has the details and says what is known.
+        body = gh.reviews[0]["body"]
+        self.assertIn("· S1 · inline comment not found", body)
+        self.assertIn("Why it breaks.", body)
+        self.assertNotIn("outside the diff", body)
+        # The thread is read after that, for the result.
+        self.assertEqual([(f["url"], f["inline"], f["new_thread"]) for f in res["findings"]],
+                         [(t["comments"][0]["url"], True, True) for t in gh.threads])
+        # A finding that the pending review of the earlier run does not have gets no thread.
+        gh = FakeGitHub()
+        self.interrupted(gh, {"findings": [F()]})
+        res = self.run_round(gh, {"findings": [F(), F("S2", "P2", line=22, body="Other words.")]})
+        self.assertEqual([(f["inline"], f["new_thread"]) for f in res["findings"]], [(True, True), (False, False)])
+        self.assertEqual(res["findings"][1]["url"], None)
+        self.assertIn("· S2 · inline comment not found", gh.reviews[0]["body"])
+        self.assertIn("Other words.", gh.reviews[0]["body"])
+
     def test_a_comment_without_a_link_gets_one_from_its_id(self):
         gh = FakeGitHub()
         data = {"findings": [F()]}
@@ -1919,8 +1977,29 @@ class TestRewrittenHistory(Base):
         return self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A",
                               **kw)
 
-    def object_queries(self):
-        return [c for c in self.gh.calls if c[1] == "/graphql" and "object(expression" in c[2]["query"]]
+    def object_queries(self, gh=None):
+        return [c for c in (gh or self.gh).calls if c[1] == "/graphql" and "object(expression" in c[2]["query"]]
+
+    BASES = ("complete", "cut off", "diverged")
+
+    @classmethod
+    def count(cls, trees, base="complete", renames=((), (), ()), github=None):
+        """The changed lines between two versions of a change, from four trees: the old base, the old
+        head, the new base and the new head. `base`: GitHub's list of what the base branch changed is
+        complete, is cut off, or is not given because the two bases diverged. `renames`: by the old
+        version, by the new version and by the base branch. `github`: a list that gets the fake."""
+        gh = FakeGitHub()
+        for commit, tree in zip((BASE1, SHA, BASE2, SHA2), trees):
+            gh.put(commit, tree)
+        gh.comparison(BASE1, SHA, renames=renames[0])
+        gh.comparison(BASE2, SHA2, renames=renames[1])
+        gh.comparison(BASE1, BASE2, renames=renames[2], status="diverged" if base == "diverged" else "ahead")
+        if base == "cut off":
+            gh.compare[(BASE1, BASE2)] = cls.MANY
+        gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": []}
+        if github is not None:
+            github.append(gh)
+        return ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
 
     def test_a_pure_rebase_changes_nothing(self):
         # The new base changed the same file in another place.
@@ -2053,6 +2132,81 @@ class TestRewrittenHistory(Base):
 
     MANY = {"status": "ahead", "files": [{"filename": f"f{i}.py", "status": "modified"}
                                          for i in range(ppr.COMPARE_FILE_LIMIT)]}
+
+    def test_a_large_added_file_that_the_new_base_took_counts_only_what_differs(self):
+        z = {"z": "z\n"}
+        big = self.text([f"line {i}" for i in range(6001)])
+        mine = {**z, "big.py": big}
+        # The change adds the file, and the base branch took all of it.
+        self.assertEqual(self.count((z, mine, mine, mine)), 0)
+        # The base branch has another line in the middle, and the new version has the author's line.
+        took = {**z, "big.py": big.replace("line 3000\n", "line 3000, as the base has it\n")}
+        self.assertEqual(self.count((z, mine, took, mine)), 1)
+
+    def test_an_added_file_with_another_name_counts_no_line_with_each_list_of_the_base(self):
+        z, up = {"z": "z\n"}, {"z": "z\n", "up": "u\n"}
+        page = self.text([f"row {i}" for i in range(133)])
+        for base in self.BASES:
+            # The change adds a file, and the new version has it under another name.
+            self.assertEqual(self.count((z, {**z, "a/index.html": page}, up, {**up, "a/page.html": page}), base),
+                             0, base)
+            # The base branch took the file, and the new version adds a copy of it.
+            took = {**z, "a/index.html": page}
+            self.assertEqual(self.count((z, took, took, {**took, "a/page.html": page}), base), 133, base)
+            # Two added files with the same content, and both have another name.
+            self.assertEqual(self.count((z, {**z, "a0": page, "a1": page}, up, {**up, "b0": page, "b1": page}),
+                                        base), 0, base)
+            # One of the two has another name, and one more file with that content is added.
+            self.assertEqual(self.count((z, {**z, "a0": page, "a1": page}, up,
+                                         {**up, "a0": page, "b1": page, "b2": page}), base), 133, base)
+
+    def test_many_added_files_with_other_names_count_no_line(self):
+        z, up = {"z": "z\n"}, {"z": "z\n", "up": "u\n"}
+        page = self.text([f"row {i}" for i in range(133)])
+        for files, same in ((101, False), (201, False), (201, True)):
+            for base in self.BASES:
+                old = {f"a{i}": page if same else page + f"{i}\n" for i in range(files)}
+                new = {f"b{i}": text for i, text in enumerate(old.values())}
+                github = []
+                self.assertEqual(self.count((z, {**z, **old}, up, {**up, **new}), base, github=github), 0,
+                                 (files, same, base))
+                # GitHub is asked for the blob ids of the files, and for no text.
+                self.assertLessEqual(len(self.object_queries(github[0])), 1 + 2 * files * 3 // ppr.OBJECTS_PER_QUERY)
+
+    def test_another_file_at_the_old_path_of_a_renamed_file_counts_alone(self):
+        page = self.text([f"row {i}" for i in range(133)])
+        other = self.text([f"other {i}" for i in range(21)])
+        # The change renames x to y. The new version keeps y, and has another file at x: GitHub then
+        # lists y as an added file and x as a changed one.
+        for base in self.BASES:
+            self.assertEqual(self.count(({"x": page}, {"y": page}, {"x": page}, {"y": page, "x": other}), base,
+                                        renames=([("x", "y")], (), ())), 21, base)
+        # The same when the base branch changed the file: its line is in y, as a rebase alone leaves it.
+        below = page.replace("row 100\n", "row 100, by the base\n")
+        self.assertEqual(self.count(({"x": page}, {"y": page}, {"x": below}, {"y": below, "x": other}),
+                                    renames=([("x", "y")], (), ())), 21)
+        # The change adds y as a copy of x. The new version removes x: GitHub then lists a rename.
+        self.assertEqual(self.count(({"x": page}, {"x": page, "y": page}, {"x": page}, {"y": page}),
+                                    renames=((), [("x", "y")], ())), 133)
+
+    def test_a_rebase_alone_of_many_files_counts_no_line_with_each_list_of_the_base(self):
+        files = {f"f{i}.py": self.text([f"{i} line {j}" for j in range(40)]) for i in range(250)}
+        edited = {path: text.replace(" line 7\n", " line 7, by the change\n") for path, text in files.items()}
+        for base in self.BASES:
+            github = []
+            self.assertEqual(self.count((files, edited, {**files, "up": "u\n"}, {**edited, "up": "u\n"}), base,
+                                        github=github), 0, base)
+            self.assertLessEqual(len(self.object_queries(github[0])), 1 + 250 * 4 // ppr.OBJECTS_PER_QUERY)
+
+    def test_files_that_exchanged_their_place_and_cannot_be_read_count_in_full(self):
+        lib = self.text([f"lib {i}" for i in range(300)])
+        # The change moves a file. The new version keeps the file and has the copy: 300 lines are back.
+        trees = ({"lib.py": lib}, {"pkg/lib.py": lib}, {"lib.py": lib}, {"lib.py": lib, "pkg/lib.py": lib})
+        moved = ([("lib.py", "pkg/lib.py")], (), ())
+        self.assertEqual(self.count(trees, renames=moved), 300)
+        for limit, value in (("FILE_SIZE_LIMIT", 50), ("CONTENT_FILE_LIMIT", 0)):
+            with mock.patch.object(ppr, limit, value):
+                self.assertEqual(self.count(trees, renames=moved), 300, limit)
 
     def test_unknown_base_renames_give_no_count_for_a_file_that_left_its_path(self):
         gh, many = self.gh, self.MANY
@@ -2212,9 +2366,10 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
              "remove an added file", "copy becomes rename", "rename becomes removal", "rename becomes copy",
              "rename to another name", "rename undone", "other file at the old name"]
 
-    def case(self, rng, steps, cut):
-        """One case: the count, the lines by which the new version differs from the rebase alone, the
-        lines that the replay keeps from the base branch, and the steps of the author."""
+    def case(self, rng, steps):
+        """One case: the count with a complete list of the base's changes and with a list that is cut
+        off, the lines by which the new version differs from the rebase alone, the lines that the
+        replay keeps from the base branch, and the steps of the author."""
         names = [f"f{i}.py" for i in range(6)]
         base = {n: [f"{n} line {j}" for j in range(30)] for n in names}
         # The change: what it does to each file of the base, and the files that it adds.
@@ -2317,8 +2472,9 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                     renames.append((s, f"z{uid}_{s}"))
                 elif step == "rename undone":
                     head[s] = head.pop(d)
-                else:
+                else:                                                   # also a rename step with no file to act on
                     head[s] = [f"other {uid} line {j}" for j in range(20)]
+                    step = "other file at the old name"
             else:
                 continue
             done.append(step)
@@ -2329,11 +2485,11 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         gh.comparison(BASE1, SHA, renames=old_renames)
         gh.comparison(BASE2, SHA2, renames=renames)
         gh.comparison(BASE1, BASE2, renames=base_renames)
-        if cut:                                                         # GitHub's list of the base's changes is cut off
-            gh.compare[(BASE1, BASE2)]["files"] = [{"filename": f"other{i}.py", "status": "modified"}
-                                                   for i in range(ppr.COMPARE_FILE_LIMIT)]
         gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": []}
         count = ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
+        gh.compare[(BASE1, BASE2)]["files"] = [{"filename": f"other{i}.py", "status": "modified"}
+                                               for i in range(ppr.COMPARE_FILE_LIMIT)]
+        cut_off = ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
         # A rename moves no line, so the lines of all files together are compared.
         was, now = (collections.Counter(line for c in tree.values() for line in c) for tree in (rebased, head))
         differ = sum(((was - now) + (now - was)).values())
@@ -2343,24 +2499,33 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         # already and does not count.
         kept = (sum(fate[n] == "remove" and new_base.get(n) not in (None, base[n]) for n in names)
                 + sum(how == "earlier" for how in took.values()))
-        return count, differ, kept, done
+        return count, cut_off, differ, kept, done
 
     def test_the_count_is_never_below_what_the_author_changed(self):
         rng = random.Random(20)
         counted = 0
         for i in range(3000):
-            steps, cut = rng.randint(0, 3), rng.random() < 0.5
-            count, differ, kept, done = self.case(rng, steps, cut)
-            about = f"case {i}: {done}, the list of the base's changes is {'cut off' if cut else 'complete'}"
-            if count is None:
-                self.assertTrue(cut, about)                             # a complete list always gives a count
-                continue
-            counted += 1
+            count, cut_off, differ, kept, done = self.case(rng, rng.randint(0, 3))
+            about = f"case {i}: {done}"
+            self.assertIsNotNone(count, about)                          # a complete list always gives a count
             self.assertGreaterEqual(count + kept, differ, about)
             self.assertTrue(count or not differ, about)
             if not done:
                 self.assertLessEqual(count, kept, about)                # a rebase alone
-        self.assertGreater(counted, 2000)
+            # A list that is cut off gives the same count, or no count.
+            self.assertIn(cut_off, (count, None), about)
+            counted += cut_off is not None
+        self.assertGreater(counted, 1000)
+
+    def test_files_that_cannot_be_read_do_not_lower_the_count(self):
+        for limit, value in (("FILE_SIZE_LIMIT", 50), ("LINE_PAIR_LIMIT", 10), ("CONTENT_FILE_LIMIT", 2)):
+            rng = random.Random(21)
+            with mock.patch.object(ppr, limit, value):
+                for i in range(1000):
+                    count, cut_off, differ, kept, done = self.case(rng, rng.randint(0, 3))
+                    for n in (count, cut_off):
+                        if n is not None:
+                            self.assertGreaterEqual(n + kept, differ, f"{limit}, case {i}: {done}")
 
 
 class TestLocalLoop(Base):

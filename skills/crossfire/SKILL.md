@@ -246,7 +246,8 @@ do. The user is told, not asked.
   In PR mode, file a GitHub issue for each follow-up before the merge: id,
   severity, what goes wrong for users, file:line, and a link to its review
   thread. A finding that has no thread (the card marks it "outside the diff"
-  or "inline comment refused") gets a link to the score card that lists it.
+  or "inline comment refused", or it marks it "inline comment not found" and
+  the result has no `url` for it) gets a link to the score card that lists it.
   A finding that is on no card (you did not mirror it: a bug in code that the
   change does not use) gets a link to the PR and the reviewed commit. In both
   cases its details go in the issue. Link the issues in the PR body and the
@@ -822,6 +823,9 @@ to the reviewed commit.
    card marks "outside the diff" or "inline comment refused" has no thread and
    gets no reply. The next card shows only its id as resolved, so write its
    outcome in that round's `"note"`: "S5: fixed in `<sha7>`, <one line>".
+   The mark "inline comment not found" says that GitHub did not list the
+   comment when the card was written: if the result of the round has a `url`
+   for that finding, it has a thread, and you reply there.
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an

@@ -444,9 +444,12 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
                          resolved: list[str], resolved_info: dict[str, dict],
                          prefix: str = "", confirmers: str = "", coverage: str = "",
                          coverage_note: str = "", narrowed: dict[str, str] | None = None,
-                         base: str = "", refused: set[str] | None = None, room: int | None = None) -> str:
+                         base: str = "", refused: set[str] | None = None, unlisted: set[str] | None = None,
+                         room: int | None = None) -> str:
     """The score card of a round. A finding that has no thread has its details on the card; `room` is
-    the number of characters that all those details may take (None: no limit)."""
+    the number of characters that all those details may take (None: no limit). `refused`: GitHub took
+    no inline comment for these. `unlisted`: these are in the diff, and the review that this card
+    publishes shows no inline comment for them."""
     out = [prefix + f"### Confidence Score: {score}/5"]
     blocks = {f.id: "\n".join("  " + x if x else "" for x in f.body.splitlines())
               for f in findings if f.body and f.id not in inline and not links.get(f.id)}
@@ -468,7 +471,8 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             if f.found_by:
                 line += " · " + found_by_text(f).replace("Found by", "found by", 1)
             if f.id not in inline and not url:
-                line += " · inline comment refused" if f.id in (refused or ()) else " · outside the diff"
+                line += (" · inline comment refused" if f.id in (refused or ()) else
+                         " · inline comment not found" if f.id in (unlisted or ()) else " · outside the diff")
                 if f.id in blocks:
                     line += DETAILS_OPEN + blocks[f.id] + DETAILS_CLOSE if blocks[f.id] else DETAILS_OUT
             rows.append(line)
@@ -1297,7 +1301,10 @@ def replayed(base: list[str], old: list[str], onto: list[str]) -> list[str]:
     whatever the author then wrote there differs from the result. A file that both added has no base:
     the lines that the two share stand in for it, so that they stay once."""
     if not base:
-        base = [line for m in line_matcher(old, onto).get_matching_blocks() for line in old[m.a:m.a + m.size]]
+        i, j = shared_ends(old, onto)
+        mid = old[i:len(old) - j]
+        blocks = line_matcher(mid, onto[i:len(onto) - j]).get_matching_blocks()
+        base = old[:i] + [line for m in blocks for line in mid[m.a:m.a + m.size]] + old[len(old) - j:]
     i, j = shared_ends(base, old, onto)
     out, tail = base[:i], base[len(base) - j:]
     base, old, onto = base[i:len(base) - j], old[i:len(old) - j], onto[i:len(onto) - j]
@@ -1377,16 +1384,6 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
         there = pairs.get(("=", key[1]))
         if key[0] == "+" and pair[1] is None and there and there[0] is None:
             there[0] = pairs.pop(key)[0]
-    # A file that the change adds can have another name in the other version: the same content pairs
-    # them. Not if the base branch can have the old file at its path: then it is still there, and the
-    # other file is a copy.
-    lone = {key: pair[1] for key, pair in pairs.items() if key[0] == "+" and pair[0] is None}
-    for key, pair in list(pairs.items()):
-        if key[0] == "+" and pair[1] is None and touched is not None and key[1] not in touched:
-            other = next((k for k, f in lone.items() if f.get("sha") and f.get("sha") == pair[0].get("sha")), None)
-            if other is not None:
-                pair[1] = lone.pop(other)
-                del pairs[other]
     heads = [{head_path(f) for f in side} for side in sides]
 
     def paths(o: dict | None, n: dict | None) -> list[str | None]:
@@ -1404,19 +1401,8 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     def in_full(o: dict | None, n: dict | None) -> int:
         return file_lines(o or {}) + file_lines(n or {})
 
-    files = []
-    for key in sorted(pairs):
-        o, n = pairs[key]
-        where = paths(o, n)
-        # The same content at both heads is no change, unless the base branch changed the file too:
-        # then the new version dropped what the base branch did. (The id of a removed file is the id
-        # of the content that went, so it says nothing about a head.)
-        if (o and n and head_path(o) and head_path(n) and o.get("sha") and o.get("sha") == n.get("sha")
-                and touched is not None and not {where[0], where[2]} & touched):
-            continue
-        files.append((o, n, where))
-    total = sum(in_full(o, n) for o, n, _ in files[CONTENT_FILE_LIMIT:])
-    files = files[:CONTENT_FILE_LIMIT]
+    files = [(o, n, paths(o, n)) for o, n in (pairs[key] for key in sorted(pairs))]
+    full = [in_full(o, n) for o, n, _ in files]
     commits = [mb_a, a, mb_b, b]
     exprs = [f"{c}:{p}" for _, _, where in files for c, p in zip(commits, where) if p]
     try:
@@ -1424,7 +1410,12 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
         if [o.get("oid") for o in found[:4]] != commits:
             raise CliError("a commit is not in the repository")
     except CliError:
-        return total + sum(in_full(o, n) for o, n, _ in files)
+        # No blobs: only the lists say what is the same. The same content at both heads is no change if
+        # the base branch did not change the file. (The id of a removed file is the id of the content
+        # that went, so it says nothing about a head.)
+        return sum(lines for (o, n, where), lines in zip(files, full) if not (
+            o and n and head_path(o) and head_path(n) and o.get("sha") and o.get("sha") == n.get("sha")
+            and touched is not None and not {where[0], where[2]} & touched))
     # Per file: its blob at the old base, the old head, the new base and the new head ({}: no file there).
     answers = iter(found[4:])
     blobs = []
@@ -1437,6 +1428,41 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
             # and the base branch can have renamed it: what it renamed is not known, or it added a file
             # with the same content. Under another name the new version can have the file: no count.
             return None
+
+    # The lists do not always say which file of the old version is which file of the new one. The blobs
+    # do, and two entries then exchange their files at the new head:
+    # - A file is at the same path at both heads, and one version lists it as a file that only it adds:
+    #   GitHub reports a rename of the change in one version only.
+    # - A file that only the old version adds and a file that only the new version adds have the same
+    #   content, and neither path has a file anywhere else: the author renamed it.
+    def alone(k: int, side: int) -> bool:
+        """Entry k is a file that one version adds and the other does not list."""
+        f = files[k][side]
+        return bool(f) and files[k][1 - side] is None and base_path(f) is None
+
+    def only(k: int, at: int) -> str | None:
+        """The blob id of entry k, if it has a file at one of its four places only."""
+        return None if any(v for i, v in enumerate(blobs[k]) if i != at) else blobs[k][at].get("oid")
+
+    at_new_head = {head_path(n): k for k, (_, n, _) in enumerate(files) if n and head_path(n)}
+    partner: dict[int, int] = {}
+    for i, (o, _, _) in enumerate(files):
+        j = at_new_head.get(head_path(o)) if o else None
+        if j not in (None, i) and i not in partner and j not in partner and (alone(i, 0) or alone(j, 1)):
+            partner[i], partner[j] = j, i
+    renamed: dict[str | None, list[int]] = {}    # by content: the files that only the new version adds
+    for k in range(len(files)):
+        if k not in partner and alone(k, 1) and only(k, 3):
+            renamed.setdefault(only(k, 3), []).append(k)
+    for i in range(len(files)):
+        if i not in partner and alone(i, 0) and renamed.get(only(i, 1)):
+            j = renamed[only(i, 1)].pop(0)       # one to one: two files can have the same content
+            partner[i], partner[j] = j, i
+    for i, j in partner.items():
+        if i < j:
+            (o, n, where), (a_, b_, there) = files[i], files[j]
+            files[i], files[j] = (o, b_, where), (a_, n, there)
+            blobs[i][3], blobs[j][3] = blobs[j][3], blobs[i][3]
 
     def needed(o: dict | None, n: dict | None, four: list[dict]) -> list[dict]:
         """The versions to read for this file: none if neither the change nor its base differs."""
@@ -1452,12 +1478,16 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
         return use
 
     plan: list[list[dict] | None] = []
+    reads = 0                                    # files whose text is read: the limit is on these
     for (o, n, _), four in zip(files, blobs):
         try:
-            plan.append(needed(o, n, four))
+            use = needed(o, n, four)
+            if use and reads >= CONTENT_FILE_LIMIT:
+                raise NoCompare
+            reads += bool(use)
+            plan.append(use)
         except NoCompare:
             plan.append(None)
-            total += in_full(o, n)
     want = {v["oid"]: int(v.get("byteSize") or 0) for use in plan for v in use or [] if v["oid"] not in texts}
     batch: list[str] = []
     size = 0
@@ -1473,8 +1503,10 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
         if oid is not None:
             batch.append(oid)
             size += want[oid]
-    for (o, n, _), four, use in zip(files, blobs, plan):
+    counts: list[int | None] = []                # per entry; None: it cannot be compared
+    for four, use in zip(blobs, plan):
         if not use:
+            counts.append(None if use is None else 0)   # nothing to read: no change
             continue
         try:
             if any(v["oid"] not in texts for v in use):
@@ -1482,10 +1514,13 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
             base_a, head_a, base_b, head_b = ([] if not v else texts.get(v["oid"]) for v in four)
             # A file that the new base did not change needs no replay: the two heads are compared.
             was = head_a if four[0].get("oid") == four[2].get("oid") else replayed(base_a, head_a, base_b)
-            total += line_changes(was, head_b)
+            counts.append(line_changes(was, head_b))
         except NoCompare:
-            total += in_full(o, n)
-    return total
+            counts.append(None)
+    # An entry that cannot be compared counts every line of its two diffs, as GitHub listed them. Two
+    # entries that exchanged files count that way together: one of them alone can have no diff.
+    return sum(full[k] if lines is None or counts[partner.get(k, k)] is None else lines
+               for k, lines in enumerate(counts))
 
 
 def changed_lines(gh: Client, base: str, a: str, b: str, base_a: str | None = None,
@@ -2286,6 +2321,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     links: dict[str, str] = {}
     inline: set[str] = set()
     refused: set[str] = set()
+    unlisted: set[str] = set()
     new: list[Finding] = []
     for f in inp.findings:
         t = threads.get(f.id)
@@ -2355,7 +2391,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     card = dict(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers, findings=inp.findings,
                 links=links, inline=inline, resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
                 narrowed=inp.narrowed, confirmers=confirmers, coverage=coverage, coverage_note=coverage_note,
-                base=round_base)
+                base=round_base, unlisted=unlisted)
     if pending is not None:
         comments = gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments")
         # The findings of the pending review: the ones just put in it, and the ones its comments name.
@@ -2368,10 +2404,15 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             if fid and url:
                 links[fid] = url
                 inline.add(fid)
+        # GitHub's list can leave a comment out, and the pending review of an interrupted run can lack a
+        # finding of this run. The card is written before the review is public, so it keeps the details
+        # of such a finding and does not say where its comment is.
+        unlisted |= drafted - set(links)
         res, published = None, False
-        if not own_draft(gh, pending, comments, auth):
-            # The developer wrote in this pending review: crossfire neither publishes nor deletes it.
-            warnings.append(f"the pending review of this round stays as it is ({NOT_OWN}); the findings are"
+        why = foreign_draft(gh, pending, comments, auth)
+        if why:
+            # Crossfire neither publishes nor deletes a pending review that is not certainly its own.
+            warnings.append(f"the pending review of this round stays as it is ({why}); the findings are"
                             f" on the card only. {DRAFT_HELP[0].upper()}{DRAFT_HELP[1:]}.")
         else:
             try:
@@ -2402,12 +2443,22 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             new = []
             existing_review = review_url = None
         else:
+            if unlisted:
+                # The threads of the review are public now: the result gets the links that the list did
+                # not give. A finding that has no thread stays without one.
+                try:
+                    now = finding_threads(gh, owner, repo, args.pr)
+                except CliError:
+                    now = {}
+                for fid in unlisted & set(now):
+                    links[fid] = now[fid]["url"]
+                    inline.add(fid)
             url = (res or {}).get("html_url") or pending.get("html_url")
             return {
                 "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
                 "comment_url": url, "review_url": url,
-                "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
-                              "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
+                "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id), "inline": f.id in inline,
+                              "new_thread": f.id in inline and f.id in {n.id for n in new}}
                              for f in inp.findings],
                 "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
                 "warnings": warnings,
@@ -2453,33 +2504,40 @@ DRAFT_QUERY = """
 query($id:ID!){node(id:$id){... on PullRequestReview{state body comments{totalCount}}}}"""
 
 
-def own_draft(gh: Client, review: dict, comments: list[dict], auth: Auth) -> bool:
-    """Whether crossfire wrote all of a pending review, so that it may publish or delete it.
+def foreign_draft(gh: Client, review: dict, comments: list[dict], auth: Auth) -> str | None:
+    """Why crossfire may not publish or delete a pending review; None if it wrote all of it.
 
     Only crossfire writes with the App's account. With the developer's own account (the gh fallback),
     the developer can write in the same pending review: a summary, more comments, other text in a
     comment. So the review is read again, in one request. It must still be pending, its text must be
     crossfire's markers alone, `comments` must be all of its comments, and they must be the ones that
-    the text's marker was made from. A review that cannot be read is not taken as crossfire's own."""
+    the text's marker was made from. A review that cannot be read is not taken as crossfire's own, and
+    the reason says that it was not read: nothing then shows that the developer wrote in it."""
     if auth.mode == "app":
-        return True
+        return None
     try:
-        now = gh.graphql(DRAFT_QUERY, {"id": review.get("node_id")}).get("node") or {}
-    except CliError:
-        return False
+        now = gh.graphql(DRAFT_QUERY, {"id": review.get("node_id")}).get("node")
+    except CliError as e:
+        return f"{NOT_READ} ({e})"
+    if not now:
+        return NOT_READ
+    if now.get("state") != "PENDING":
+        return "it is no longer pending"
     body = same_text(now.get("body"))
-    return (now.get("state") == "PENDING" and (now.get("comments") or {}).get("totalCount") == len(comments)
-            and not DRAFT_MARKER_RE.sub("", REVIEW_MARKER_RE.sub("", body, 1), 1).strip()
-            and draft_marker(c.get("body") for c in comments) in body)
+    own = ((now.get("comments") or {}).get("totalCount") == len(comments)
+           and not DRAFT_MARKER_RE.sub("", REVIEW_MARKER_RE.sub("", body, 1), 1).strip()
+           and draft_marker(c.get("body") for c in comments) in body)
+    return None if own else NOT_OWN
 
 
 def delete_draft(gh: Client, base: str, pr: int, review: dict, auth: Auth) -> str | None:
     """Delete a pending review if crossfire wrote all of it, as it is now. Returns why it is still
     there, or None if it is gone."""
     try:
-        if auth.mode != "app" and not own_draft(
-                gh, review, gh.paginate(f"{base}/pulls/{pr}/reviews/{review['id']}/comments"), auth):
-            return NOT_OWN
+        why = None if auth.mode == "app" else foreign_draft(
+            gh, review, gh.paginate(f"{base}/pulls/{pr}/reviews/{review['id']}/comments"), auth)
+        if why:
+            return why
         gh.request("DELETE", f"{base}/pulls/{pr}/reviews/{review['id']}")
     except CliError as e:
         return f"GitHub did not delete it ({e})"
@@ -2487,6 +2545,7 @@ def delete_draft(gh: Client, base: str, pr: int, review: dict, auth: Auth) -> st
 
 
 NOT_OWN = "it has text that crossfire did not write"
+NOT_READ = "GitHub did not show it again, so crossfire cannot tell who wrote it"
 DRAFT_HELP = ("crossfire deletes its own pending review at the start of the next run; a review with text"
               " that it did not write must be submitted or discarded on the PR page")
 

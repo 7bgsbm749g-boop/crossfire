@@ -387,6 +387,21 @@ alone counts no line. A file that one version renames and the other removes
 or copies counts as the removed or added file. Lines are counted as Git
 counts them.
 
+GitHub's two lists do not always say which file of the old version is which
+file of the new one. So the command asks GitHub which content is at each
+listed path in the two bases and the two versions, and decides from that:
+
+- a path that has a file in both versions is one file when one list has it
+  as a file that only that version adds: GitHub then reports a rename by
+  the change in the other list only;
+- a file that only the old version adds and a file that only the new version
+  adds are one file when their content is the same and neither path has a
+  file in a base or in the other version: the author gave it another name.
+  Each file has one partner at most, so a copy counts as an added file.
+
+This costs about one request for each 15 listed files, also when a rebase
+changed nothing.
+
 GitHub's data does not decide every case. The command then counts too much
 or gives no count:
 
@@ -399,9 +414,9 @@ or gives no count:
   share stay once. So when the base branch took the first commits of the
   change, only the lines that the later commits replaced count.
 - **A rename that GitHub does not report as one** is a removed file and an
-  added file for the command, as it is for Git. A file that a version of the
-  change renames this way counts in full, and so does a file that the change
-  adds and that a later version both renames and edits. When the base branch
+  added file for the command, as it is for Git. A file of the base that a
+  version of the change renames this way counts in full, and so does a file
+  that the change adds and that a later version both renames and edits. When the base branch
   renamed a file this way, and only the old version lists it, the count is
   unknown if the base branch added a file with the same content. If the
   content changed too, the two are different files.
@@ -410,7 +425,10 @@ or gives no count:
   a changed block in different ways.
 - **A file that cannot be compared** counts every line of both of its diffs:
   a binary file, a version above 1 MB, a file too long to compare line by
-  line, each file after the first 200, or no answer from GitHub.
+  line, each file after the first 200 whose text the command must read, or
+  no answer from GitHub. A file that the command found under another name
+  (see above) then counts together with the list entry that it came from:
+  every line of the diffs of both.
 - **A list of files that is cut off.** When a comparison of a version with
   its base lists 300 files or more, the count is unknown: an unknown count is
   a gap.
@@ -448,11 +466,17 @@ own account (the `gh` fallback) a pending review is also where you draft your
 own comments. So there the command publishes or deletes a pending review only
 when all of its text is the command's own, and leaves it as it is otherwise,
 with a warning that says what to do. It reads the review again just before it
-publishes or deletes it: its text, its comments and their number. GitHub has
+publishes or deletes it: its text, its comments and their number. If GitHub
+does not show the review at that moment, the command leaves it too, and the
+warning says that it was not read. GitHub has
 no request that changes a review only if nobody wrote in it, so what you
 write in the moment after that read is deleted or published with the review. A comment of a pending review is never
 linked from a card, because only its author can read it: the card carries
-that finding in full. A card that is too long for one GitHub
+that finding in full. GitHub's list of the comments of a pending review can
+leave one out. The card then carries that finding in full too, marked
+"inline comment not found", and does not call it outside the diff. When the
+review is public, the command reads the threads again, and its result has
+the link of each one that GitHub then shows. A card that is too long for one GitHub
 comment (65,536 characters) keeps as much of each finding's details as fits,
 and marks each cut.
 
