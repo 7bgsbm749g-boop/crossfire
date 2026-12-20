@@ -1,5 +1,5 @@
 {
-  "$comment": "Copy to ~/.config/crossfire/config.json (all repos) or <repo>/.crossfire.json (one repo). List reviewers cheapest first. Each reviewer needs at least one runner: t3 (T3 Code delegate_task target), command (any shell; the brief goes to stdin, the reply comes from stdout) or native (a subagent of your own harness).",
+  "$comment": "Copy to ~/.config/crossfire/config.json (all repos) or <repo>/.crossfire.json (one repo). List reviewers cheapest first. Each reviewer needs at least one runner: t3 (T3 Code delegate_task target), command (any shell; the brief goes to stdin, the reply comes from stdout) or native (a subagent of your own harness). The strategists study a loop that stopped converging and decide how to finish (see the skill's Rethink). They take the same runners and are read-only like reviewers. Use two from different companies: they must agree, and they debate if they do not.",
   "reviewers": [
     {
       "name": "GPT-6.2 Sol",
@@ -24,6 +24,23 @@
                   "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
                   "Bash(git show:*)", "Bash(git status:*)"],
       "native": {"model": "claude-fable-5-2"}
+    }
+  ],
+  "strategists": [
+    {
+      "name": "Claude Fable 5.2",
+      "effort": "xhigh",
+      "t3": {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": {"effort": "xhigh"}},
+      "command": ["claude", "-p", "--model", "claude-fable-5-2", "--effort", "xhigh", "--permission-mode", "dontAsk",
+                  "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
+                  "Bash(git show:*)", "Bash(git status:*)"],
+      "native": {"model": "claude-fable-5-2"}
+    },
+    {
+      "name": "GPT-6.3 Astra",
+      "effort": "xhigh",
+      "t3": {"providerInstanceId": "codex", "model": "gpt-6.3-astra", "options": {"reasoningEffort": "xhigh"}},
+      "command": ["codex", "exec", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=xhigh", "-s", "read-only", "-"]
     }
   ],
   "limits": {
