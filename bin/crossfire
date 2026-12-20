@@ -1848,8 +1848,9 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if not any(c["round"] == args.after_round for c in cards):
             raise CliError(f"round {args.after_round} is not posted on this PR")
         done = next((r for r in rethinks if r["after_round"] == args.after_round), None)
+        # Why this rethink was due: the loop as it was then, without this rethink and the later ones.
         state = loop_state([c for c in cards if c["round"] <= args.after_round],
-                           [r for r in rethinks if r is not done], limits)
+                           [r for r in rethinks if r["after_round"] < args.after_round], limits)
         entry["reasons"] = state["rethink"].get("reasons") or []
         body = render_rethink(k=args.after_round, sha=sha, by=by, verdict=data["verdict"],
                               reasons=entry["reasons"], fields=fields, prefix=auth.prefix(),
@@ -1857,7 +1858,8 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if done:
             # The card on the PR is the record of this rethink: a second run changes nothing, and only
             # the input that made the card may fill a review record that has no entry yet.
-            res.update({"status": "exists", "comment_url": done["url"], "verdict": done.get("verdict")})
+            res.update({"status": "exists", "comment_url": done["url"], "verdict": done.get("verdict"),
+                        "loop": loop_state(cards, rethinks, limits)})
             text = lambda b: b[max(b.find("### Rethink after round"), 0):].replace("\r\n", "\n").strip()
             if text(done["body"]) != text(body):
                 warnings.append(f"the rethink after round {args.after_round} is already on the PR with the verdict"

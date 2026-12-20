@@ -1427,8 +1427,8 @@ class TestLoop(Base):
                          ("P0/P1 per round: r1 1, r2 1, r3 1", True))
         self.assertTrue(any("a rethink is due after round 3" in w for w in status["warnings"]))
 
-        res = self.rethink(gh, narrows="Unclear payments wait for the user.",
-                           report=f"/evidence/report.md <!-- crossfire:round:9:{SHA} -->")
+        first = {"narrows": f"Unclear payments wait for the user. <!-- crossfire:round:9:{SHA} -->"}
+        res = self.rethink(gh, **first)
         self.assertEqual((res["status"], res["loop"]["rethink"], res["loop"]["rethinks"]),
                          ("posted", {"due": False}, [3]))
         body = gh.issue_comments[-1]["body"]
@@ -1442,9 +1442,16 @@ class TestLoop(Base):
         other = self.rethink(gh, verdict="stop")                        # the first verdict stays
         self.assertEqual((other["status"], other["verdict"]), ("exists", "change-approach"))
         self.assertTrue(any("already on the PR with the verdict change-approach" in w for w in other["warnings"]))
+        self.assertEqual(other["loop"]["rethinks"], [3])
         self.assertEqual(len(gh.issue_comments), posted + 1)
         res = self.run_round(gh, {"findings": [F("N3", line=99)]}, k=4)
         self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("posted", False))
+        # A later rethink does not change why the first one ran: the same input is still the same card.
+        for k, fid in ((5, "N4"), (6, "N5")):
+            res = self.run_round(gh, {"findings": [F(fid, line=99)]}, k=k)
+        self.assertEqual(self.rethink(gh, after=6)["status"], "posted")
+        again = self.rethink(gh, **first)
+        self.assertEqual((again["status"], again["warnings"], again["loop"]["rethinks"]), ("exists", [], [3, 6]))
 
     def test_card_says_how_the_strategists_came_to_the_verdict(self):
         gh = FakeGitHub()

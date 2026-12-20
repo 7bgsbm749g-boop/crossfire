@@ -245,10 +245,8 @@ next fix, not after one more try. Reviews that already run may finish.
 
 **Who.** Always two strategists, so that no single model decides. Take the
 first two entries of the config's `strategists` that can run, each with its own
-model and settings; further entries are reserves, in list order. The first
-one you take has seat 1, the other has seat 2, and a replacement keeps the
-seat. Start the two at the same time, with the same brief. Neither sees the
-other's reply. Start
+model and settings; further entries are reserves, in list order. Start the two
+at the same time, with the same brief. Neither sees the other's reply. Start
 them with the runners of step 2. For `t3`: `delegate_task` with the `t3` object
 as `target`, `role: "research"`, `mode: "async"`; keep each task's thread id
 for the debate. A strategist that does not start has failed (step 2): start it
@@ -354,16 +352,15 @@ does. It ends when:
   joint one: they **agreed after a debate**;
 - both set `"final": true`: they **did not agree**.
 
-Until then, send the next exchange. In two cases it gets one more line:
-- One strategist set `"final": true` and the other did not. Send the next
-  message only to the other one, with:
-  `The other strategist's position is final. Take its plan as it is ("agree": true), or give your own final position ("final": true).`
-- 3 [`debate_rounds`] exchanges, or a multiple of that, brought no end. Send
-  both:
-  `<N> exchanges have not ended this debate. Name the new evidence that the last exchange brought. If it brought none, the debate is at its end: set "final": true.`
-
-If each strategist took the other's plan in the same exchange, both accept
-both plans: use the plan that seat 1 held before that exchange.
+Until then, send the next exchange, also when the two changed sides and their
+newest plans still differ. One line is added in these cases; the first one
+that holds applies:
+1. One strategist set `"final": true` and the other did not. Send the next
+   message only to the other one, with:
+   `The other strategist's position is final. Take its plan as it is ("agree": true), or give your own final position ("final": true).`
+2. 3 [`debate_rounds`] exchanges, or a multiple of that, brought no end. Send
+   both:
+   `<N> exchanges have not ended this debate. Name the new evidence that the last exchange brought. If it brought none, the debate is at its end: set "final": true.`
 
 **Act on the verdict.** An agreed verdict binds you. If you have evidence that
 a claim in it is wrong, send it to both strategists once; they decide.
@@ -817,11 +814,16 @@ finders:
    the one with the shortest round 1 review time in this PR.
 3. A fixed P0/P1 with no reviewer finder (CI or you): the cheapest round 1
    reviewer checks it.
-4. Coverage: before you start the round, count the changed lines each round 1
-   reviewer has not reviewed since its last review: the fix commits of every
-   round it was not in, plus this fix (`git show --shortstat <sha>` for each
-   commit). Keep this sum per reviewer in the ledger: `coverage_gaps` in a
-   round's result lists only the reviewers that are already over the limit.
+4. Coverage: before you start the round, count for each round 1 reviewer the
+   changed lines it has not reviewed: the fix commits of every round whose
+   change it did not review, from round 1 or from its last coverage review,
+   plus this fix if it will not review it. A reviewer reviews a round's change
+   only as one of its `--reviewers` or with a coverage review: a confirmer
+   reviews no code, and a later fix review does not clear an earlier miss.
+   Count with `git show --numstat <sha>` for each commit, without lockfiles
+   (the command does not count them). Keep this sum per reviewer in the
+   ledger: `coverage_gaps` in a round's result lists only the reviewers that
+   are already over the limit.
    Never count `<last round head>..HEAD` across a rebase: that also counts
    what came in with the new base, which is not part of the change. A reviewer
    over about 200 [`new_change_lines`] lines gets a coverage review in this
@@ -861,8 +863,9 @@ commit of the change: `=` unchanged, `!` changed, `>` new, `<` dropped.
 `<since base>` is the gap's `since_base`; if that is empty, it is the base in
 the brief of that round. In place of the `git diff <since sha>..HEAD` part,
 give: `these commits, each with git show <sha>: <sha7 and subject of every
-new and changed commit>. Dropped since then: <subjects, or "none">. The branch
-was rebased: code that only came in with the new base is not in scope.`
+new and changed commit>. Dropped since then, each also with git show: <old
+sha7 and subject of every dropped commit, or "none">. The branch was rebased:
+code that only came in with the new base is not in scope.`
 Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
 `--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
 after you showed the gap, or the reviewer cannot run at all (no runner works,
@@ -918,8 +921,8 @@ card says who did not review how many lines, and why.
 Done: the last round is 5/5 on the current head (in PR mode the bot approved
 it), every round 1 reviewer reviewed the final code (coverage), and you have no
 P0/P1 concern of your own. In local mode nothing checks coverage for you: count
-it per reviewer before you stop, as in step 5 (the lines of the fix commits of
-each round it was not in; never a diff across a rebase).
+it per reviewer before you stop, by the rule of step 5 ("Who reviews it",
+item 4).
 
 Stuck: a P1 stays disputed after two replies, a P0 is disputed, or the
 strategists did not agree. Show both sides in 2-3 lines each and let the user
