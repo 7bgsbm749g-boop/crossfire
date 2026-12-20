@@ -59,12 +59,15 @@ the user's `~/.config/crossfire/config.json`, then the repo's
   no action, and that a reload or retry fixes (a stale list, a wrong count, a
   wrong heading, a wrong message after a failure the user can see); a **safe
   refusal** (the code declines, says so, and does nothing wrong), unless it
-  blocks the PR's main use case; an error or status text; a docs sentence; or a
-  missing test. Merge is not blocked, but approval waits for the P2
-  confirmation round (step 5).
+  blocks the PR's main use case; an error or status text; a docs sentence; a
+  missing test; or a real bug in code that the change did not add or touch,
+  when the changed code uses that code (a P0 there stays a P0, and a bug that
+  the change makes reachable is rated as the change's own). Merge is not
+  blocked, but approval waits for the P2 confirmation round (step 5).
 - **Not a finding**: style, theory, "what if", unsupported versions or setups,
-  out-of-scope paths, process rules applied to old code, and bugs in code the
-  change did not add or touch (those are follow-ups). Drop these.
+  out-of-scope paths, and process rules applied to old code. Drop these. A
+  real bug in code that the change does not use is not part of this review:
+  it gets an issue, and "Fix it" says who fixes it.
 
 **Reachable:** a user of any supported setup triggers it through documented,
 intended use, with nothing else going wrong first. An uncommon supported setup
@@ -77,7 +80,7 @@ finding less reachable.
 real service's output, a user report), **documented** (a spec, vendor docs,
 the project's docs), or one an in-scope **attacker** would send for a gain. An
 input the reviewer **invented** (a message wording, a file name, a format that
-no source shows) makes the finding P2 at most, as a follow-up. "Supported"
+no source shows) makes the finding P2 at most. "Supported"
 needs a named setup and the steps a user takes to reach it, not only "it is
 possible".
 
@@ -151,7 +154,8 @@ worked, or adding a cap on what users can do, only to end a finding.
 - **If every fix you can find narrows a requirement,** ask the user with the
   question tool: show the requirement, the finding, the narrowing and what users
   lose. Without a yes, keep the requirement: disagree with evidence, or move the
-  finding to a follow-up (a P0 goes to the user in any case). With a yes, give
+  finding to a follow-up that waits for the user's decision (a P0 goes to the
+  user in any case). With a yes, give
   the finding the outcome `narrowed` (step 4), so the PR card shows what users
   lose.
 - **Narrow only your own code.** "Simplify", "revert", "delete" and "narrow" in
@@ -193,7 +197,8 @@ do. The user is told, not asked.
   - **Not converging:** 3 [`convergence_guard`] rounds in a row each left a
     P0/P1 open, and the third has as many as the first, or more.
   - **P2 loop:** 2 [`confirmation_rounds`] rounds that followed a round with no
-    P0/P1 each brought new findings.
+    P0/P1 each left a finding open: a new one, or one whose fix was not
+    confirmed.
   - **Long loop:** after 4 [`checkpoint_every`] rounds of review and fixes, a
     P0/P1 is still open.
   - **Same weakness:** 2 [`same_weakness`] fix rounds on one weakness (one
@@ -213,21 +218,38 @@ do. The user is told, not asked.
   one must end it ("Rethink", the brief's rules).
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
-- **Fix now; a follow-up is the exception.** When a round runs anyway (a fix
-  round or the P2 confirmation round), fix in it
-  every open finding in this change's code that has a small, direct fix, P2s
-  included. Before you defer a finding, ask "why not fix it in this round?".
-  A follow-up is correct only when:
-  - the bug is in code that the change did not add or touch;
-  - the fix needs a new design, or so much new code that it needs its own full
-    review;
-  - it is a variant with no real input;
+- **Fix it; do not leave it for the user.** A finding that is left as a
+  follow-up costs the user a new request later. The fix costs you little now.
+  So fix in this review every real finding, P2s included, that is in this
+  change's code or in code that the changed code uses:
+  - also when the fix is large or needs a new design. Then the next round has
+    coverage reviews from the whole round 1 panel (step 5). The size check
+    (step 3) still applies: look for the smaller fix first;
+  - also when no source shows its input. For guessing code, "Best-effort
+    guesses" still applies: remove what the wrong guess exposes, or refuse
+    the unsure input. Do not add a rule.
+
+  A real finding leaves this change as a follow-up only when:
   - a rethink's plan moves it;
-  - the user chose it.
+  - the user chose it (in the request, or as the answer to a question);
+  - every fix narrows a requirement and the user has not agreed ("Keep what
+    the user asked for");
+  - the fix does not belong in this change: the bug is in code that the
+    change does not use, in vendored, generated or third-party code, or
+    outside this repository.
+
+  "The change did not touch that code", "the fix needs its own review" and
+  "no real case was seen" are not reasons.
   In PR mode, file a GitHub issue for each follow-up before the merge: id,
   severity, what goes wrong for users, file:line, and a link to its review
   thread. Link the issues in the PR body and the report. A follow-up with no
   issue is lost after the merge.
+  **A follow-up is still your work.** When this change is done, fix each
+  follow-up yourself in its own change, without a new request, if you have
+  the permission (the shipping skill gives it, and the steps). Two kinds wait
+  for the user: a follow-up that the user chose, and one whose fix needs the
+  user's decision on a requirement. If you may not start new work (crossfire
+  ran alone), put the follow-ups first in the report.
 - Prefer deleting code that review rounds added over a new lock, cache, helper,
   option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
@@ -375,7 +397,7 @@ a claim in it is wrong, send it to both strategists once; they decide.
   A coverage review is a full review of the changed code, so this is never a
   fix round that P2s started.
 - `merge-with-follow-ups`: with only P2s open, decline them as follow-ups with
-  issues ("Fix now"), mirror, and finish at 5/5. With a P0/P1 open, the user
+  issues ("Fix it"), mirror, and finish at 5/5. With a P0/P1 open, the user
   decides.
 - `stop`: leave the change unmerged and report (step 6).
 
@@ -465,7 +487,7 @@ Each option:
 - The description says, in this order: what you will change; what review runs
   and what it checks; the score and approval the merge will have (5/5 with the
   bot's approval, or a lower score with findings open); which findings stay
-  open and why (each one needs a reason from "Fix now", and gets an issue);
+  open and why (each one needs a reason from "Fix it", and gets an issue);
   and the release, if shipping.
 - Put your recommendation first and mark it. Say why in the question, in one
   line.
@@ -670,7 +692,8 @@ P1 = reachable path this change adds or touches where the user gets a wrong resu
 P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
-     an error or status text; a docs sentence; a missing test.
+     an error or status text; a docs sentence; a missing test; a real bug in code that the changed
+     code uses but that the change did not add or touch (a P0 there stays P0).
 Real input: a P0/P1 needs an input that is observed (logs, a real service's output), documented (spec,
 vendor docs), or one an in-scope attacker would send for a gain. An input you invented is P2 at most.
 For guessing code (free-text parsers, matchers, heuristics), refusing when unsure is correct; a finding
@@ -714,8 +737,8 @@ with every test or probe you ran on a finding. A rethink reads them.
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
-- **Not a finding / out of scope:** decline in one line; a real bug out of
-  scope is a follow-up with an issue ("Fix now").
+- **Not a finding:** decline in one line, with the reason. A real bug that
+  does not belong in this change is a follow-up with an issue ("Fix it").
 
 Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
 `narrowed` with the user's yes / `open`), evidence, and the finders with the
@@ -875,7 +898,7 @@ card says who did not review how many lines, and why.
 **P2 confirmation round.** When the last round has no P0/P1 but open P2s
 (score 4):
 1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
-   wrong, or as a follow-up that "Fix now" allows (with its issue); say why in
+   wrong, or as a follow-up that "Fix it" allows (with its issue); say why in
    its thread and resolve the thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
    ("Who reviews it" above), applied to the fixed P2s: every model that is the
@@ -901,20 +924,21 @@ card says who did not review how many lines, and why.
    (and any coverage reviewers of this round in `--coverage`): `resolved` lists
    the confirmed and the declined ids; open findings are the `still_open` ones.
    No open findings means 5/5 and the approval, if coverage is complete.
-   A confirmation round reports no new P2: `crossfire round` refuses a round
-   that lists only confirmers and has a P2 that no earlier round had. If a P2
-   fix broke something, that is `still_open` for the id of that fix, with the
-   severity it has now. If a confirmer reports something else, check it. A
-   real P0/P1 in changed code goes on this round's card as a new finding, with
-   that confirmer as its finder, and the next round is a fix round. Anything
-   else is a follow-up under `"declined"`. Do not change this brief, and do
-   not add a wider review to a confirmation round.
+   If a P2 fix broke something, that is `still_open` for the id of that fix,
+   with the severity it has now. If a confirmer reports something else, check
+   it. A real finding goes on this round's card as a new finding, with that
+   confirmer as its finder: after a P0/P1 the next round is a fix round, and a
+   P2 is fixed and confirmed in the next confirmation round. What is not a
+   finding goes under `"declined"` with the reason. Do not change this brief,
+   and do not add a wider review to a confirmation round.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
-   with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
-   follow-up (with its issue), mirror, and report it.
+   with evidence that it is wrong. Do not decline a real finding to end the
+   loop. After 2 [`confirmation_rounds`] confirmation rounds that each left a
+   finding open, a rethink is due ("Rules that stop runaway loops"): the
+   command says so and refuses the next round.
 5. If you declined every remaining P2 and fixed none, no reviewer is needed:
    mirror a round on the same head with those ids under `resolved` and a note
-   that names them as follow-ups.
+   that gives the reason for each.
 
 ## 6. Stop and report
 
@@ -930,7 +954,8 @@ decide. Stopped: a rethink's verdict
 was `stop`, or no strategist could run. The change stays unmerged; report the
 state, each rethink and the options. Merge with follow-ups: a rethink's verdict
 with only P2s open, or the user's choice with a P0/P1 open. File an issue for
-each open finding and link the issues in the report and in the PR body.
+each open finding and link the issues in the report and in the PR body. They
+stay your work ("Fix it").
 
 In local mode, do not push unless the user or the shipping skill asked.
 
@@ -940,7 +965,7 @@ rethink (after which round, the strategists, whether they agreed, the verdict
 and what changed),
 final score, any coverage gap approved with `--accept-stale`
 and its reason, every P0, fixed and declined findings with reasons
-(each follow-up with its issue link), every `narrowed` finding with what users lose,
+(each follow-up with its issue link, why it left the change, and who fixes it), every `narrowed` finding with what users lose,
 diff size before and after, and whether the PR mirror posted.
 
 **Review records (only when the config sets `record_dir`).** They let the

@@ -414,7 +414,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
                          resolved: list[str], resolved_info: dict[str, dict],
                          prefix: str = "", confirmers: str = "", coverage: str = "",
                          coverage_note: str = "", narrowed: dict[str, str] | None = None,
-                         base: str = "", refused: set[str] | None = None) -> str:
+                         base: str = "", refused: set[str] | None = None, details: bool = True) -> str:
     out = [prefix + f"### Confidence Score: {score}/5"]
     if note:
         out.append(note)
@@ -433,7 +433,9 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
                 line += " · " + found_by_text(f).replace("Found by", "found by", 1)
             if f.id not in inline and not url:
                 line += " · inline comment refused" if f.id in (refused or ()) else " · outside the diff"
-                if f.body:
+                if f.body and not details:
+                    line += " · details left out (the card was too long)"
+                elif f.body:
                     body = "\n".join("  " + x if x else "" for x in f.body.splitlines())
                     line += "\n\n  <details><summary>Details</summary>\n\n" + body + "\n\n  </details>"
             rows.append(line)
@@ -1089,7 +1091,8 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
     counted over the rounds since the last rethink:
     - not converging: each of the last `convergence_guard` rounds left a P0/P1 open, and the last of them
       has no fewer than the first;
-    - P2 loop: `confirmation_rounds` rounds that followed a round with no P0/P1 each brought new findings;
+    - P2 loop: `confirmation_rounds` rounds that followed a round with no P0/P1 each left a finding open
+      (a new one, or one whose fix was not confirmed);
     - long loop: `checkpoint_every` rounds of review and fixes, and a P0/P1 is still open.
     """
     lim = {**LIMIT_DEFAULTS, **{k: v for k, v in (limits or {}).items() if isinstance(v, int)}}
@@ -1115,10 +1118,10 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
         if len(live) >= n and all(r["p0p1"] for r in live[-n:]) and last["p0p1"] >= live[-n]["p0p1"]:
             reasons.append(f"not converging: {last['p0p1']} P0/P1 open after round {last['round']}, "
                            f"{live[-n]['p0p1']} after round {live[-n]['round']}")
-        noisy = [r["round"] for r in live if r["after_clean"] and r["new"]]
+        noisy = [r["round"] for r in live if r["after_clean"] and r["score"] != 5]
         if len(noisy) >= lim["confirmation_rounds"]:
             reasons.append("P2 loop: rounds " + ", ".join(str(k) for k in noisy)
-                           + " were due to confirm fixes, and each brought new findings")
+                           + " were due to confirm fixes, and each left a finding open")
         fix_rounds = sum(not r["after_clean"] for r in live)
         if fix_rounds >= lim["checkpoint_every"] and last["p0p1"]:
             reasons.append(f"long loop: {fix_rounds} rounds of review and fixes, and a P0/P1 is still open")
@@ -1146,8 +1149,7 @@ def rethink_text(state: dict) -> str:
             " their verdict with `crossfire rethink`.")
 
 
-def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: int, findings: list[Finding],
-                confirm_only: bool) -> None:
+def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: int, confirm_only: bool) -> None:
     """Refuse a round that breaks a loop rule. `earlier` holds the rounds posted before this one:
     lower round numbers, and round k itself on another head (so a new head does not skip a due rethink)."""
     state = loop_state(earlier, rethinks, limits)
@@ -1160,16 +1162,6 @@ def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: i
         raise CliError(f"not posted: round {last['round']} left a P0/P1 open, so round {k} is a fix round, and it"
                        " lists only confirmers. The reviewers of a fix round review the changed code: name them in"
                        " --reviewers.")
-    if last.get("score") != 5 and not last.get("open"):
-        return                              # the last card's findings cannot be read: no way to tell what is new
-    seen = {fid for c in earlier for fid in c.get("open") or {}}
-    # A new P0/P1 is never kept off the card: it makes the next round a fix round.
-    fresh = [f.id for f in findings if f.id not in seen and f.severity == "P2"]
-    if fresh:
-        raise CliError(f"not posted: {', '.join(fresh)} is a new P2, and round {k} lists only confirmers. A"
-                       " confirmation round checks named fixes. If a fix broke something, keep that fix's finding"
-                       " open with the reason. If the reviewer reviewed changed code, name it in --reviewers or"
-                       " --coverage. Anything else is a follow-up: put it under \"declined\".")
 
 
 # --------------------------------------------------------------------------- review coverage
@@ -1184,40 +1176,182 @@ def file_lines(f: dict) -> int:
 
 
 COMPARE_FILE_LIMIT = 300        # GitHub lists at most this many files for one comparison
-PATCH_PAIR_LIMIT = 25_000_000   # above this product of two patch lengths, a line-by-line comparison costs too much
+LINE_PAIR_LIMIT = 25_000_000    # above this product of two line counts, a line-by-line comparison costs too much
+FILE_SIZE_LIMIT = 1_000_000     # bytes of one file version that is read to compare it
+CONTENT_FILE_LIMIT = 200        # files of one comparison whose versions are read
+OBJECTS_PER_QUERY = 60          # Git objects asked for in one request
+TEXT_QUERY_BYTES = 3_000_000    # file text asked for in one request
+
+OBJECTS_QUERY = "query($owner:String!,$repo:String!%s){repository(owner:$owner,name:$repo){%s}}"
 
 
-def patch_changes(patch: str) -> list[str]:
-    """The added and removed lines of a unified diff patch, in order, each with its sign."""
-    return [raw for raw in patch.split("\n") if raw[:1] in ("+", "-")]   # a GitHub patch has no file header
+class NoCompare(Exception):
+    """A file that cannot be compared line by line within the limits."""
 
 
-def rewritten_lines(old: list[dict], new: list[dict]) -> int:
-    """Lines by which two versions of one change differ, from the files of each version's own diff.
+def git_objects(gh: Client, base: str, exprs: list[str], fields: str = "byteSize isBinary") -> list[dict]:
+    """The Git object of each expression (`<commit>:<path>`, or an object id); {} for one that does not exist."""
+    _, _, owner, repo = base.split("/")
+    out: list[dict] = []
+    for i in range(0, len(exprs), OBJECTS_PER_QUERY):
+        part = exprs[i:i + OBJECTS_PER_QUERY]
+        query = OBJECTS_QUERY % (
+            "".join(f",$e{n}:String!" for n in range(len(part))),
+            " ".join(f"o{n}:object(expression:$e{n}){{__typename oid ...on Blob{{{fields}}}}}"
+                     for n in range(len(part))))
+        found = (gh.graphql(query, {"owner": owner, "repo": repo, **{f"e{n}": e for n, e in enumerate(part)}})
+                 .get("repository") or {})
+        out += [found.get(f"o{n}") or {} for n in range(len(part))]
+    return out
 
-    Used when history was rewritten between two rounds (a rebase, an amended commit): the commits
-    themselves then differ by the whole change and by everything the new base brought in."""
-    a = {f.get("filename"): f for f in counted(old)}
-    b = {f.get("filename"): f for f in counted(new)}
-    total = 0
-    for name in a.keys() | b.keys():
-        fa, fb = a.get(name), b.get(name)
-        if fa and fb and fa.get("sha") and fa.get("sha") == fb.get("sha"):
-            continue                                        # the same file content at both heads
-        ca = patch_changes(fa["patch"]) if fa and fa.get("patch") is not None else None
-        cb = patch_changes(fb["patch"]) if fb and fb.get("patch") is not None else None
-        if (fa and ca is None) or (fb and cb is None) or len(ca or ()) * len(cb or ()) > PATCH_PAIR_LIMIT:
-            # No way to compare line by line (no patch: too large, or binary): every line of both versions.
-            total += file_lines(fa or {}) + file_lines(fb or {})
+
+def shared_ends(*seqs: list[str]) -> tuple[int, int]:
+    """How many lines all the lists have in common at the start, and then at the end."""
+    first, n = seqs[0], min(len(s) for s in seqs)
+    i = 0
+    while i < n and all(s[i] == first[i] for s in seqs):
+        i += 1
+    j = 0
+    while j < n - i and all(s[-1 - j] == first[-1 - j] for s in seqs):
+        j += 1
+    return i, j
+
+
+def line_matcher(a: list[str], b: list[str]) -> difflib.SequenceMatcher:
+    if len(a) * len(b) > LINE_PAIR_LIMIT:
+        raise NoCompare
+    return difflib.SequenceMatcher(None, a, b, autojunk=False)
+
+
+def line_changes(a: list[str], b: list[str]) -> int:
+    """Removed plus added lines from a to b. A line that moved is removed in one place and added in another."""
+    i, j = shared_ends(a, b)
+    ops = line_matcher(a[i:len(a) - j], b[i:len(b) - j]).get_opcodes()
+    return sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
+
+
+def line_edits(base: list[str], side: list[str]) -> tuple[list[bool], list[list[str]]]:
+    """How `side` changed `base`: which base lines it kept, and the lines it put before each base line
+    (the last entry: after the last line)."""
+    kept = [False] * len(base)
+    added: list[list[str]] = [[] for _ in range(len(base) + 1)]
+    for tag, i1, i2, j1, j2 in line_matcher(base, side).get_opcodes():
+        if tag == "equal":
+            kept[i1:i2] = [True] * (i2 - i1)
+        else:
+            added[i1] = side[j1:j2]
+    return kept, added
+
+
+def replayed(base: list[str], old: list[str], onto: list[str]) -> list[str]:
+    """`old` as a rebase writes it: with the change from `base` to `onto` applied to it, line by line.
+
+    A base line stays if both kept it. Lines that either one added stay where they were added. Where
+    both added lines at the same place, equal lines stay once and different lines stay both, so that
+    whatever the author then wrote there differs from the result."""
+    i, j = shared_ends(base, old, onto)
+    out, tail = base[:i], base[len(base) - j:]
+    base, old, onto = base[i:len(base) - j], old[i:len(old) - j], onto[i:len(onto) - j]
+    (kept_a, added_a), (kept_b, added_b) = line_edits(base, old), line_edits(base, onto)
+    for n in range(len(base) + 1):
+        out += added_a[n] if added_a[n] == added_b[n] else added_a[n] + added_b[n]
+        if n < len(base) and kept_a[n] and kept_b[n]:
+            out.append(base[n])
+    return out + tail
+
+
+def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
+                    texts: dict[str, list[str]] | None = None) -> int:
+    """Lines by which two versions of one change differ when history was rewritten between them (a
+    rebase, an amended commit). `old` and `new` are GitHub's comparisons of each version with its base.
+
+    The commits themselves then differ by the whole change and by everything the new base brought in.
+    So for each file, the old version is replayed on the new base, as a rebase does, and the lines by
+    which the new version differs from that result are counted: what the author added, removed, changed
+    or moved. A file that cannot be read or compared within the limits counts every line of both diffs.
+    `texts` keeps the file versions that were read, by blob id."""
+    texts = {} if texts is None else texts
+    fa = {f["filename"]: f for f in counted(old.get("files")) if f.get("filename")}
+    fb = {f["filename"]: f for f in counted(new.get("files")) if f.get("filename")}
+    # A renamed file is also looked at under its earlier name: the rename can be gone in the other version.
+    earlier = counted([{"filename": f["previous_filename"]} for f in [*fa.values(), *fb.values()]
+                       if f.get("previous_filename")])
+    names = sorted(n for n in fa.keys() | fb.keys() | {f["filename"] for f in earlier}
+                   if not (n in fa and n in fb and fa[n].get("sha") and fa[n].get("sha") == fb[n].get("sha")))
+
+    def in_full(name: str) -> int:
+        return file_lines(fa.get(name) or {}) + file_lines(fb.get(name) or {})
+
+    def base_name(files: dict, name: str) -> str:
+        """Where the file is in the base: under its earlier name if the change renamed it."""
+        return (files.get(name) or {}).get("previous_filename") or name
+
+    total = sum(in_full(n) for n in names[CONTENT_FILE_LIMIT:])
+    names = names[:CONTENT_FILE_LIMIT]
+    commits = [(old.get("merge_base_commit") or {}).get("sha"), a, (new.get("merge_base_commit") or {}).get("sha"), b]
+    try:
+        if not all(commits):
+            raise CliError("a comparison has no merge base")
+        found = git_objects(gh, base, commits + [expr for n in names for expr in (
+            f"{commits[0]}:{base_name(fa, n)}", f"{a}:{n}", f"{commits[2]}:{base_name(fb, n)}", f"{b}:{n}")])
+        if [o.get("oid") for o in found[:4]] != commits:
+            raise CliError("a commit is not in the repository")
+    except CliError:
+        return total + sum(in_full(n) for n in names)
+    # Per file: its blob at the old base, the old head, the new base and the new head ({}: no file there).
+    blobs = [[o if o.get("__typename") == "Blob" else {} for o in found[4 + 4 * i:8 + 4 * i]]
+             for i in range(len(names))]
+
+    def needed(name: str, four: list[dict]) -> list[dict]:
+        """The versions to read for this file: none if both heads have the same content."""
+        for f, head in ((fa.get(name), four[1]), (fb.get(name), four[3])):
+            if f and f.get("status") != "removed" and f.get("sha") != head.get("oid"):
+                raise NoCompare                 # not the file that the comparison lists (a submodule, a wrong answer)
+        if four[1].get("oid") == four[3].get("oid"):
+            return []
+        use = [v for v in (four if four[0].get("oid") != four[2].get("oid") else (four[1], four[3])) if v]
+        if any(v.get("isBinary") or int(v.get("byteSize") or 0) > FILE_SIZE_LIMIT for v in use):
+            raise NoCompare
+        return use
+
+    plan: dict[str, list[dict]] = {}
+    for name, four in zip(names, blobs):
+        try:
+            plan[name] = needed(name, four)
+        except NoCompare:
+            total += in_full(name)
+    want = {v["oid"]: int(v.get("byteSize") or 0) for use in plan.values() for v in use if v["oid"] not in texts}
+    batch: list[str] = []
+    size = 0
+    for oid in [*sorted(want), None]:
+        if batch and (oid is None or size + want[oid] > TEXT_QUERY_BYTES or len(batch) >= OBJECTS_PER_QUERY):
+            try:
+                for o in git_objects(gh, base, batch, "isTruncated text"):
+                    if o.get("text") is not None and not o.get("isTruncated"):
+                        texts[o["oid"]] = o["text"].split("\n")
+            except CliError:
+                pass                            # these versions stay unread: their files count in full
+            batch, size = [], 0
+        if oid is not None:
+            batch.append(oid)
+            size += want[oid]
+    for name, four in zip(names, blobs):
+        if not plan.get(name):
             continue
-        # In order, so that a line that moved, or that occurs twice, is not taken for unchanged.
-        ops = difflib.SequenceMatcher(None, ca or [], cb or [], autojunk=False).get_opcodes()
-        total += sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
+        try:
+            if any(v["oid"] not in texts for v in plan[name]):
+                raise NoCompare
+            base_a, head_a, base_b, head_b = ([] if not v else texts.get(v["oid"]) for v in four)
+            # A file that the new base did not change needs no replay: the two heads are compared.
+            was = head_a if four[0].get("oid") == four[2].get("oid") else replayed(base_a, head_a, base_b)
+            total += line_changes(was, head_b)
+        except NoCompare:
+            total += in_full(name)
     return total
 
 
 def changed_lines(gh: Client, base: str, a: str, b: str, base_a: str | None = None,
-                  base_b: str | None = None) -> int | None:
+                  base_b: str | None = None, texts: dict[str, list[str]] | None = None) -> int | None:
     """Changed lines between two reviewed commits (lockfiles excluded); None if GitHub cannot compare.
 
     When b descends from a, these are the added plus deleted lines from a to b. When it does not, and
@@ -1236,11 +1370,11 @@ def changed_lines(gh: Client, base: str, a: str, b: str, base_a: str | None = No
         return listed(res.get("files"))
     if base_a and base_b:
         try:
-            old = (gh.request("GET", f"{base}/compare/{base_a}...{a}") or {}).get("files") or []
-            new = (gh.request("GET", f"{base}/compare/{base_b}...{b}") or {}).get("files") or []
-            if max(len(old), len(new)) >= COMPARE_FILE_LIMIT:
+            old = gh.request("GET", f"{base}/compare/{base_a}...{a}") or {}
+            new = gh.request("GET", f"{base}/compare/{base_b}...{b}") or {}
+            if max(len(old.get("files") or []), len(new.get("files") or [])) >= COMPARE_FILE_LIMIT:
                 return None
-            return rewritten_lines(old, new)
+            return rewritten_lines(gh, base, a, b, old, new, texts)
         except CliError:
             pass
     return None if res is None else listed(res.get("files"))
@@ -1260,6 +1394,7 @@ def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current:
         return []
     later = seq[seq.index(first) + 1:]
     cache: dict[tuple[str, str], int | None] = {}
+    texts: dict[str, list[str]] = {}
     gaps = []
     for name in dict.fromkeys(first.get("reviewed") or []):
         key = norm_model(name)
@@ -1275,7 +1410,7 @@ def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current:
             if key not in {norm_model(n) for n in r.get("reviewed") or []}:
                 pair = (prev_sha, r["sha"])
                 if pair not in cache:
-                    cache[pair] = changed_lines(gh, base, *pair, prev_base, r.get("base"))
+                    cache[pair] = changed_lines(gh, base, *pair, prev_base, r.get("base"), texts)
                 missed.append({"round": r["round"], "from_round": prev_round, "from": prev_sha,
                                "from_base": prev_base, "lines": cache[pair]})
             prev_sha, prev_round, prev_base = r["sha"], r["round"], r.get("base")
@@ -1755,7 +1890,7 @@ def cmd_record(args: argparse.Namespace) -> dict:
         # Local mode has no PR cards: the record is where the loop rules read the earlier rounds.
         cards, rethinks = local_rounds(args, owner, repo, args.branch)
         check_round([c for c in cards if c["round"] <= args.round and (c["round"], c["sha"]) != (args.round, sha)],
-                    rethinks, limits, k=args.round, findings=inp.findings,
+                    rethinks, limits, k=args.round,
                     confirm_only=bool(args.confirmers) and not args.coverage and reviewers in ("", "unknown"))
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,
                         reviewers=reviewers, inp=inp, warnings=warnings, required=True, misses=misses)
@@ -1948,8 +2083,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     confirmers = getattr(args, "confirmers", "") or ""
     coverage = getattr(args, "coverage", "") or ""
 
-    # Loop rules: no round while a rethink is due, and a confirmation round reports nothing new.
-    check_round([c for c in cards if c["round"] <= k], rethinks, limits, k=k, findings=inp.findings,
+    # Loop rules: no round while a rethink is due, and no confirmation in place of a fix round.
+    check_round([c for c in cards if c["round"] <= k], rethinks, limits, k=k,
                 confirm_only=bool(confirmers) and not coverage and reviewers in ("", "unknown"))
 
     # The base of the change at this head: with it, a later rebase does not count as changed lines.
@@ -2056,41 +2191,63 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             warnings.append(f"inline comments refused ({e.api_message}); the findings are on the card only")
             refused = {f.id for f in new}
             new = []
+    dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
+    card = dict(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers, findings=inp.findings,
+                links=links, inline=inline, resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                narrowed=inp.narrowed, confirmers=confirmers, coverage=coverage, coverage_note=coverage_note,
+                base=round_base)
     if pending is not None:
+        drafted: set[str] = set()
         for c in gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments"):
             fid = parse_finding_marker(c.get("body"))
             if fid and c.get("html_url"):
                 links[fid] = c["html_url"]
                 inline.add(fid)
-        dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
-        body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
-                                    findings=inp.findings, links=links, inline=inline,
-                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
-                                    confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base)
-        body += "\n" + review_marker(k, sha)
-        res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
-                         {"event": "COMMENT", "body": body})
-        url = (res or {}).get("html_url") or pending.get("html_url")
-        return {
-            "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
-            "comment_url": url, "review_url": url,
-            "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
-                          "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
-                         for f in inp.findings],
-            "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
-            "warnings": warnings,
-        }
+                drafted.add(fid)
+        try:
+            res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
+                             {"event": "COMMENT", "body": render_round_comment(**card) + "\n" + review_marker(k, sha)})
+        except ApiError as e:
+            if e.status != 422:
+                raise
+            # GitHub will not publish this review. Left pending, it would be found by every later run and
+            # refused again, so it is deleted, and the round is posted as a card with its findings in full.
+            warnings.append(f"review refused ({e.api_message}); the findings are on the card only")
+            try:
+                gh.request("DELETE", f"{base}/pulls/{args.pr}/reviews/{pending['id']}")
+            except CliError as gone:
+                warnings.append(f"could not delete the pending review: {gone}")
+            for fid in drafted:                 # its comments went with it; threads of earlier rounds stay
+                links.pop(fid, None)
+                inline.discard(fid)
+            refused |= drafted
+            new = []
+            existing_review = review_url = None
+        else:
+            url = (res or {}).get("html_url") or pending.get("html_url")
+            return {
+                "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
+                "comment_url": url, "review_url": url,
+                "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
+                              "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
+                             for f in inp.findings],
+                "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
+                "warnings": warnings,
+            }
     if existing_review is not None:
         # A review from an older version of this script, whose round comment was never posted.
         event = {"APPROVED": "APPROVE", "COMMENTED": "COMMENT"}.get(existing_review.get("state"), event)
 
-    dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
-    body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
-                                findings=inp.findings, links=links, inline=inline,
-                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
-                                confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base,
-                                refused=refused)
-    comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
+    try:
+        comment = gh.request("POST", f"{base}/issues/{args.pr}/comments",
+                             {"body": render_round_comment(**card, refused=refused)})
+    except ApiError as e:
+        if e.status != 422 or not any(f.body and f.id not in links for f in inp.findings):
+            raise
+        # The findings that have no thread are on the card in full, and GitHub limits a comment's length.
+        warnings.append(f"card refused ({e.api_message}); posted without the details of the findings")
+        comment = gh.request("POST", f"{base}/issues/{args.pr}/comments",
+                             {"body": render_round_comment(**card, refused=refused, details=False)})
     return {
         "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
         "event": event if (review_url or existing_review) else "NONE",

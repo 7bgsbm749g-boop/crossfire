@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import difflib
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -45,6 +47,10 @@ def F(fid="S1", sev="P1", file="src/app.py", line=2, title="Null deref", body="F
     return {"id": fid, "severity": sev, "file": file, "line": line, "title": title, "body": body}
 
 
+def blob_id(text):
+    return hashlib.sha1(text.encode()).hexdigest()
+
+
 class FakeGitHub(ppr.Client):
     """In-memory stand-in for the GitHub REST and GraphQL APIs used by the CLI."""
 
@@ -64,6 +70,11 @@ class FakeGitHub(ppr.Client):
         self.next_id = 100
         self.refuse_approve = False
         self.refuse_inline = False
+        self.refuse_submit = False
+        self.refuse_delete = False
+        self.comment_limit: int | None = None           # longest issue comment that is accepted
+        self.versions: dict[tuple[str, str], str] = {}  # (commit, path) -> the file's text at that commit
+        self.refuse_objects = False
         self.base_sha: str | None = None
         # (from sha, to sha) -> changed lines in src/app.py, or a whole compare response
         self.compare: dict[tuple[str, str], int | dict] = {}
@@ -87,6 +98,8 @@ class FakeGitHub(ppr.Client):
         if method == "GET" and clean == f"{self.base}/issues/{self.pr}/comments":
             return list(self.issue_comments) if page == 1 else []
         if method == "POST" and clean == f"{self.base}/issues/{self.pr}/comments":
+            if self.comment_limit is not None and len(body["body"]) > self.comment_limit:
+                raise ppr.ApiError(422, "Validation Failed (body is too long)")
             c = {"id": self._id(), "body": body["body"], "created_at": f"t{self.next_id}"}
             c["html_url"] = f"https://gh/pr/1#issuecomment-{c['id']}"
             self.issue_comments.append(c)
@@ -133,8 +146,20 @@ class FakeGitHub(ppr.Client):
         if method == "POST" and m:
             r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
             assert r["state"] == "PENDING"
+            if self.refuse_submit:
+                raise ppr.ApiError(422, "Unprocessable Entity")
             r["state"] = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED"}[body["event"]]
             r["body"] = body["body"]
+            return r
+        m = re.fullmatch(rf"{pr}/reviews/(\d+)", clean)
+        if method == "DELETE" and m:
+            r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
+            assert r["state"] == "PENDING"              # GitHub deletes only a review that is not submitted
+            if self.refuse_delete:
+                raise ppr.ApiError(403, "Resource not accessible by integration")
+            gone = {c["id"] for c in r["comments"]}
+            self.threads = [t for t in self.threads if t["comments"][0]["id"] not in gone]
+            self.reviews.remove(r)
             return r
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/dismissals", clean)
         if method == "PUT" and m:
@@ -155,7 +180,58 @@ class FakeGitHub(ppr.Client):
             return self._graphql(body["query"], body["variables"])
         raise AssertionError(f"unexpected call {method} {path}")
 
+    def put(self, commit, files):
+        """The text of each path at a commit (None: no file there)."""
+        for path, text in files.items():
+            self.versions.pop((commit, path), None)
+            if text is not None:
+                self.versions[(commit, path)] = text
+
+    def comparison(self, base, head, status="ahead", merge_base=None, renames=()):
+        """Set GitHub's answer for `base...head` from the files given with `put`. `renames`: (old path, new path)."""
+        merge_base = merge_base or base
+        moved = dict(renames)
+        files = []
+        for path in sorted({p for c, p in self.versions if c in (merge_base, head)} - set(moved)):
+            prev = next((o for o, n in moved.items() if n == path), None)
+            old, new = self.versions.get((merge_base, prev or path)), self.versions.get((head, path))
+            if old == new and not prev:
+                continue
+            ops = difflib.SequenceMatcher(None, (old or "").split("\n"), (new or "").split("\n"),
+                                          autojunk=False).get_opcodes()
+            files.append({"filename": path, "sha": blob_id(new if new is not None else old),
+                          "status": "renamed" if prev else "added" if old is None else "removed" if new is None
+                          else "modified",
+                          "deletions": sum(i2 - i1 for t, i1, i2, _, _ in ops if t != "equal"),
+                          "additions": sum(j2 - j1 for t, _, _, j1, j2 in ops if t != "equal"),
+                          **({"previous_filename": prev} if prev else {}),
+                          **({} if "\0" in (old or "") + (new or "") else {"patch": "@@ -1 +1 @@"})})
+        self.compare[(base, head)] = {"status": status, "merge_base_commit": {"sha": merge_base}, "files": files}
+
+    def _objects(self, q, v):
+        if self.refuse_objects:
+            return {"errors": [{"message": "Something went wrong"}]}
+        texts = {blob_id(t): t for t in self.versions.values()}
+        out = {}
+        for key, expr in v.items():
+            if not re.fullmatch(r"e\d+", key):
+                continue
+            commit, colon, path = expr.partition(":")
+            text = self.versions.get((commit, path)) if colon else texts.get(expr)
+            obj = None
+            if text is not None:
+                obj = {"__typename": "Blob", "oid": blob_id(text), "byteSize": len(text.encode()),
+                       "isBinary": "\0" in text}
+                if " text" in q:
+                    obj.update(isTruncated=False, text=None if "\0" in text else text)
+            elif not colon and any(c == expr for c, _ in self.versions):
+                obj = {"__typename": "Commit", "oid": expr}
+            out["o" + key[1:]] = obj
+        return {"data": {"repository": out}}
+
     def _graphql(self, q, v):
+        if "object(expression" in q:
+            return self._objects(q, v)
         if "resolveReviewThread" in q or "unresolveReviewThread" in q:
             want = "unresolveReviewThread" not in q
             for t in self.threads:
@@ -429,6 +505,82 @@ class TestRound(Base):
         self.assertIn("Confidence Score: 3/5", gh.reviews[0]["body"])
         self.assertEqual(len(gh.threads), 1)
         self.assertEqual(len(gh.issue_comments), 0)
+
+    def test_a_refused_submit_posts_the_round_as_a_card(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": []})                            # an approval, which round 2 dismisses
+        gh.refuse_submit = True
+        data = {"findings": [F(body="Why it breaks.")]}
+        res = self.run_round(gh, data, k=2)
+        self.assertEqual((res["status"], res["event"], res["review_url"]), ("posted", "NONE", None))
+        self.assertEqual(res["findings"], [{"id": "S1", "severity": "P1", "url": None, "inline": False,
+                                            "new_thread": False}])
+        self.assertTrue(any("review refused" in w for w in res["warnings"]))
+        self.assertEqual([r["state"] for r in gh.reviews], ["DISMISSED"])       # no pending review is left
+        self.assertEqual((len(gh.threads), len(gh.dismissals)), (0, 1))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn("· S1 · inline comment refused", body)
+        self.assertIn("Why it breaks.", body)
+        self.assertEqual((ppr.parse_round_marker(body), ppr.parse_open(body)), ((2, SHA), {"S1": "P1"}))
+        self.assertEqual(self.run_round(gh, data, k=2)["status"], "exists")
+        self.assertEqual(len(gh.issue_comments), 1)
+
+    def test_a_pending_review_that_is_refused_again_is_removed(self):
+        gh = FakeGitHub()
+        data = {"findings": [F(), F("S2", "P2", line=22)]}
+        real = gh._send
+
+        def fail_submit(method, path, body):
+            if method == "POST" and path.endswith("/events"):
+                raise ppr.ApiError(502, "Bad Gateway")
+            return real(method, path, body)
+
+        with mock.patch.object(gh, "_send", side_effect=fail_submit):
+            with self.assertRaises(ppr.ApiError):
+                self.run_round(gh, data)
+        self.assertEqual(gh.reviews[0]["state"], "PENDING")
+        gh.refuse_submit = True
+        res = self.run_round(gh, data)                                  # finds the pending review; GitHub refuses it
+        self.assertEqual((res["status"], len(gh.reviews), len(gh.threads), len(gh.issue_comments)),
+                         ("posted", 0, 0, 1))
+        self.assertEqual([(f["url"], f["inline"]) for f in res["findings"]], [(None, False)] * 2)
+        self.assertEqual(gh.issue_comments[0]["body"].count("inline comment refused"), 2)
+        self.assertEqual(self.run_round(gh, data)["status"], "exists")
+        self.assertEqual(len(gh.issue_comments), 1)
+
+    def test_a_refused_submit_keeps_the_threads_of_earlier_rounds(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]})
+        gh.refuse_submit = True
+        res = self.run_round(gh, {"findings": [F(), F("N1", "P2", line=22)]}, k=2)
+        self.assertEqual({f["id"]: (f["inline"], bool(f["url"])) for f in res["findings"]},
+                         {"S1": (True, True), "N1": (False, False)})
+        self.assertEqual((len(gh.threads), len(gh.reviews)), (1, 1))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn(f"]({gh.threads[0]['comments'][0]['url']}) — `src/app.py:2` · S1", body)
+        self.assertIn("· N1 · inline comment refused", body)
+
+    def test_a_pending_review_that_cannot_be_deleted_is_a_warning(self):
+        gh = FakeGitHub()
+        gh.refuse_submit = gh.refuse_delete = True
+        res = self.run_round(gh, {"findings": [F()]})
+        self.assertEqual((res["status"], len(gh.issue_comments)), ("posted", 1))
+        self.assertTrue(any("could not delete the pending review" in w for w in res["warnings"]))
+
+    def test_a_card_that_is_too_long_is_posted_without_details(self):
+        gh = FakeGitHub()
+        gh.refuse_inline = True
+        gh.comment_limit = 1200
+        res = self.run_round(gh, {"findings": [F(body="long " * 400)]})
+        self.assertEqual(res["status"], "posted")
+        self.assertTrue(any("card refused" in w for w in res["warnings"]))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn("· S1 · inline comment refused · details left out (the card was too long)", body)
+        self.assertNotIn("long long", body)
+        self.assertEqual(ppr.parse_open(body), {"S1": "P1"})
+        gh.comment_limit = 10                                           # no shorter card exists: the error stays
+        with self.assertRaises(ppr.ApiError):
+            self.run_round(gh, {"findings": [F(body="long " * 400)]}, k=2)
 
     def test_approve_only_at_5(self):
         for sevs, event in ((["P2"], "COMMENT"), ([], "APPROVE"), (["P1"], "COMMENT"),
@@ -1356,7 +1508,11 @@ class TestLoop(Base):
         self.assertFalse(self.due(cards[:4])["due"])
         r = self.due(cards[:5])
         self.assertEqual((r["due"], r["after_round"]), (True, 5))
-        self.assertIn("P2 loop: rounds 4, 5 were due to confirm fixes", r["reasons"][0])
+        self.assertIn("P2 loop: rounds 4, 5 were due to confirm fixes, and each left a finding open", r["reasons"][0])
+        # A fix that two confirmations in a row did not confirm brings nothing new, and it counts the same.
+        stuck = trail((1, 1, 3, 4), (2, 0, 2, 0), (3, 0, 1, 0), (4, 0, 1, 0))
+        self.assertFalse(self.due(stuck[:3])["due"])
+        self.assertEqual(self.due(stuck)["after_round"], 4)
         # A round number that was refused (round 3 here) leaves no card: the count does not need it.
         cards = trail((1, 4, 12, 16), (2, 0, 8, 7), (4, 0, 4, 4), (5, 0, 2, 1))
         self.assertEqual(self.due(cards)["after_round"], 5)
@@ -1493,18 +1649,17 @@ class TestLoop(Base):
     def confirm(self, gh, data, k=2, **kw):
         return self.run_round(gh, data, k=k, head=SHA2, reviewers="", confirmers="Model A", **kw)
 
-    def test_a_confirmation_round_reports_no_new_p2(self):
+    def test_a_new_p2_in_a_confirmation_round_is_posted_and_counted(self):
         gh = FakeGitHub()
         self.run_round(gh, {"findings": [F("S1", "P2", line=99)]})
-        with self.assertRaisesRegex(ppr.CliError, "N1 is a new P2, and round 2 lists only confirmers"):
-            self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
-        with self.assertRaisesRegex(ppr.CliError, "N1 is a new P2"):      # the old way to mark a confirmation
-            self.run_round(gh, {"findings": [F("N1", "P2", line=99)], "kind": "confirm"}, k=2, head=SHA2,
-                           reviewers="Model A")
-        self.assertEqual(len(gh.issue_comments), 1)
-        # A coverage review in the same round reviewed code: it may report new findings.
-        res = self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]}, coverage="Model B")
-        self.assertEqual(res["status"], "posted")
+        res = self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
+        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("posted", False))
+        # The next confirmation leaves a finding open too: the strategists decide, not a third confirmation.
+        res = self.confirm(gh, {"findings": [F("N1", "P2", line=99)], "resolved": ["S1"]}, k=3)
+        self.assertEqual(res["loop"]["rethink"]["reasons"],
+                         ["P2 loop: rounds 2, 3 were due to confirm fixes, and each left a finding open"])
+        with self.assertRaisesRegex(ppr.CliError, "not posted: a rethink is due after round 3"):
+            self.confirm(gh, {"findings": [], "resolved": ["N1"]}, k=4)
 
     def test_a_blocker_found_in_a_confirmation_round_is_posted(self):
         gh = FakeGitHub()
@@ -1517,15 +1672,6 @@ class TestLoop(Base):
             self.confirm(gh, {"findings": [], "resolved": ["S1", "N1"]}, k=3)
         res = self.run_round(gh, {"findings": [], "resolved": ["S1", "N1"]}, k=3, head=SHA2)
         self.assertEqual(res["event"], "APPROVE")
-
-    def test_only_an_unreadable_last_card_switches_the_new_p2_check_off(self):
-        readable = {"round": 1, "sha": SHA, "score": 4, "open": {"S1": "P2"}, "created_at": "t1"}
-        blank = {"round": 2, "sha": SHA2, "score": 4, "open": {}, "created_at": "t2"}
-        new = [ppr.Finding("N1", "P2", "f", 1, "t", "")]
-        ppr.check_round([readable, blank], [], self.LIMITS, k=3, findings=new, confirm_only=True)
-        with self.assertRaisesRegex(ppr.CliError, "N1 is a new P2"):
-            ppr.check_round([{**blank, "round": 1}, {**readable, "round": 2}], [], self.LIMITS, k=3,
-                            findings=new, confirm_only=True)
 
     def test_a_quoted_rethink_marker_is_not_a_rethink(self):
         gh = FakeGitHub()
@@ -1562,40 +1708,145 @@ class TestLoop(Base):
 class TestRewrittenHistory(Base):
     """A rebase or an amended commit between two rounds must not count as lines nobody reviewed."""
 
-    def files(self, *lines, sha="blob1", other="blobX"):
-        patch = "@@ -1,2 +1,9 @@\n ctx\n" + "\n".join(lines)
-        return {"status": "ahead", "files": [
-            {"filename": "src/app.py", "sha": sha, "additions": 5, "deletions": 1, "patch": patch},
-            {"filename": "src/same.py", "sha": other, "additions": 400, "deletions": 0, "patch": "@@ -1 +1 @@\n+x"},
-            {"filename": "yarn.lock", "sha": sha + "l", "additions": 9000, "deletions": 0}]}
+    BELOW = [f"base line {i}" for i in range(400)]                      # src/app.py before the change
+    BLOCK = [f"block line {i}" for i in range(250)]
+
+    @staticmethod
+    def text(lines):
+        return "\n".join(lines) + "\n"
 
     def setUp(self):
         super().setUp()
-        self.gh = FakeGitHub()
-        self.gh.base_sha = BASE1
-        self.run_round(self.gh, {"findings": [F()]}, reviewers="Model A (high), Model B (high)")
-        self.gh.base_sha = BASE2                                        # the branch below moved: a rebase
+        self.gh = gh = FakeGitHub()
+        gh.base_sha = BASE1
+        gh.put(BASE1, {"src/app.py": self.text(self.BELOW), "src/same.py": "one\n", "yarn.lock": "v1\n"})
+        # The change: two lines added before line 10, and line 40 changed.
+        self.old = self.BELOW[:10] + ["+one", "+two"] + self.BELOW[10:40] + ["line 40, changed"] + self.BELOW[41:]
+        gh.put(SHA, {"src/app.py": self.text(self.old), "src/same.py": "one\ntwo\n", "yarn.lock": "v2\n" * 9000})
+        gh.comparison(BASE1, SHA)
+        self.run_round(gh, {"findings": [F()]}, reviewers="Model A (high), Model B (high)")
+        gh.base_sha = BASE2                                             # the branch below moved: a rebase
         # The commits differ by the whole change and by what the new base brought in.
-        self.gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": [
+        gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": [
             {"filename": "src/app.py", "additions": 3000, "deletions": 400}]}
-        self.gh.compare[(BASE1, SHA)] = self.files("+one", "+two", "-old", "+same", "+same")
+
+    def rebase(self, app, below=None, base=None, head=None, renames=()):
+        """The new base and the change on top of it. `app`: src/app.py at the new head; `below`: the same
+        file at the new base, when the base changed it. Returns the changed lines between the two heads."""
+        gh = self.gh
+        new_base = {"src/app.py": self.text(below or self.BELOW), "src/same.py": "one\n", "yarn.lock": "v3\n",
+                    "base/new.py": "x\n" * 500, **(base or {})}
+        gh.put(BASE2, new_base)
+        gh.put(SHA2, {**new_base, "src/app.py": self.text(app), "src/same.py": "one\ntwo\n",
+                      "yarn.lock": "v4\n" * 9000, **(head or {})})
+        gh.comparison(BASE2, SHA2, renames=renames)
+        return ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
 
     def approve(self, **kw):
         return self.run_round(self.gh, {"findings": [], "resolved": ["S1"]}, k=2, head=SHA2, reviewers="Model A",
                               **kw)
 
+    def object_queries(self):
+        return [c for c in self.gh.calls if c[1] == "/graphql" and "object(expression" in c[2]["query"]]
+
     def test_a_pure_rebase_changes_nothing(self):
-        self.gh.compare[(BASE2, SHA2)] = self.files("+one", "+two", "-old", "+same", "+same", sha="blob2")
+        # The new base changed the same file in another place.
+        below = self.BELOW[:300] + ["base added"] + self.BELOW[300:]
+        self.assertEqual(self.rebase(self.old[:302] + ["base added"] + self.old[302:], below), 0)
+        self.assertEqual(len(self.object_queries()), 2)                 # the blob ids, then the texts
         res = self.approve()
         self.assertEqual((res["event"], res["coverage_gaps"]), ("APPROVE", []))
 
     def test_only_the_changes_own_lines_count(self):
-        # Model B missed round 2: one line dropped, one of two equal lines dropped, 250 lines added.
-        self.gh.compare[(BASE2, SHA2)] = self.files("+one", "-old", "+same", *(f"+n{i}" for i in range(250)),
-                                                    sha="blob2")
-        self.assertEqual(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), 252)
-        with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed 252 changed lines"):
+        # Model B missed round 2: one added line dropped, 250 lines added. The base changed other files only.
+        app = self.BELOW[:10] + ["+one"] + self.old[12:] + [f"n{i}" for i in range(250)]
+        self.assertEqual(self.rebase(app), 251)
+        with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed 251 changed lines"):
             self.approve()
+
+    def test_a_block_that_moved_as_a_whole_counts(self):
+        below, block = self.BELOW, self.BLOCK
+        self.gh.put(SHA, {"src/app.py": self.text(below[:5] + block + below[5:])})      # the change adds a block
+        self.gh.comparison(BASE1, SHA)
+        # The rebased change has the block in another place, and nothing else differs in the file.
+        self.assertEqual(self.rebase(below[:350] + block + below[350:]), 500)
+        with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed 500 changed lines"):
+            self.approve()
+        # The same when the new base changed the file too.
+        moved = below[:350] + block + below[350:380] + ["base added"] + below[380:]
+        self.assertEqual(self.rebase(moved, below[:380] + ["base added"] + below[380:]), 500)
+        # The new base has the block where the change had it, and the change adds it once more elsewhere.
+        twice = below[:5] + block + below[5:350] + block + below[350:]
+        self.assertEqual(self.rebase(twice, below[:5] + block + below[5:]), 250)
+
+    def test_changes_next_to_each_other_are_no_change_by_the_author(self):
+        # The new base changed the line just below the two added lines. Git stops at such a rebase; the
+        # author then kept both changes.
+        below = self.BELOW[:10] + ["line 10, by the base"] + self.BELOW[11:]
+        self.assertEqual(self.rebase(self.old[:12] + ["line 10, by the base"] + self.old[13:], below), 0)
+        # The same when the new base removed the line just above them.
+        self.assertEqual(self.rebase(self.old[:9] + self.old[10:], self.BELOW[:9] + self.BELOW[10:]), 0)
+
+    def test_a_conflict_that_the_author_resolved_counts_little(self):
+        # The new base changed line 40, which the change also changed.
+        below = self.BELOW[:40] + ["line 40, by the base"] + self.BELOW[41:]
+        resolved = lambda line: self.old[:42] + [line] + self.old[43:]
+        self.assertEqual(self.rebase(resolved("line 40, by both"), below), 3)      # both lines went, one came
+        self.assertEqual(self.rebase(resolved("line 40, by the base"), below), 1)  # the change's own line went
+        self.assertEqual(self.rebase(resolved("line 40, changed"), below), 0)      # the file is as it was reviewed
+
+    def test_a_renamed_file_is_compared_with_its_earlier_name(self):
+        gh = self.gh
+        lib = [f"lib {i}" for i in range(30)]
+        edited = lib[:5] + ["lib 5, changed"] + lib[6:]
+        gh.put(BASE1, {"old/lib.py": self.text(lib)})
+        gh.put(SHA, {"new/lib.py": self.text(edited)})                  # the change renames the file and edits it
+        gh.comparison(BASE1, SHA, renames=[("old/lib.py", "new/lib.py")])
+        n = self.rebase(self.old, base={"old/lib.py": self.text(lib + ["base added"])},
+                        head={"old/lib.py": None, "new/lib.py": self.text(edited + ["base added"])},
+                        renames=[("old/lib.py", "new/lib.py")])
+        self.assertEqual(n, 0)
+
+    def test_the_change_starts_at_the_merge_base(self):
+        # The base that a round records is the tip of the base branch. The change can start below it.
+        gh, start = self.gh, "9" * 40
+        gh.put(start, {"src/app.py": self.text(self.BELOW + ["base added"]), "src/same.py": "one\n"})
+        gh.put(BASE2, {"src/app.py": self.text(["tip only"] + self.BELOW + ["base added"]), "src/same.py": "one\n"})
+        gh.put(SHA2, {"src/app.py": self.text(self.old + ["base added"]), "src/same.py": "one\ntwo\n"})
+        gh.comparison(BASE2, SHA2, merge_base=start)
+        self.assertEqual(ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), 0)
+
+    def test_a_file_that_cannot_be_compared_counts_both_diffs_in_full(self):
+        below = self.BELOW[:300] + ["base added"] + self.BELOW[300:]
+        rebased = self.old[:302] + ["base added"] + self.old[302:]
+        self.assertEqual(self.rebase(rebased, below), 0)
+        both = 2 * (3 + 1)                                              # each diff: 3 lines added, 1 removed
+        for limit, value in (("FILE_SIZE_LIMIT", 50), ("LINE_PAIR_LIMIT", 10), ("CONTENT_FILE_LIMIT", 0)):
+            with mock.patch.object(ppr, limit, value):
+                self.assertEqual(self.rebase(rebased, below), both, limit)
+        self.gh.refuse_objects = True                                   # GitHub does not give the file versions
+        self.assertEqual(self.rebase(rebased, below), both)
+        self.gh.refuse_objects = False
+        # A binary file, and an entry that is not a file of the repository (a submodule).
+        self.gh.put(SHA, {"logo.png": "\0one\n"})
+        self.gh.comparison(BASE1, SHA)
+        self.assertEqual(self.rebase(rebased, below, head={"logo.png": "\0two\n"}), 2)
+        entry = next(f for f in self.gh.compare[(BASE2, SHA2)]["files"] if f["filename"] == "src/app.py")
+        entry["sha"] = "f" * 40
+        self.assertEqual(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), both + 2)
+
+    def test_replay(self):
+        base = list("abcdef")
+        for old, onto, want in (("abXcdef", "abcdeYf", "abXcdeYf"),     # each changed another place
+                                ("abXcdef", "abXcdef", "abXcdef"),      # both made the same change
+                                ("abXcdef", "abYcdef", "abXYcdef"),     # the same place, differently: both
+                                ("abcdef", "af", "af"),                 # only the base changed
+                                ("af", "abcdef", "af"),                 # only the change did
+                                ("aXf", "abYdef", "aXYf"),              # the base changed a line that the change removed
+                                ("", "abcdefg", "g")):                  # the base added a line to what the change removed
+            self.assertEqual("".join(ppr.replayed(base, list(old), list(onto))), want, (old, onto))
+        self.assertEqual(ppr.replayed([], list("ab"), []), list("ab"))
+        self.assertEqual(ppr.line_changes(list("abc"), list("cab")), 2)
 
     def test_without_a_known_base_everything_counts(self):
         self.gh.issue_comments.clear()
@@ -1603,23 +1854,6 @@ class TestRewrittenHistory(Base):
             r["body"] = re.sub(r"\n<!-- crossfire:base:[0-9a-f]+ -->", "", r["body"])
         with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed 3400 changed lines"):
             self.approve()
-
-    def test_a_file_without_a_patch_counts_in_full(self):
-        old = self.gh.compare[(BASE1, SHA)]["files"]
-        new = self.files("+one", "+two", "-old", "+same", "+same", sha="blob2")
-        new["files"].append({"filename": "big.txt", "sha": "b9", "additions": 70, "deletions": 1})
-        self.assertEqual(ppr.rewritten_lines(old, new["files"]), 71)
-        # The file was cut from 5,000 lines to 10: the lines that went away count too.
-        big = [{"filename": "big.txt", "sha": "b1", "additions": 5000, "deletions": 0}]
-        small = [{"filename": "big.txt", "sha": "b2", "additions": 10, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"}]
-        self.assertEqual(ppr.rewritten_lines(big, small), 5010)
-
-    def test_lines_that_moved_count(self):
-        one = lambda *lines: [{"filename": "a.py", "sha": "".join(lines), "additions": len(lines), "deletions": 0,
-                               "patch": "@@ -1 +1,9 @@\n ctx\n" + "\n".join(lines)}]
-        self.assertEqual(ppr.rewritten_lines(one("+a", "+b", "+c"), one("+c", "+a", "+b")), 2)
-        # Equal text in two hunks does not cancel a line that changed sides of it.
-        self.assertEqual(ppr.rewritten_lines(one("+x", "+}", "+y", "+}"), one("+y", "+}", "+x", "+}")), 4)
 
     def test_a_cut_off_file_list_gives_no_count(self):
         many = [{"filename": f"f{i}.py", "sha": f"s{i}", "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"}
@@ -1688,8 +1922,11 @@ class TestLocalLoop(Base):
         with self.assertRaisesRegex(ppr.CliError, "round 4 left a P0/P1 open, so round 5 is a fix round"):
             self.record(5, [F("S9", "P2")], reviewers="", confirmers="Model A")
         self.record(5, [F("S4", "P2")])
-        with self.assertRaisesRegex(ppr.CliError, "S9 is a new P2"):
-            self.record(6, [F("S4", "P2"), F("S9", "P2")], reviewers="", confirmers="Model A")
+        res = self.record(6, [F("S4", "P2"), F("S9", "P2")], reviewers="", confirmers="Model A")
+        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
+        res = self.record(7, [F("S9", "P2")], reviewers="", confirmers="Model A")
+        self.assertEqual(res["loop"]["rethink"]["reasons"],
+                         ["P2 loop: rounds 6, 7 were due to confirm fixes, and each left a finding open"])
 
     def test_each_round_keeps_the_severities_it_had(self):
         self.record(1, [F("S1", "P1")])

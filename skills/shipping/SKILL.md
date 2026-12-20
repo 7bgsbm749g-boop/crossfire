@@ -27,6 +27,8 @@ The request grants:
   `--force-with-lease` on this task's branch only.
 - File the PR.
 - Ship only: merge once the gate passes, then release.
+- The same for each follow-up of this task (step 10): its own branch and PR,
+  and for ship its merge and release.
 - The test methods that proof needs, without asking first, including computer
   use, browser automation, simulators, devices, running the app or a dev server,
   and screenshots. This replaces project rules that say to ask before a test
@@ -75,13 +77,31 @@ bypassing a harness approval prompt.
    a merge queue or auto-merge, stay until GitHub reports the PR merged.
    **Slip: stop here.** Leave the PR open and unmerged.
 9. **Ship: release.** See "Releasing".
-10. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
+10. **Follow-ups.** A follow-up issue that this flow filed is part of the task,
+   not a new request (crossfire, "Fix it"). Take each one through this same
+   flow, from step 2, as its own PR. Follow-ups in the same code can share one
+   PR.
+   - Ship: after the release, from the updated default branch. Merge and
+     release it like this one.
+   - Slip: a PR whose base is this task's branch, taken to "ready to merge".
+
+   Start its brief with the issue and its review thread, and with the rethink
+   card if a rethink moved the finding. In that PR the finding is fixed: it
+   is not moved to a follow-up a second time. If its review cannot end (a
+   rethink's verdict is `stop`, or every fix narrows a requirement), leave
+   that PR open and say so in the report. A follow-up PR starts no further
+   follow-up PRs: what its own review leaves goes in the report.
+   Do not start a follow-up that the user chose to leave, one whose fix needs
+   the user's decision on a requirement, or one whose fix is outside the
+   permissions above (another repository, production, third-party code).
+11. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
    head, merge commit and release (ship), the proof, crossfire rounds and
    reviewers, **every P0 found** (even if fixed, and any action it still needs
-   outside the code), decisions you made, and the follow-up issues. For slip, state that
-   the PR is open, unmerged and ready, or what blocks it.
+   outside the code), decisions you made, and the follow-ups: each issue with
+   its PR and state, and each one that is still open with what it waits for.
+   For slip, state that each PR is open, unmerged and ready, or what blocks it.
 
-Stay active from step 1 to step 10. If you end a turn while checks are pending,
+Stay active from step 1 to step 11. If you end a turn while checks are pending,
 keep the PR watch on so something wakes you.
 
 ## Deciding on crossfire

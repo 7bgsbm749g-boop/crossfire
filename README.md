@@ -65,7 +65,12 @@ next step (see [Roadmap](#roadmap)).
    real ones with the most direct change that keeps your requirements, and
    disputes the rest with evidence. A fix may not limit, remove or refuse
    something you asked for unless you agree; reviewers report such a fix as a
-   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark.
+   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A real
+   finding is fixed in this review, also when it is in older code that the
+   change uses, when the fix is large, or when it is only a P2. It becomes a
+   follow-up issue only when the strategists or you decide so, or when the
+   fix does not belong in the change. With the shipping skill the agent then
+   fixes each follow-up in its own PR, without a new request from you.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
@@ -79,7 +84,7 @@ next step (see [Roadmap](#roadmap)).
    code that merges.
 7. **Rethink.** The command watches the loop. It can stop converging: three
    rounds in a row do not bring the open P0/P1 count down, confirmation rounds
-   keep finding new things, or a P0/P1 is still open after four rounds. Then
+   keep leaving findings open, or a P0/P1 is still open after four rounds. Then
    the next round is refused until two **strategists** have studied every
    round and decided: continue, change the approach, merge with follow-ups, or
    stop. The strategists are your strongest models, from different companies,
@@ -105,7 +110,7 @@ fixes, invented inputs), the P0/P1 trend, any rethink, and what happens next.
 | --- | --- | --- |
 | <img src="assets/badges/p0.svg" height="18" alt="P0"> | A reachable security hole (a named attacker gains something past a defence the project has), a secret leak, loss or corruption of user data, or a crash. | yes |
 | <img src="assets/badges/p1.svg" height="18" alt="P1"> | A reachable path the change adds or touches where users get a wrong result they rely on. | yes |
-| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test. | no, but approval waits for its fix or a reason |
+| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses. | no, but approval waits for its fix or a reason |
 
 A P0 or P1 needs a real input: one seen in real use, documented, or one an
 attacker would send. A reviewer's invented input caps a finding at P2. The full
@@ -235,7 +240,7 @@ agent runs any measurement that it cannot run itself.
 | `checkpoint_every` | 4 | Rounds of review and fixes after which a rethink is due if a P0/P1 is still open. There is no hard cap. |
 | `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
-| `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. Also: rounds that may bring new findings after a round with no P0/P1 before a rethink is due. |
+| `confirmation_rounds` | 2 | Rounds after a round with no P0/P1 (P2 confirmation rounds) that may each leave a finding open, a new one or a fix that was not confirmed, before a rethink is due. |
 | `rethinks` | 2 | Rethinks on one change after which the next one must end the loop: stop, merge with follow-ups, or a change that a measurement shows will end it. |
 | `debate_rounds` | 3 | Exchanges in a debate after which the strategists are asked what new evidence the last one brought. No number of exchanges ends a debate: only the strategists do. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
@@ -298,7 +303,10 @@ without asking, except when it truly needs you:
    follow-ups"), green checks, up to date (ship only);
 6. release through the repo's own automation, or propose
    [`templates/release-on-merge.yml`](templates/release-on-merge.yml), which
-   sets the version from the PR title and uses the PR body as release notes.
+   sets the version from the PR title and uses the PR body as release notes;
+7. take each follow-up issue that the review left through the same steps as
+   its own PR, without a new request. The ones that wait for your decision
+   are named in the report.
 
 ## Command reference
 
@@ -367,31 +375,42 @@ A 5/5 round with a gap is refused and posts nothing. `--accept-stale REASON`
 approves anyway and puts the gap and the reason on the card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
-an amended commit), the two versions of the change are compared, so a rebase
-alone counts as zero changed lines. A changed line that moved among the other
-changed lines counts. A block that moved as a whole to another place in the
-file, with no other change, is not seen. When GitHub gives no patch for a
-file, both of its versions count in full. When any comparison lists 300 files
-or more, the list can be cut off and the count is unknown: an unknown count
-is a gap.
+an amended commit), the command reads the versions of each changed file from
+GitHub and replays the old version on the new base, as a rebase does. The
+lines by which the new version differs from that result count: what the
+author added, removed, changed or moved. So a rebase alone counts as zero
+changed lines, and a block that moved to another place counts as removed
+lines and added lines, as in a normal diff. Where the new base and the change
+both changed the same lines, the replay keeps the lines of both, so a
+conflict that the author resolved counts a few lines. A file that cannot be
+compared counts every line of both of its diffs: a binary file, a version
+above 1 MB, a file too long to compare line by line, each file after the
+first 200, or no answer from GitHub. When any comparison lists 300 files or
+more, the list can be cut off and the count is unknown: an unknown count is a
+gap.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
 `rethink` with `due`, `after_round` and `reasons`. The command refuses a round
-(`crossfire: not posted: …`, nothing is posted) in three cases:
+(`crossfire: not posted: …`, nothing is posted) in two cases:
 
 - a rethink is due after the last round, and no [`rethink`](#rethink) is
   recorded for it;
 - the round lists only `--confirmers`, and the round before it left a P0/P1
-  open. That makes it a fix round, and its reviewers go in `--reviewers`;
-- the round lists only `--confirmers`, and it has a P2 that no earlier round
-  had. A confirmation round checks named fixes. A new P0/P1 is accepted: it
-  goes on the card, and the next round is a fix round.
+  open. That makes it a fix round, and its reviewers go in `--reviewers`.
+
+A confirmation round checks named fixes. If it has a new finding all the
+same, the finding goes on the card: after a P0/P1 the next round is a fix
+round, and a P2 is fixed and confirmed in the next confirmation round. Each
+confirmation round that leaves a finding open counts toward the rethink.
 
 If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
 with those findings in full on the card, marked "inline comment refused", and
-a warning.
+a warning. The same happens when GitHub refuses to publish the review that
+holds the inline comments: the command deletes that pending review, so that a
+later run does not find it and fail again. If GitHub refuses the card because
+it is too long, the card is posted without the details of the findings.
 
 The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
