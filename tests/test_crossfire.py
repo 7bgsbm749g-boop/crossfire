@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import difflib
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -74,6 +76,7 @@ class FakeGitHub(ppr.Client):
         self.refuse_delete = False
         self.comment_limit: int | None = None           # longest issue comment that is accepted
         self.refuse_comment: str | None = None          # GitHub's reason to refuse every issue comment
+        self.hidden: set[int] = set()                   # review comments that the list of a review leaves out
         self.versions: dict[tuple[str, str], str] = {}  # (commit, path) -> the file's text at that commit
         self.refuse_objects = False
         self.base_sha: str | None = None
@@ -138,13 +141,13 @@ class FakeGitHub(ppr.Client):
                 cid = self._id()
                 url = f"https://gh/pr/1#discussion_r{cid}"
                 self.threads.append({"id": f"T{cid}", "resolved": False, "path": c["path"], "line": c["line"],
-                                     "comments": [{"id": cid, "body": c["body"], "url": url}]})
+                                     "review": rid, "comments": [{"id": cid, "body": c["body"], "url": url}]})
                 r["comments"].append({"id": cid, "body": c["body"], "html_url": url})
             return r
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/comments", clean)
         if method == "GET" and m:
             r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
-            return list(r["comments"]) if page == 1 else []
+            return [c for c in r["comments"] if c["id"] not in self.hidden] if page == 1 else []
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/events", clean)
         if method == "POST" and m:
             r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
@@ -160,8 +163,7 @@ class FakeGitHub(ppr.Client):
             assert r["state"] == "PENDING"              # GitHub deletes only a review that is not submitted
             if self.refuse_delete:
                 raise ppr.ApiError(403, "Resource not accessible by integration")
-            gone = {c["id"] for c in r["comments"]}
-            self.threads = [t for t in self.threads if t["comments"][0]["id"] not in gone]
+            self.threads = [t for t in self.threads if t.get("review") != r["id"]]
             self.reviews.remove(r)
             return r
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/dismissals", clean)
@@ -243,11 +245,12 @@ class FakeGitHub(ppr.Client):
                     key = "resolveReviewThread" if want else "unresolveReviewThread"
                     return {"data": {key: {"thread": {"id": t["id"], "isResolved": want}}}}
             return {"errors": [{"message": "not found"}]}
+        pending = {r["id"] for r in self.reviews if r["state"] == "PENDING"}    # only their author sees them
         nodes = [{"id": t["id"], "isResolved": t["resolved"], "isOutdated": False, "path": t["path"],
-                  "line": t["line"], "comments": {"nodes": [{"databaseId": t["comments"][0]["id"],
-                                                             "url": t["comments"][0]["url"],
-                                                             "body": t["comments"][0]["body"],
-                                                             "author": {"login": "bot[bot]"}}]}}
+                  "line": t["line"], "comments": {"nodes": [{
+                      "databaseId": t["comments"][0]["id"], "url": t["comments"][0]["url"],
+                      "body": t["comments"][0]["body"], "author": {"login": "bot[bot]"},
+                      "state": "PENDING" if t.get("review") in pending else "SUBMITTED"}]}}
                  for t in self.threads]
         return {"data": {"repository": {"pullRequest": {"reviewThreads": {
             "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
@@ -350,6 +353,14 @@ class TestMarkers(unittest.TestCase):
 
 
 class TestRendering(unittest.TestCase):
+    def test_a_long_paragraph_keeps_what_fits(self):
+        frame = len(ppr.DETAILS_OPEN) + len(ppr.DETAILS_CLOSE)
+        cut = ppr.fit_details({"S1": "  A heading\n\n  " + "word " * 4000}, 5000)["S1"]
+        self.assertTrue(4500 < len(cut) <= 5000 - frame, len(cut))
+        self.assertTrue(cut.endswith("word" + ppr.DETAILS_CUT))            # cut at a word, not at the heading
+        # Too little room for a useful text: left out.
+        self.assertEqual(ppr.fit_details({"S1": "word " * 4000}, 150 + frame), {"S1": ""})
+
     def test_inline(self):
         f = ppr.Finding("S1", "P0", "a.py", 3, "Use *after* free [x]", "Explain.\n\nFix.")
         body = ppr.render_inline(f, 2)
@@ -546,7 +557,8 @@ class TestRound(Base):
         gh = FakeGitHub()
         data = {"findings": [F(), F("S2", "P2", line=22)]}
         self.interrupted(gh, data)
-        del gh.reviews[0]["comments"][0]["html_url"]                    # GitHub does not always give the link
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}                # GitHub's list of the comments is not complete,
+        del gh.reviews[0]["comments"][1]["html_url"]                    # and does not always give the link
         gh.refuse_submit = True
         res = self.run_round(gh, data)                                  # finds the pending review; GitHub refuses it
         self.assertEqual((res["status"], len(gh.reviews), len(gh.threads), len(gh.issue_comments)),
@@ -620,10 +632,46 @@ class TestRound(Base):
             self.assertIn("· S1 · inline comment refused", body)
             self.assertIn("Why it breaks.", body)
             self.assertEqual(res["findings"][0]["url"], None)
+            again = self.run_round(gh, data, **own)
+            self.assertEqual((again["status"], again["findings"][0]["url"]), ("exists", None))
+            # The next round has the finding open. Its comment is still pending, so nobody else can read
+            # it: the card has no link to it and keeps the details.
+            res = self.run_round(gh, data, k=2, **own)
+            body = gh.issue_comments[-1]["body"]
+            self.assertEqual((res["findings"][0]["url"], res["findings"][0]["inline"]), (None, False), change)
+            self.assertIn("Why it breaks.", body)
+            self.assertNotIn("discussion_r", body)
+            self.assertTrue(any("pending review on the PR" in w for w in res["warnings"]), change)
             # A later round cannot delete it either, and says what blocks the review.
             with self.assertRaisesRegex(ppr.CliError, "pending review on the PR .*crossfire did not write"):
-                self.run_round(gh, {"findings": [], "resolved": ["S1"]}, k=2, **own)
+                self.run_round(gh, {"findings": [], "resolved": ["S1"]}, k=3, **own)
             self.assertEqual(draft["state"], "PENDING")
+
+    def test_a_comment_that_the_developer_adds_during_the_run_is_kept(self):
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        note = {"id": 7, "body": "My own note.", "html_url": "https://gh/pr/1#discussion_r7"}
+        for when in ("after the pending review is made", "after GitHub refused to publish it"):
+            gh = FakeGitHub()
+            gh.refuse_submit = when.startswith("after GitHub")
+            real = gh._send
+
+            def add_note(method, path, body):
+                if method == "POST" and path.endswith("/events") and gh.refuse_submit:
+                    gh.reviews[0]["comments"].append(note)
+                res = real(method, path, body)
+                if method == "POST" and path.endswith("/pulls/1/reviews") and not gh.refuse_submit:
+                    res["comments"].append(note)
+                return res
+
+            with mock.patch.object(gh, "_send", side_effect=add_note):
+                res = self.run_round(gh, data, **own)
+            self.assertEqual((res["status"], res["event"]), ("posted", "NONE"), when)
+            self.assertEqual((gh.reviews[0]["state"], len(gh.reviews[0]["comments"])), ("PENDING", 2), when)
+            self.assertFalse([c for c in gh.calls if c[0] == "DELETE"], when)
+            self.assertEqual(len(gh.posts("/events")), 1 if gh.refuse_submit else 0, when)
+            self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), when)
+            self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
 
     def test_a_card_that_is_too_long_keeps_what_fits_of_the_details(self):
         gh = FakeGitHub()
@@ -1929,6 +1977,81 @@ class TestRewrittenHistory(Base):
         gh.put(SHA2, {"new/lib.py": None})
         self.assertEqual(self.rebase(self.old, base=there, head={"docs/b.md": "text\n" * 300}), 0)
 
+    def test_a_rename_that_becomes_a_removal_counts_the_file(self):
+        gh = self.gh
+        lib = self.text([f"lib {i}" for i in range(300)])
+        there, rename = {"old/lib.py": lib}, [("old/lib.py", "new/lib.py")]
+        gh.put(BASE1, there)
+        # The first version renames the file. The second one removes it.
+        gh.put(SHA, {"old/lib.py": None, "new/lib.py": lib})
+        gh.comparison(BASE1, SHA, renames=rename)
+        self.assertEqual(self.rebase(self.old, base=there, head={"old/lib.py": None}), 300)
+        # The first version removes the file. The second one renames it.
+        gh.put(SHA, {"new/lib.py": None})
+        gh.comparison(BASE1, SHA)
+        head = {"old/lib.py": None, "new/lib.py": lib}
+        self.assertEqual(self.rebase(self.old, base=there, head=head, renames=rename), 300)
+
+    def test_a_move_that_becomes_a_copy_counts_the_file_that_is_back(self):
+        gh = self.gh
+        lib = self.text([f"lib {i}" for i in range(300)])
+        there, rename = {"old/lib.py": lib}, [("old/lib.py", "new/lib.py")]
+        gh.put(BASE1, there)
+        # The first version moves the file. The second one keeps it and adds the copy.
+        gh.put(SHA, {"old/lib.py": None, "new/lib.py": lib})
+        gh.comparison(BASE1, SHA, renames=rename)
+        self.assertEqual(self.rebase(self.old, base=there, head={"new/lib.py": lib}), 300)
+        # The first version keeps the file and adds a copy. The second one moves the file.
+        gh.put(SHA, {"old/lib.py": lib, "new/lib.py": lib})
+        gh.comparison(BASE1, SHA)
+        head = {"old/lib.py": None, "new/lib.py": lib}
+        self.assertEqual(self.rebase(self.old, base=there, head=head, renames=rename), 300)
+
+    MANY = {"status": "ahead", "files": [{"filename": f"f{i}.py", "status": "modified"}
+                                         for i in range(ppr.COMPARE_FILE_LIMIT)]}
+
+    def test_unknown_base_renames_give_no_count_for_a_file_that_left_its_path(self):
+        gh, many = self.gh, self.MANY
+        count = lambda: ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
+        # The list of what the base branch changed is cut off. Each file of the change is in both versions.
+        below = self.BELOW[:300] + ["base added"] + self.BELOW[300:]
+        self.rebase(self.old[:302] + ["base added"] + self.old[302:], below)
+        gh.compare[(BASE1, BASE2)] = many
+        self.assertEqual(count(), 0)
+        # The base branch renamed a file that the change edits: the two names cannot be paired.
+        lib = [f"lib {i}" for i in range(300)]
+        edited = self.text(lib[:5] + [f"new {i}" for i in range(250)] + lib[5:])
+        gh.put(BASE1, {"old/lib.py": self.text(lib)})
+        gh.put(SHA, {"old/lib.py": edited})
+        gh.comparison(BASE1, SHA)
+        self.rebase(self.old, base={"new/lib.py": self.text(lib)}, head={"new/lib.py": edited},
+                    base_renames=[("old/lib.py", "new/lib.py")])
+        self.assertEqual(count(), 0)
+        gh.compare[(BASE1, BASE2)] = many
+        self.assertIsNone(count())
+
+    def test_a_file_that_is_back_is_not_lost_when_base_renames_are_unknown(self):
+        gh = self.gh
+        lib = self.text([f"lib {i}" for i in range(300)])
+        count = lambda: ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
+        # The first version removes a file. The base branch renames it, and the second version keeps it.
+        gh.put(BASE1, {"old/lib.py": lib})
+        gh.put(SHA, {"old/lib.py": None})
+        gh.comparison(BASE1, SHA)
+        self.assertEqual(self.rebase(self.old, base={"new/lib.py": lib},
+                                     base_renames=[("old/lib.py", "new/lib.py")]), 300)
+        # The list of what the base branch changed is cut off: the file cannot be followed to the new base.
+        gh.compare[(BASE1, BASE2)] = self.MANY
+        self.assertIsNone(count())
+        # A file that is still at its path in the new base is followed without that list. The first
+        # version adds a line to src/same.py and the second one does not.
+        gh.put(BASE1, {"old/lib.py": None})
+        gh.put(SHA, {"old/lib.py": None})
+        gh.comparison(BASE1, SHA)
+        self.rebase(self.old, head={"src/same.py": "one\n"})
+        gh.compare[(BASE1, BASE2)] = self.MANY
+        self.assertEqual(count(), 1)
+
     def test_a_base_change_that_the_new_version_dropped_counts(self):
         # The new base added a line to the file. The new version has the file as it was before the rebase.
         below = self.BELOW[:300] + ["base added"] + self.BELOW[300:]
@@ -2005,6 +2128,156 @@ class TestRewrittenHistory(Base):
         self.gh.compare[(SHA, SHA2)] = {"status": "ahead", "files": [
             {"filename": "src/app.py", "additions": 30, "deletions": 4}]}
         self.assertEqual(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), 34)
+
+
+class TestRewrittenHistoryAtRandom(unittest.TestCase):
+    """Random changes on a base branch that moved. The change and the base branch edit, rename and remove
+    files. The author then edits, renames, removes, copies and brings back files in the new version. The
+    count is never below the number of lines by which the new version differs from the rebase alone."""
+
+    STEPS = ["edit", "remove", "add", "copy", "bring back", "rename", "rename and edit", "rename an added file",
+             "remove an added file", "copy becomes rename", "rename becomes removal", "rename becomes copy",
+             "rename to another name", "rename undone", "other file at the old name"]
+
+    def case(self, rng, steps, cut):
+        """One case: the count, the lines by which the new version differs from the rebase alone, the
+        lines of those that a right count can leave out, and the steps of the author."""
+        names = [f"f{i}.py" for i in range(6)]
+        base = {n: [f"{n} line {j}" for j in range(30)] for n in names}
+        # The change: what it does to each file of the base, and the files that it adds.
+        fate = {n: rng.choice(["same", "same", "edit", "rename", "rename and edit", "remove"]) for n in names}
+        added = {}
+        for i in range(rng.randint(0, 2)):
+            copy = list(base[rng.choice(names)])
+            added[f"new{i}.py"] = copy if rng.random() < 0.5 else [f"new{i} line {j}" for j in range(25)]
+
+        def change(tree, moved):
+            """The change on a tree of the base branch. `moved`: where the base branch put a file."""
+            out, renames = {p: list(c) for p, c in tree.items()}, []
+            for n in names:
+                p = moved.get(n, n)
+                if p not in out:
+                    continue
+                if "edit" in fate[n]:
+                    out[p][3] = "by the change"
+                if "rename" in fate[n]:
+                    out["r_" + n] = out.pop(p)
+                    renames.append((p, "r_" + n))
+                if fate[n] == "remove":
+                    del out[p]
+            out.update({p: list(c) for p, c in added.items()})
+            return out, renames
+
+        old_head, old_renames = change(base, {})
+        # The base branch: it edits a file away from the change's line or renames it. It removes only a
+        # file that the change left alone.
+        new_base, base_renames = {p: list(c) for p, c in base.items()}, []
+        for n in names:
+            op = rng.choice(["same", "same", "edit", "rename", "remove"])
+            if op == "edit":
+                new_base[n].insert(20, "by the base")
+            elif op == "rename":
+                new_base["b_" + n] = new_base.pop(n)
+                base_renames.append((n, "b_" + n))
+            elif op == "remove" and fate[n] == "same":
+                del new_base[n]
+        if rng.random() < 0.3:
+            new_base["upstream.py"] = ["up"] * 10
+        rebased, renames = change(new_base, dict(base_renames))
+        head = {p: list(c) for p, c in rebased.items()}
+
+        # The author's steps. `renames` is what GitHub reports as renamed between the new base and head.
+        done = []
+        for uid in range(1, steps + 1):
+            step = rng.choice(self.STEPS)
+            files, sources = sorted(head), {s for s, _ in renames}
+            own = [p for p in sorted(added) if p in head]
+            as_base = [p for p in files if p not in sources and head[p] == new_base.get(p)]
+            gone = [p for p in (dict(base_renames).get(n, n) for n in names if fate[n] == "remove")
+                    if p in new_base and p not in head]
+            if step == "edit" and files:
+                head[rng.choice(files)].append(f"by the author {uid}")
+            elif step == "remove" and files:
+                p = rng.choice(files)
+                del head[p]
+                renames = [(s, d) for s, d in renames if d != p]
+            elif step == "add":
+                head[f"author{uid}.py"] = [f"author {uid} line {j}" for j in range(12)]
+            elif step == "copy" and files:
+                head[f"copy{uid}.py"] = list(head[rng.choice(files)])
+            elif step == "bring back" and gone:
+                head[gone[0]] = list(new_base[gone[0]])
+            elif step in ("rename", "rename and edit") and as_base:
+                p = rng.choice(as_base)
+                head[f"a{uid}_{p}"] = head.pop(p) + ([f"by the author {uid}"] if "edit" in step else [])
+                renames.append((p, f"a{uid}_{p}"))
+            elif step == "rename an added file" and own:
+                p = rng.choice(own)
+                head[f"moved{uid}_{p}"] = head.pop(p)
+                renames = [(s, f"moved{uid}_{p}" if d == p else d) for s, d in renames]
+            elif step == "remove an added file" and own:
+                p = rng.choice(own)
+                del head[p]
+                renames = [(s, d) for s, d in renames if d != p]
+            elif step == "copy becomes rename":
+                # A file that the change adds has the content of a file of the base: that file goes.
+                pair = next(((q, p) for p in own for q in as_base
+                             if head[q] == head[p] and p not in {d for _, d in renames}), None)
+                if pair is None:
+                    continue
+                del head[pair[0]]
+                renames.append(pair)
+            elif step.startswith(("rename ", "other file")) and renames:
+                s, d = rng.choice(renames)
+                renames.remove((s, d))
+                if step == "rename becomes removal":
+                    del head[d]
+                elif step == "rename becomes copy":
+                    head[s] = list(new_base[s])
+                elif step == "rename to another name":
+                    head[f"z{uid}_{s}"] = head.pop(d)
+                    renames.append((s, f"z{uid}_{s}"))
+                elif step == "rename undone":
+                    head[s] = head.pop(d)
+                else:
+                    head[s] = [f"other {uid} line {j}" for j in range(20)]
+            else:
+                continue
+            done.append(step)
+
+        gh = FakeGitHub()
+        for commit, tree in ((BASE1, base), (SHA, old_head), (BASE2, new_base), (SHA2, head)):
+            gh.put(commit, {p: "\n".join(c) + "\n" for p, c in tree.items()})
+        gh.comparison(BASE1, SHA, renames=old_renames)
+        gh.comparison(BASE2, SHA2, renames=renames)
+        gh.comparison(BASE1, BASE2, renames=base_renames)
+        if cut:                                                         # GitHub's list of the base's changes is cut off
+            gh.compare[(BASE1, BASE2)]["files"] = [{"filename": f"other{i}.py", "status": "modified"}
+                                                   for i in range(ppr.COMPARE_FILE_LIMIT)]
+        gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": []}
+        count = ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
+        # A rename moves no line, so the lines of all files together are compared.
+        was, now = (collections.Counter(line for c in tree.values() for line in c) for tree in (rebased, head))
+        differ = sum(((was - now) + (now - was)).values())
+        # The replay keeps the base's new line in a file that the change removes. When the author brings
+        # that file back, the line was there already and does not count.
+        kept = sum(fate[n] == "remove" and new_base.get(n) not in (None, base[n]) for n in names)
+        return count, differ, kept, done
+
+    def test_the_count_is_never_below_what_the_author_changed(self):
+        rng = random.Random(20)
+        counted = 0
+        for i in range(3000):
+            steps, cut = rng.randint(1, 3), rng.random() < 0.5
+            count, differ, kept, done = self.case(rng, steps, cut)
+            about = f"case {i}: {done}, the list of the base's changes is {'cut off' if cut else 'complete'}"
+            if count is None:
+                self.assertTrue(cut, about)                             # a complete list always gives a count
+                continue
+            counted += 1
+            self.assertGreaterEqual(count + kept, differ, about)
+            self.assertTrue(count or not differ, about)
+        self.assertGreater(counted, 2000)
 
 
 class TestLocalLoop(Base):

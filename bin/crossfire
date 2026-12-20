@@ -426,12 +426,14 @@ def fit_details(blocks: dict[str, str], room: int) -> dict[str, str]:
     for n, fid in enumerate(sorted(out, key=lambda i: (len(out[i]), i))):
         share = room // (len(out) - n) - frame
         if len(out[fid]) > share:
-            keep = share - len(DETAILS_CUT) - len("\n  ```")
-            text = out[fid][:max(keep, 0)]
-            text = text[:text.rfind("\n")] if "\n" in text else text
+            text = out[fid][:max(share - len(DETAILS_CUT) - len("\n  ```"), 0)]
+            # End at a line or at a word, if that is near: a long paragraph is not given up for it.
+            near = len(text) * 3 // 4
+            at = text.rfind("\n") if text.rfind("\n") >= near else text.rfind(" ")
+            text = (text[:at] if at >= near else text).rstrip()
             if text.count("```") % 2:
                 text += "\n  ```"              # the cut was inside a code block: close it
-            out[fid] = text.rstrip() + DETAILS_CUT if keep >= DETAILS_MIN else ""
+            out[fid] = text + DETAILS_CUT if len(text) >= DETAILS_MIN else ""
         if out[fid]:
             room -= len(out[fid]) + frame
     return out
@@ -1037,7 +1039,7 @@ query($owner:String!,$name:String!,$number:Int!,$after:String){
       reviewThreads(first:100,after:$after){
         pageInfo{hasNextPage endCursor}
         nodes{id isResolved isOutdated path line
-          comments(first:1){nodes{databaseId url body author{login}}}}
+          comments(first:1){nodes{databaseId url body state author{login}}}}
       }
     }
   }
@@ -1051,7 +1053,10 @@ mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id isResolv
 
 
 def finding_threads(client: Client, owner: str, repo: str, pr: int) -> dict[str, dict]:
-    """Map finding id -> thread info, from review threads whose first comment has a marker."""
+    """Map finding id -> thread info, from review threads whose first comment has a marker.
+
+    The comments of a pending review are left out: only their author sees them, so a link to one leads
+    nowhere for other readers, and they go away when the pending review is deleted."""
     out: dict[str, dict] = {}
     after = None
     for _ in range(50):
@@ -1060,7 +1065,7 @@ def finding_threads(client: Client, owner: str, repo: str, pr: int) -> dict[str,
         threads = pr_node.get("reviewThreads") or {}
         for t in threads.get("nodes") or []:
             first = ((t.get("comments") or {}).get("nodes") or [None])[0]
-            if not first:
+            if not first or first.get("state") == "PENDING":
                 continue
             fid = parse_finding_marker(first.get("body"))
             if not fid:
@@ -1334,7 +1339,7 @@ def base_moves(gh: Client, base: str, mb_a: str, mb_b: str) -> tuple[dict[str, s
 
 
 def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
-                    texts: dict[str, list[str]] | None = None) -> int:
+                    texts: dict[str, list[str]] | None = None) -> int | None:
     """Lines by which two versions of one change differ when history was rewritten between them (a
     rebase, an amended commit). `old` and `new` are GitHub's comparisons of each version with its base.
 
@@ -1343,7 +1348,8 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     which the new version differs from that result are counted: what the author added, removed, changed
     or moved. A file is followed across a rename, by the base branch or by either version of the change,
     so a rename alone counts no line. A file that cannot be read or compared within the limits counts
-    every line of both diffs. `texts` keeps the file versions that were read, by blob id."""
+    every line of both diffs. None: a file cannot be followed from the old base to the new one.
+    `texts` keeps the file versions that were read, by blob id."""
     texts = {} if texts is None else texts
     sides = [[f for f in counted(c.get("files")) if f.get("filename")] for c in (old, new)]
     mb_a, mb_b = ((c.get("merge_base_commit") or {}).get("sha") for c in (old, new))
@@ -1354,37 +1360,34 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
 
     # One entry per file: what the old version and the new version did to it. A file that is in both
     # bases is known by its path in the new base, a file that the change adds by its own path.
-    total = 0
     pairs: dict[tuple[str, str], list[dict | None]] = {}
     for side, renames in ((0, moved), (1, {})):
         for f in sides[side]:
             at = base_path(f)
             pair = pairs.setdefault(("+", f["filename"]) if at is None else ("=", renames.get(at, at)), [None, None])
-            if pair[side] is None:
-                pair[side] = f
-            else:
-                total += file_lines(f)          # a second file on one path of the base: counted in full
-    # A file that only one version lists can still be the file that the other version lists under another
-    # key: both have it at the same path, or the change added it and then renamed it without an edit.
-    lone = {key: pair[1] for key, pair in pairs.items() if pair[0] is None}
+            if pair[side] is not None:
+                return None                     # two files of one version on one path of the base
+            pair[side] = f
+    # A file that the change adds can have another name in the other version: the same content pairs them.
+    lone = {key: pair[1] for key, pair in pairs.items() if key[0] == "+" and pair[0] is None}
     for key, pair in list(pairs.items()):
-        if pair[1] is not None or key not in pairs:
-            continue
-        for other, f in lone.items():
-            if head_path(f) and (head_path(f) == head_path(pair[0]) or (
-                    key[0] == other[0] == "+" and f.get("sha") and f.get("sha") == pair[0].get("sha"))):
-                pair[1] = f
-                del pairs[other], lone[other]
-                break
+        if key[0] == "+" and pair[1] is None:
+            other = next((k for k, f in lone.items() if f.get("sha") and f.get("sha") == pair[0].get("sha")), None)
+            if other is not None:
+                pair[1] = lone.pop(other)
+                del pairs[other]
+    heads = [{head_path(f) for f in side} for side in sides]
 
     def paths(o: dict | None, n: dict | None) -> list[str | None]:
         """The file at the old base, the old head, the new base and the new head. A version that does
-        not list the file left it as its base has it."""
+        not list the file left it as its base has it, unless it has another file at that path."""
         pa, na, pb, nb = (o and base_path(o), o and head_path(o), n and base_path(n), n and head_path(n))
         if o is None:
-            pa = na = unmoved.get(pb, pb) if pb else nb
+            pa = unmoved.get(pb, pb) if pb else nb
+            na = None if pa in heads[0] else pa
         if n is None:
-            pb = nb = moved.get(pa, pa) if pa else na
+            pb = moved.get(pa, pa) if pa else na
+            nb = None if pb in heads[1] else pb
         return [pa, na, pb, nb]
 
     def in_full(o: dict | None, n: dict | None) -> int:
@@ -1394,13 +1397,14 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     for key in sorted(pairs):
         o, n = pairs[key]
         where = paths(o, n)
-        # The same content in both versions is no change, unless the base branch changed the file too:
-        # then the new version dropped what the base branch did.
-        if (o and n and o.get("sha") and o.get("sha") == n.get("sha") and touched is not None
-                and not {where[0], where[2]} & touched):
+        # The same content at both heads is no change, unless the base branch changed the file too:
+        # then the new version dropped what the base branch did. (The id of a removed file is the id
+        # of the content that went, so it says nothing about a head.)
+        if (o and n and head_path(o) and head_path(n) and o.get("sha") and o.get("sha") == n.get("sha")
+                and touched is not None and not {where[0], where[2]} & touched):
             continue
         files.append((o, n, where))
-    total += sum(in_full(o, n) for o, n, _ in files[CONTENT_FILE_LIMIT:])
+    total = sum(in_full(o, n) for o, n, _ in files[CONTENT_FILE_LIMIT:])
     files = files[:CONTENT_FILE_LIMIT]
     commits = [mb_a, a, mb_b, b]
     exprs = [f"{c}:{p}" for _, _, where in files for c, p in zip(commits, where) if p]
@@ -1413,9 +1417,14 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     # Per file: its blob at the old base, the old head, the new base and the new head ({}: no file there).
     answers = iter(found[4:])
     blobs = []
-    for _, _, where in files:
+    for o, n, where in files:
         four = [next(answers) if p else {} for p in where]
         blobs.append([v if v.get("__typename") == "Blob" else {} for v in four])
+        if touched is None and o and n is None and base_path(o) and not blobs[-1][2]:
+            # What the base branch renamed is not known, and a file of the old base that only the old
+            # version lists is not at its path in the new base. The base branch removed it or renamed
+            # it, and under another name the new version can have it: no count is given.
+            return None
 
     def needed(o: dict | None, n: dict | None, four: list[dict]) -> list[dict]:
         """The versions to read for this file: none if neither the change nor its base differs."""
@@ -2243,14 +2252,12 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     for r in [r for r in reviews if r.get("state") == "PENDING"]:
         if r is existing_review and event != "APPROVE":
             continue
-        why = NOT_OWN
-        if parse_review_marker(r.get("body")) and own_draft(
-                r, gh.paginate(f"{base}/pulls/{args.pr}/reviews/{r['id']}/comments"), auth):
-            why = delete_draft(gh, base, args.pr, r)
-            if why is None:
-                reviews.remove(r)
-                existing_review = None if r is existing_review else existing_review
-                continue
+        why = delete_draft(gh, base, args.pr, r, auth) if parse_review_marker(r.get("body")) else NOT_OWN
+        if why is None:
+            reviews.remove(r)
+            existing_review = None if r is existing_review else existing_review
+            continue
+        if why != NOT_OWN:
             warnings.append(f"a pending review of an earlier round is still on the PR: {why}")
         left.append(f"review {r.get('id')}: {why}")
     review_url = existing_review.get("html_url") if existing_review else None
@@ -2347,7 +2354,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
                 links[fid] = c["html_url"]
                 inline.add(fid)
         res, published = None, False
-        if existing_review is not None and not own_draft(pending, comments, auth):
+        if not own_draft(pending, comments, auth):
             # The developer wrote in this pending review: crossfire neither publishes nor deletes it.
             warnings.append(f"the pending review of this round stays as it is ({NOT_OWN}); the findings are"
                             f" on the card only. {DRAFT_HELP[0].upper()}{DRAFT_HELP[1:]}.")
@@ -2363,7 +2370,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
                 # GitHub will not publish this review. Left pending, it would be found by every later run and
                 # refused again, so it is deleted, and the round is posted as a card with its findings in full.
                 warnings.append(f"review refused ({e.api_message}); the findings are on the card only")
-                why = delete_draft(gh, base, args.pr, pending)
+                why = delete_draft(gh, base, args.pr, pending, auth)
                 if why:
                     warnings.append(f"the pending review is still on the PR: {why}. {DRAFT_HELP[0].upper()}{DRAFT_HELP[1:]}.")
         if not published:
@@ -2441,9 +2448,13 @@ def own_draft(review: dict, comments: list[dict], auth: Auth) -> bool:
             and draft_marker(c.get("body") for c in comments) in body)
 
 
-def delete_draft(gh: Client, base: str, pr: int, review: dict) -> str | None:
-    """Delete a pending review. Returns why it is still there, or None if it is gone."""
+def delete_draft(gh: Client, base: str, pr: int, review: dict, auth: Auth) -> str | None:
+    """Delete a pending review if crossfire wrote all of it, as its comments are now. Returns why it
+    is still there, or None if it is gone."""
     try:
+        if auth.mode != "app" and not own_draft(
+                review, gh.paginate(f"{base}/pulls/{pr}/reviews/{review['id']}/comments"), auth):
+            return NOT_OWN
         gh.request("DELETE", f"{base}/pulls/{pr}/reviews/{review['id']}")
     except CliError as e:
         return f"GitHub did not delete it ({e})"

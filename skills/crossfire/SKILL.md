@@ -118,10 +118,9 @@ The score is computed from the open findings, never chosen by a model:
 
 - **Fix rounds** continue while a P0 or P1 is open (score 1-3).
 - When only P2s are left (score 4), fix them and run a **P2 confirmation
-  round** (step 5). It checks only that the P2 fixes work. When it confirms
-  every fix and finds nothing else, the score is 5. When it leaves a finding
-  open or finds a new one, fix that and confirm again; after 2
-  [`confirmation_rounds`] such rounds a rethink is due.
+  round**. It checks only that the P2 fixes work. When it confirms every fix
+  and finds nothing else, the score is 5. Step 5 ("P2 confirmation round")
+  says what follows a fix that it does not confirm and a new finding.
 - **Approval needs 5/5.** The bot approves only a round with no open findings,
   and the approval is that round's score comment.
 - **Approval also needs coverage.** Every round 1 reviewer must have reviewed
@@ -247,8 +246,10 @@ do. The user is told, not asked.
   In PR mode, file a GitHub issue for each follow-up before the merge: id,
   severity, what goes wrong for users, file:line, and a link to its review
   thread. A finding that has no thread (the card marks it "outside the diff"
-  or "inline comment refused") gets a link to the score card that lists it,
-  and its details go in the issue. Link the issues in the PR body and the
+  or "inline comment refused") gets a link to the score card that lists it.
+  A finding that is on no card (you did not mirror it: a bug in code that the
+  change does not use) gets a link to the PR and the reviewed commit. In both
+  cases its details go in the issue. Link the issues in the PR body and the
   report. A follow-up with no issue is lost after the merge.
   **A follow-up is still your work.** When this change is done, fix each
   follow-up yourself in its own change, without a new request, if you have

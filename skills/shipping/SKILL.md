@@ -88,9 +88,10 @@ bypassing a harness approval prompt.
      before it when both change the same code. Take it to "ready to merge".
      Merge and release nothing.
 
-   Start its brief with the issue, the finding's id and its review thread (the
-   score card that lists it, if it has no thread), and with the rethink card
-   if a rethink moved the finding. In that PR the finding is fixed: the same
+   Start its brief with the issue, the finding's id and its review thread (if
+   it has no thread: the score card that lists it, or else the PR and the
+   reviewed commit that the issue names), and with the rethink card if a
+   rethink moved the finding. In that PR the finding is fixed: the same
    finding is not moved to a follow-up a second time. If its review cannot end
    (a rethink's verdict is `stop`, or every fix narrows a requirement), leave
    that PR open and say so in the report.

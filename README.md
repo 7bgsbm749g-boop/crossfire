@@ -76,8 +76,8 @@ next step (see [Roadmap](#roadmap)).
    threads resolved.
 5. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
    on the code that changed. When only P2s are left, a confirmation round
-   checks the P2 fixes. If it leaves one open or finds something new, that is
-   fixed and confirmed again; after two such rounds the strategists step in.
+   checks the P2 fixes. A finding that is open after it is fixed too: the
+   [`round` command](#round) says which round follows.
 6. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
@@ -383,19 +383,35 @@ author added, removed, changed or moved. So a rebase alone counts as zero
 changed lines, and a block that moved to another place counts as removed
 lines and added lines, as in a normal diff. A file is followed across a
 rename, by the base branch or by either version of the change, so a rename
-alone counts no line. (A file that the change adds, and that a later version
-both renames and edits, counts in full.) Where the new base and the change
-both changed the same lines, the replay keeps the lines of both, so a
-conflict that the author resolved counts a few lines, and a line of the base
-branch that the new version dropped counts too. Lines are counted as Git
-counts them. The count can still differ from `git diff --numstat` by a few
-lines, because the two can pair the lines of a changed block in different
-ways. A file that cannot be
-compared counts every line of both of its diffs: a binary file, a version
-above 1 MB, a file too long to compare line by line, each file after the
-first 200, or no answer from GitHub. When any comparison lists 300 files or
-more, the list can be cut off and the count is unknown: an unknown count is a
-gap.
+alone counts no line. A file that one version renames and the other removes
+or copies counts as the removed or added file. Lines are counted as Git
+counts them.
+
+GitHub's data does not decide every case. In each of these the command
+counts too much or gives no count, and never too little:
+
+- **A conflict that the author resolved.** Where the new base and the change
+  both changed the same lines, the replay keeps the lines of both. So a
+  resolved conflict counts a few lines, a line of the base branch that the
+  new version dropped counts, and so do the lines that the base branch added
+  to a file that the change removes.
+- **A rename that GitHub does not report as one,** and a file that the change
+  adds and that a later version both renames and edits. The file counts in
+  full, as a removed file and an added file.
+- **The lines of a changed block.** The count can differ from
+  `git diff --numstat` by a few lines, because the two can pair the lines of
+  a changed block in different ways.
+- **A file that cannot be compared** counts every line of both of its diffs:
+  a binary file, a version above 1 MB, a file too long to compare line by
+  line, each file after the first 200, or no answer from GitHub.
+- **A list of files that is cut off.** When a comparison of a version with
+  its base lists 300 files or more, the count is unknown: an unknown count is
+  a gap.
+- **Renames by the base branch that are not known.** The list of what the
+  base branch changed between the two bases can be cut off or missing. The
+  count is then unknown when a file of the old base that only the old version
+  lists is not at its path in the new base: the base branch removed it or
+  renamed it, and the command cannot tell which.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
@@ -407,10 +423,12 @@ Every result also has `loop`: the open P0/P1 count of each round
 - the round lists only `--confirmers`, and the round before it left a P0/P1
   open. That makes it a fix round, and its reviewers go in `--reviewers`.
 
-A confirmation round checks named fixes. If it has a new finding all the
-same, the finding goes on the card: after a P0/P1 the next round is a fix
-round, and a P2 is fixed and confirmed in the next confirmation round. Each
-confirmation round that leaves a finding open counts toward the rethink.
+A confirmation round checks named fixes. A fix that it does not confirm
+stays open, and a new finding that it has all the same goes on the card.
+After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
+the next confirmation round. Each confirmation round that leaves a finding
+open counts toward the rethink: after two such rounds the strategists step
+in.
 
 If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
@@ -422,7 +440,12 @@ deletion fails, the next run deletes it before it posts a review. With your
 own account (the `gh` fallback) a pending review is also where you draft your
 own comments. So there the command publishes or deletes a pending review only
 when all of its text is the command's own, and leaves it as it is otherwise,
-with a warning that says what to do. A card that is too long for one GitHub
+with a warning that says what to do. It reads the review again just before it
+deletes it. GitHub has no request that changes a review only if nobody wrote
+in it, so a comment that you add in the moment after that read is deleted or
+published with the review. A comment of a pending review is never
+linked from a card, because only its author can read it: the card carries
+that finding in full. A card that is too long for one GitHub
 comment (65,536 characters) keeps as much of each finding's details as fits,
 and marks each cut.
 
