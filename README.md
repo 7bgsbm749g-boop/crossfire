@@ -79,10 +79,13 @@ next step (see [Roadmap](#roadmap)).
 7. **Rethink.** The command watches the loop. It can stop converging: three
    rounds in a row do not bring the open P0/P1 count down, confirmation rounds
    keep finding new things, or a P0/P1 is still open after four rounds. Then
-   the next round is refused until a **strategist** has studied every round
-   and decided: continue, change the approach, merge with follow-ups, or stop.
-   The strategist is your strongest model, with a fresh context. The agent
-   acts on the verdict and tells you. It asks you only when the plan takes
+   the next round is refused until two **strategists** have studied every
+   round and decided: continue, change the approach, merge with follow-ups, or
+   stop. The strategists are your strongest models, from different companies,
+   each with a fresh context. If they do not agree, each one gets the other's
+   reply and they debate, until they agree, find a joint plan, or both say
+   that they cannot agree. The agent acts on an agreed verdict and tells you.
+   It asks you only when the strategists cannot agree, when the plan takes
    away something you asked for, when a merge would leave a P0/P1 open, or
    when two rethinks did not end the loop.
 8. **Done** at 5/5 (the bot approves), or at a rethink's verdict.
@@ -206,13 +209,15 @@ agent uses the first one that works in its harness.
 can read the repo, run `git diff`, and is kept **read-only** (a sandbox or a
 tool allowlist): reviewers must never edit your code.
 
-**Strategist** (`strategist`, default `null`): the model that does a rethink
-when a loop stops converging. It takes `name`, `effort` and the same runners
-as a reviewer. Use your strongest model at its highest effort, for example
-`{"name": "Claude Fable 5.2", "effort": "xhigh", "t3": {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": {"effort": "xhigh"}}}`.
-With none set, the agent picks the strongest model it can reach. The
-strategist measures designs against your real data, so a `command` runner must
-let it run scripts and write in a scratch folder. It must not edit the repo.
+**Strategists** (`strategists`, default `[]`): the models that do a rethink
+when a loop stops converging. Each entry takes `name`, `effort` and the same
+runners as a reviewer. Use two strong models from different companies at their
+highest effort, as in [`examples/config.json`](examples/config.json): they
+work alone first, and their verdict counts when they agree. If they do not,
+they debate for at most `debate_rounds` exchanges. With one entry, that one
+decides. With none, the agent picks the two strongest models it can reach. A
+strategist measures designs against your real data, so its runner must let it
+run scripts. It must not edit the repo.
 
 **Limits** (`limits`)
 
@@ -225,6 +230,7 @@ let it run scripts and write in a scratch folder. It must not edit the repo.
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
 | `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. Also: rounds that may bring new findings after a round with no P0/P1 before a rethink is due. |
 | `rethinks` | 2 | Rethinks on one change before the agent stops and asks you. |
+| `debate_rounds` | 3 | Exchanges in a debate between strategists that do not agree, before the agent asks you. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
 `record_dir` (default `null`): a folder for one JSON record per reviewed PR
@@ -393,7 +399,7 @@ the result has the same `loop`, and the same two refusals apply.
 
 ```sh
 crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 \
-  --head SHA --by "Claude Fable 5.2 (xhigh)" --input rethink.json
+  --head SHA --by "Claude Fable 5.2 (xhigh), GPT-6.3 Astra (xhigh)" --input rethink.json
 ```
 
 ```json
@@ -403,12 +409,17 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
   "plan": "Match one clear candidate or ask the user. Delete the tie-break rules added in rounds 2-4.",
   "stop_rule": "One fix round with the whole panel, then one confirmation round.",
   "narrows": "",
-  "report": "/path/to/report.md"
+  "report": "/path/to/report.md",
+  "agreement": "agreed-after-debate"
 }
 ```
 
-Records the strategist's verdict on a loop: `continue`, `change-approach`,
-`merge-with-follow-ups` or `stop`. `diagnosis` and `plan` are required. It
+Records the strategists' verdict on a loop: `continue`, `change-approach`,
+`merge-with-follow-ups` or `stop`. `diagnosis` and `plan` are required.
+`agreement` (optional) says how they came to it: `agreed`,
+`agreed-after-debate` or `not-agreed`. With `not-agreed` the verdict is your
+decision, and `"positions": [{"by": "…", "position": "…"}, …]` must give the
+final position of each strategist; the card lists them. It
 posts a rethink card on the PR (why the rethink ran, the verdict, the
 diagnosis, the plan, how the review ends), adds the rethink to the review
 record, and lets the next round through. The counts that made the rethink due

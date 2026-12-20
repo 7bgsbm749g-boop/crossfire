@@ -1,7 +1,7 @@
 {
   "$comment": "Built-in defaults. Do not edit: override them in ~/.config/crossfire/config.json (yours) or .crossfire.json (one repo). See examples/config.json.",
   "reviewers": [],
-  "strategist": null,
+  "strategists": [],
   "limits": {
     "sensitive_lines": 400,
     "new_change_lines": 200,
@@ -10,6 +10,7 @@
     "same_weakness": 2,
     "confirmation_rounds": 2,
     "rethinks": 2,
+    "debate_rounds": 3,
     "review_minutes": 30
   },
   "record_dir": null

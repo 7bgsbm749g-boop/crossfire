@@ -27,7 +27,7 @@ prints JSON; check it. It can fail in two ways:
   the severities to get a round accepted, and do not skip the mirror.
 
 **Config.** At the start, run `crossfire config --repo-dir <repo under review>`.
-It prints the reviewers, the strategist and the limits: built-in defaults, then
+It prints the reviewers, the strategists and the limits: built-in defaults, then
 the user's `~/.config/crossfire/config.json`, then the repo's
 `.crossfire.json`. The limits below name their config key in brackets.
 
@@ -164,8 +164,8 @@ A review loop goes wrong in a few known ways: each fix brings the next finding,
 confirmation rounds keep finding new things, or the fixes grow larger than the
 change. The implementer inside the loop is the last to see it, and the user
 cannot judge it from a question. So the command watches the loop, and a
-**rethink** by a strong model with a fresh context decides what to do. The
-user is told, not asked.
+**rethink** by two strong models, each with a fresh context, decides what to
+do. The user is told, not asked.
 
 - **Stable findings.** A finding keeps its id and severity unless its code
   changed or the reviewer gives new evidence. Reviewers must not re-rate
@@ -232,26 +232,32 @@ user is told, not asked.
 
 ## Rethink
 
-A rethink is one review of the whole loop by a **strategist**: a strong model
-with a fresh context that made none of the fixes and none of the reviews. It
-answers: is the loop converging, is the approach right, and how does the
-review end. You then act on its verdict without asking the user.
+A rethink is one study of the whole loop by two **strategists**: strong models
+from different companies, each with a fresh context, that made none of the
+fixes and none of the reviews. Each one answers: is the loop converging, is
+the approach right, and how does the review end. If they agree, you act on
+their verdict without asking the user. If they do not agree, they debate.
 
 **When.** As soon as a reason in "A rethink, not a question" holds: before the
 next fix, not after one more try. Reviews that already run may finish.
 
-**Who.** The config's `strategist`, with its own model and settings. With none
-configured, or if it cannot run: the strongest model available, at its highest
+**Who.** Every entry of the config's `strategists`, each with its own model and
+settings. Start them at the same time, with the same brief and a scratch
+folder each. Neither sees the other's reply. With none configured: the two
+strongest models available, from different companies, at their highest
 reasoning effort; if there is a choice, not your own model and not the model
-whose findings make the loop. Start it with the runners of step 2. For `t3`: `delegate_task` with
-the `t3` object as `target`, `role: "research"`, `mode: "async"`. If no
-strategist can run, say so and ask the user the brief's four questions.
+whose findings make the loop. Start them with the runners of step 2. For `t3`:
+`delegate_task` with the `t3` object as `target`, `role: "research"`,
+`mode: "async"`; keep each task's thread id for the debate. A strategist that
+does not start has failed (step 2). If only one can run, its verdict stands:
+say so on the card and to the user. If none can run, ask the user the brief's
+four questions.
 
-**Material.** The strategist reads the loop's evidence folder (step 3): every
+**Material.** The strategists read the loop's evidence folder (step 3): every
 round's raw reviewer replies, briefs and ledgers, and every test or probe you
 ran on a finding. In PR mode, add the output of `crossfire status`. Do not
-summarise the rounds for it: a summary carries your view of the loop, and your
-view is what it checks.
+summarise the rounds for them: a summary carries your view of the loop, and
+your view is what they check.
 
 **Brief.**
 ```
@@ -297,8 +303,41 @@ with the ratings as one table, and end with only this JSON:
  "report":"<path of report.md>"}
 ```
 
-**Act on the verdict.** It binds you. If you have evidence that a claim in it
-is wrong, send it to the strategist once, in the same conversation; it decides.
+Save each whole reply in the evidence folder.
+
+**Compare.** The strategists **agree** when they give the same verdict and
+their plans lead to the same code and the same end of the review. A difference
+of wording or of detail is not a disagreement. If you are not sure, they do
+not agree. Do not pick a side, and do not mix the two plans yourself.
+
+**Debate** (only when they do not agree). Give each strategist the other's
+whole reply and report, unchanged and with nothing of your own, and these
+lines:
+```
+Another strategist studied the same loop and recommends something else.
+Its reply: <the whole reply>   Its report: <path>
+Check its claims against the files and the real data. Measure where you can.
+Reply with: what it has right that you missed; what you still hold, and the evidence; your position
+now. You may keep your plan, take its plan, or propose a joint plan that uses parts of both.
+Change your position only for evidence, never to end the debate.
+End with only the same JSON as before, with these keys added:
+ "agree": true|false   (is your position now the same as the other strategist's latest position?)
+ "open": "the evidence that would settle what is left; empty if nothing is left"
+ "final": true|false   (true if you see no way to agree)
+```
+Keep each strategist's context. In T3, send the lines to that strategist's own
+thread with `t3_thread_send` and wait for the reply. With a `command` or
+`native` runner, start it again with the brief, its own last reply and these
+lines. One exchange is one such message to each strategist, at the same time.
+After each exchange, compare again with the newest replies. The debate ends
+when:
+- both give the same verdict and plan, their first one or a new joint one:
+  they **agreed after a debate**;
+- both set `"final": true`, or 3 [`debate_rounds`] exchanges did not bring
+  agreement: they **did not agree**.
+
+**Act on the verdict.** An agreed verdict binds you. If you have evidence that
+a claim in it is wrong, send it to both strategists once; they decide.
 - `continue`: the findings are real, separate bugs. Run the next fix round.
 - `change-approach`: build the plan. Write its acceptance test first, if it
   names one. Delete what the plan replaces (code that fix rounds added). The
@@ -309,18 +348,28 @@ is wrong, send it to the strategist once, in the same conversation; it decides.
   decides.
 - `stop`: leave the change unmerged and report (step 6).
 
-**Record it.** Write the JSON to a file and run `crossfire rethink --repo
-OWNER/REPO --pr N --after-round K --head <sha> --by "<model (effort)>" --input
-<file>` (local mode: `--branch <branch>` in place of `--pr N`). It posts a
-rethink card on the PR, adds the rethink to the review record, and lets the
-next round through. Record every rethink, also one whose reason was yours to
-see.
+**No agreement.** The user decides. Ask ("Asking the user") with each
+strategist's final position in 2-3 lines and its strongest evidence, what both
+agree on, and the evidence that would settle the rest. The options are each
+strategist's plan, and to stop. Do not start a fix while you wait.
+
+**Record it.** Write the verdict JSON to a file, with `"agreement"`: `agreed`,
+`agreed-after-debate` or `not-agreed`. For `not-agreed`, the verdict is the
+user's decision, and `"positions": [{"by": "<model (effort)>", "position":
+"<its final verdict and plan, one line>"}, ...]` gives each side. Then run
+`crossfire rethink --repo OWNER/REPO --pr N --after-round K --head <sha> --by
+"<models with effort, or the user>" --input <file>` (local mode: `--branch
+<branch>` in place of `--pr N`). It posts a rethink card on the PR, adds the
+rethink to the review record, and lets the next round through. Record every
+rethink, also one whose reason was yours to see.
 
 **Tell the user.** Send 5-10 plain lines (in T3 with `send_to_user`): why the
-rethink ran, whether the loop converges, the options with their ratings, the
-verdict, and what you do now. Do not wait for an answer.
+rethink ran, whether the loop converges, whether the strategists agreed (at
+once, or after a debate, and what changed in it), the options with their
+ratings, the verdict, and what you do now. Do not wait for an answer.
 
 **Ask the user only when:**
+- the strategists did not agree after their debate;
 - the plan narrows a requirement (`narrows` is not empty). Show what users
   lose. Without a yes, use the best-rated option that keeps every requirement;
 - the verdict is `merge-with-follow-ups` and a P0/P1 is open;
@@ -345,7 +394,8 @@ This round: <n> new real bugs · <n> variants of earlier findings · <n> in an e
 Trend: <loop.trend from the round's result: P0/P1 per round: r1 <n>, r2 <n>, ...>
 Requirements: all kept / narrowed with the user's yes: <ids and what users lose>
 Converging on: <what the fixes are moving toward, one line>
-Rethink: not due / due, because <reason> / done after round <K> by <model>: <verdict>
+Rethink: not due / due, because <reason> / done after round <K> by <models>: <verdict>,
+  agreed / agreed after a debate / not agreed, the user decided
 Next: <what you do now, one line>
 ```
 
@@ -356,9 +406,9 @@ sense).
 ## Asking the user
 
 Crossfire asks rarely: a loop that does not end goes to a rethink, never to a
-question. The questions that remain (a disputed finding, a fix or a plan that
-narrows a requirement, a merge with a P0/P1 open, a coverage gap, a third
-rethink) use this format. The user often sees only the question dialog, much
+question. The questions that remain (a disputed finding, strategists that did
+not agree, a fix or a plan that narrows a requirement, a merge with a P0/P1
+open, a coverage gap, a third rethink) use this format. The user often sees only the question dialog, much
 later, without the conversation. The dialog alone must let them decide. Use
 the question tool (`AskUserQuestion` in Claude Code, `request_user_input` in
 Codex).
@@ -367,7 +417,8 @@ The question text, in this order:
 1. The PR link (or repo and branch), the round number and the score now:
    "<repo>#<N>, round <K>, score 3/5".
 2. Why you ask, in one line: the case from the list above. If a rethink ran,
-   add who did it, what it found and its verdict, in two lines.
+   add who did it, what they found, whether they agreed and the verdict, in
+   two or three lines.
 3. Each open finding: its id and severity, then what goes wrong for a user, as
    one full sentence (who does what, what happens). Not a compressed label.
 4. The question, asked to the user: "Which way do you want to finish?". Never
@@ -407,9 +458,10 @@ not, rewrite it.
 Example:
 ```
 akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because a merge with a P1
-open needs your yes. The rethink after round 6 (Claude Fable 5.2, xhigh) found
-that the real Windows test passes and that rounds 4-6 only found edge cases of
-earlier fixes. Its verdict: merge with follow-ups.
+open needs your yes. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
+Astra, both xhigh) found that the real Windows test passes and that rounds 4-6
+only found edge cases of earlier fixes. They agreed at once: merge with
+follow-ups.
 - F52 (P1): when a user reruns setup with the same path in other letter case,
   the broker restarts and the user must unlock the vault again.
 - F53 (P2): docs/windows.md gives a relay command that fails in Windows
@@ -802,8 +854,9 @@ it), every round 1 reviewer reviewed the final code (coverage), and you have no
 P0/P1 concern of your own. In local mode nothing checks coverage for you: count
 it with `git diff --shortstat` per reviewer, as in step 5, before you stop.
 
-Stuck: a P1 stays disputed after two replies, or a P0 is disputed. Show both
-sides in 2-3 lines each and let the user decide. Stopped: a rethink's verdict
+Stuck: a P1 stays disputed after two replies, a P0 is disputed, or the
+strategists did not agree. Show both sides in 2-3 lines each and let the user
+decide. Stopped: a rethink's verdict
 was `stop`, or a third rethink was due. The change stays unmerged; report the
 state, each rethink and the options. Merge with follow-ups: a rethink's verdict
 with only P2s open, or the user's choice with a P0/P1 open. File an issue for
@@ -813,7 +866,8 @@ In local mode, do not push unless the user or the shipping skill asked.
 
 Report: rounds (fix, coverage and confirmation), reviewer models with their
 reasoning levels, each reviewer that could not run and what replaced it, each
-rethink (after which round, the strategist, its verdict and what changed),
+rethink (after which round, the strategists, whether they agreed, the verdict
+and what changed),
 final score, any coverage gap approved with `--accept-stale`
 and its reason, every P0, fixed and declined findings with reasons
 (each follow-up with its issue link), every `narrowed` finding with what users lose,

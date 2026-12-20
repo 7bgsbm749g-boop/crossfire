@@ -458,18 +458,25 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
 
 RETHINK_VERDICTS = {"continue": "continue", "change-approach": "change approach",
                     "merge-with-follow-ups": "merge with follow-ups", "stop": "stop"}
+# How the strategists of one rethink came to its verdict.
+AGREEMENTS = {"agreed": "the strategists agreed", "agreed-after-debate": "the strategists agreed after a debate",
+              "not-agreed": "the strategists did not agree"}
 
 
 def render_rethink(*, k: int, sha: str, by: str, verdict: str, reasons: list[str], fields: dict[str, str],
-                   prefix: str = "") -> str:
-    """The PR card of a rethink: why it ran, what the strategist found and what happens now."""
+                   prefix: str = "", agreement: str | None = None, positions: list[dict] | None = None) -> str:
+    """The PR card of a rethink: why it ran, what the strategists found and what happens now."""
     out = [prefix + f"### Rethink after round {k}",
-           f"**Verdict: {RETHINK_VERDICTS[verdict]}** · by {md_text(by)}"]
+           f"**Verdict: {RETHINK_VERDICTS[verdict]}** · by {md_text(by)}"
+           + (f" · {AGREEMENTS[agreement]}" if agreement else "")]
     if reasons:
         out.append("**Why it ran:** " + "; ".join(md_text(r) for r in reasons))
     for key, label in (("diagnosis", "Diagnosis"), ("plan", "Plan"), ("stop_rule", "The review ends when")):
         if fields.get(key):
             out.append(f"**{label}:** {fields[key]}")
+    if positions:
+        out.append("**Final positions:**\n\n"
+                   + "\n".join(f"- **{md_text(p['by'])}:** {p['position']}" for p in positions))
     if fields.get("narrows"):
         out.append(f"⚠️ **Needs the user's yes:** this plan takes away part of what was asked for: {fields['narrows']}")
     if fields.get("report"):
@@ -1126,8 +1133,8 @@ def rethink_text(state: dict) -> str:
     if r["limit_reached"]:
         return (text + f". {len(state['rethinks'])} rethinks already ran on this change: stop, leave it open and"
                 " report to the user. Record what the user decides with `crossfire rethink --by \"the user\"`.")
-    return (text + ". Start no fix and no review. Run the strategist (the skill's \"Rethink\"), then record its"
-            " verdict with `crossfire rethink`.")
+    return (text + ". Start no fix and no review. Run the strategists (the skill's \"Rethink\"), then record"
+            " their verdict with `crossfire rethink`.")
 
 
 def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: int, findings: list[Finding],
@@ -1745,7 +1752,7 @@ def local_rounds(args: argparse.Namespace, owner: str, repo: str, branch: str) -
 
 
 def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
-    """Record a strategist's verdict on a review loop. It ends the wait that a due rethink puts on the
+    """Record the strategists' verdict on a review loop. It ends the wait that a due rethink puts on the
     next round, and the counts that made it due start again."""
     owner, repo = split_repo(args.repo)
     if (args.pr is None) == (args.branch is None):
@@ -1756,7 +1763,8 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         raise CliError("--head must be a commit SHA")
     by = " ".join((args.by or "").split())
     if not by:
-        raise CliError("--by must name who did the rethink: the strategist model with its effort, or \"the user\"")
+        raise CliError("--by must name who gave the verdict: the strategist models with their effort, or"
+                       " \"the user\"")
     try:
         data = json.loads(Path(args.input).read_text(encoding="utf-8"))
     except OSError as e:
@@ -1766,15 +1774,30 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     if not isinstance(data, dict) or data.get("verdict") not in RETHINK_VERDICTS:
         raise CliError(f"input 'verdict' must be one of {', '.join(RETHINK_VERDICTS)}")
     # The text goes on the PR as written, except that it cannot carry a marker of its own.
-    fields = {key: str(data.get(key) or "").strip().replace("<!--", "&lt;!--")
-              for key in ("diagnosis", "plan", "stop_rule", "narrows", "report")}
+    clean = lambda v: str(v or "").strip().replace("<!--", "&lt;!--")
+    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "stop_rule", "narrows", "report")}
     for key in ("diagnosis", "plan"):
         if not fields[key]:
             raise CliError(f"input '{key}' must say something: the card is how the user learns what was decided")
+    agreement = data.get("agreement")
+    if agreement is not None and agreement not in AGREEMENTS:
+        raise CliError(f"input 'agreement' must be one of {', '.join(AGREEMENTS)}")
+    raw_positions = data.get("positions") or []
+    if not isinstance(raw_positions, list):
+        raise CliError("input 'positions' must be a list")
+    positions = []
+    for p in raw_positions:
+        who, what = (" ".join(clean(p.get(key)).split()) for key in ("by", "position")) if isinstance(p, dict) else ("", "")
+        if not (who and what):
+            raise CliError("input 'positions' entries need 'by' (the strategist) and 'position' (what it recommends)")
+        positions.append({"by": who, "position": what})
+    if agreement == "not-agreed" and len(positions) < 2:
+        raise CliError("input 'positions' must give the final position of each strategist when they did not agree")
     sha = args.head.lower()
     warnings: list[str] = []
     limits = read_limits(args, warnings)
     entry = {"after_round": args.after_round, "head": sha, "by": by, "verdict": data["verdict"],
+             **({"agreement": agreement} if agreement else {}), **({"positions": positions} if positions else {}),
              **{k: v for k, v in fields.items() if v}, "recorded_at": now_iso()}
     res: dict[str, Any] = {"status": "recorded", "after_round": args.after_round, "verdict": data["verdict"],
                            "warnings": warnings}
@@ -1797,7 +1820,8 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
             state = loop_state([c for c in cards if c["round"] <= args.after_round], rethinks, limits)
             entry["reasons"] = state["rethink"].get("reasons") or []
             body = render_rethink(k=args.after_round, sha=sha, by=by, verdict=data["verdict"],
-                                  reasons=entry["reasons"], fields=fields, prefix=auth.prefix())
+                                  reasons=entry["reasons"], fields=fields, prefix=auth.prefix(),
+                                  agreement=agreement, positions=positions)
             comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
             res.update({"status": "posted", "auth": auth.mode, "comment_url": comment.get("html_url")})
             rethinks.append({"after_round": args.after_round})
@@ -2137,15 +2161,22 @@ def validate_config(cfg: dict) -> None:
                 raise CliError(f"{where}: \"method\" must be a skill folder name, such as \"opus-review\"")
             if not method_path(r["method"]).is_file():
                 raise CliError(f"{where}: method {r['method']!r} has no {method_path(r['method']).as_posix()}")
-    strategist = cfg.get("strategist")
-    if strategist is not None:
-        if not isinstance(strategist, dict) or not str(strategist.get("name") or "").strip():
-            raise CliError("config: strategist needs a \"name\"")
-        if not any(k in strategist for k in RUNNERS):
-            raise CliError(f"config: strategist needs at least one runner: {', '.join(RUNNERS)}")
-        if "command" in strategist and not (isinstance(strategist["command"], list) and strategist["command"]
-                                            and all(isinstance(x, str) for x in strategist["command"])):
-            raise CliError("config: strategist \"command\" must be a list of strings")
+    strategists = cfg.get("strategists") or []
+    if not isinstance(strategists, list):
+        raise CliError("config: \"strategists\" must be a list")
+    names = set()
+    for i, r in enumerate(strategists):
+        where = f"config: strategists[{i}]"
+        if not isinstance(r, dict) or not str(r.get("name") or "").strip():
+            raise CliError(f"{where} needs a \"name\"")
+        if r["name"] in names:
+            raise CliError(f"{where}: duplicate name {r['name']!r}")
+        names.add(r["name"])
+        if not any(k in r for k in RUNNERS):
+            raise CliError(f"{where} needs at least one runner: {', '.join(RUNNERS)}")
+        if "command" in r and not (isinstance(r["command"], list) and r["command"]
+                                   and all(isinstance(x, str) for x in r["command"])):
+            raise CliError(f"{where}: \"command\" must be a list of strings")
     watch = cfg.get("miss_watch")
     if watch is not None:
         if not isinstance(watch, dict) or not str(watch.get("model") or "").strip():
@@ -2232,14 +2263,15 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--confirmers", default="")
     rc.add_argument("--coverage", default="")
 
-    rt = sub.add_parser("rethink", help="record a strategist's verdict on a loop that stopped converging")
+    rt = sub.add_parser("rethink", help="record the strategists' verdict on a loop that stopped converging")
     rt.add_argument("--repo", required=True)
     rt.add_argument("--pr", type=int)
     rt.add_argument("--branch")
     rt.add_argument("--after-round", required=True, type=int, help="the round after which the rethink ran")
-    rt.add_argument("--head", required=True, help="the commit the strategist read")
-    rt.add_argument("--by", required=True, help="the strategist model with its effort, or \"the user\"")
-    rt.add_argument("--input", required=True, help="JSON: verdict, diagnosis, plan, stop_rule, narrows, report")
+    rt.add_argument("--head", required=True, help="the commit the strategists read")
+    rt.add_argument("--by", required=True, help="the strategist models with their effort, or \"the user\"")
+    rt.add_argument("--input", required=True,
+                    help="JSON: verdict, diagnosis, plan, stop_rule, narrows, report, agreement, positions")
     rt.add_argument("--repo-dir", default=".", help="folder inside the repo, for the config (default: .)")
 
     y = sub.add_parser("reply", help="reply in a finding thread from the user's account")

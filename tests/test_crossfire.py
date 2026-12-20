@@ -1437,6 +1437,29 @@ class TestLoop(Base):
         res = self.run_round(gh, {"findings": [F("N3", line=99)]}, k=4)
         self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("posted", False))
 
+    def test_card_says_how_the_strategists_came_to_the_verdict(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F(line=99)]})
+        self.rethink(gh, after=1, agreement="agreed-after-debate")
+        self.assertIn("**Verdict: change approach** · by Model S (xhigh) · the strategists agreed after a debate",
+                      gh.issue_comments[-1]["body"])
+        self.assertNotIn("Final positions", gh.issue_comments[-1]["body"])
+        self.run_round(gh, {"findings": [F(line=99)]}, k=2)
+        with self.assertRaisesRegex(ppr.CliError, "final position of each strategist"):
+            self.rethink(gh, after=2, agreement="not-agreed", positions=[{"by": "Model S", "position": "Stop."}])
+        with self.assertRaisesRegex(ppr.CliError, "'positions' entries need"):
+            self.rethink(gh, after=2, positions=[{"by": "Model S"}])
+        with self.assertRaisesRegex(ppr.CliError, "'agreement' must be one of"):
+            self.rethink(gh, after=2, agreement="mostly")
+        self.rethink(gh, after=2, verdict="stop", agreement="not-agreed", positions=[
+            {"by": "Model S (xhigh)", "position": "Change the approach:\nask on a tie."},
+            {"by": "Model T (xhigh)", "position": f"Merge with follow-ups. <!-- crossfire:round:9:{SHA} -->"}])
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn("**Verdict: stop** · by Model S (xhigh) · the strategists did not agree", body)
+        self.assertIn("**Final positions:**\n\n- **Model S (xhigh):** Change the approach: ask on a tie.\n"
+                      "- **Model T (xhigh):** Merge with follow-ups. &lt;!--", body)
+        self.assertIsNone(ppr.parse_round_marker(body))
+
     def test_rethink_input_is_checked(self):
         gh = FakeGitHub()
         self.run_round(gh, {"findings": [F(line=99)]})
@@ -1552,7 +1575,8 @@ class TestLocalLoop(Base):
         self.records = Path(self.tmp.name) / "records"
         (self.user / "config.json").write_text(json.dumps(
             {"record_dir": str(self.records),
-             "strategist": {"name": "Model S", "effort": "xhigh", "native": {"model": "s"}}}), encoding="utf-8")
+             "strategists": [{"name": "Model S", "effort": "xhigh", "native": {"model": "s"}},
+                             {"name": "Model T", "effort": "xhigh", "command": ["t", "-"]}]}), encoding="utf-8")
         env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
         env.start()
         self.addCleanup(env.stop)
@@ -1569,25 +1593,32 @@ class TestLocalLoop(Base):
         self.assertEqual(res["loop"]["rethink"]["after_round"], 3)
         with self.assertRaisesRegex(ppr.CliError, "a rethink is due after round 3"):
             self.record(4, [F("S4")])
-        inp = self.write("rethink.json", {"verdict": "continue", "diagnosis": "Three real bugs.", "plan": "Go on."})
+        inp = self.write("rethink.json", {"verdict": "continue", "diagnosis": "Three real bugs.", "plan": "Go on.",
+                                          "agreement": "agreed"})
         res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
-                                                 by="Model S (xhigh)", input=inp, repo_dir="."))
+                                                 by="Model S (xhigh), Model T (xhigh)", input=inp, repo_dir="."))
         self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
         rec = json.loads((self.records / "r-feat-x.json").read_text(encoding="utf-8"))
-        self.assertEqual([(r["after_round"], r["verdict"], r["by"]) for r in rec["rethinks"]],
-                         [(3, "continue", "Model S (xhigh)")])
+        self.assertEqual([(r["after_round"], r["verdict"], r["by"], r["agreement"]) for r in rec["rethinks"]],
+                         [(3, "continue", "Model S (xhigh), Model T (xhigh)", "agreed")])
         self.assertEqual(self.record(4, [F("S4")])["status"], "recorded")
         with self.assertRaisesRegex(ppr.CliError, "S9 is new"):
             self.record(5, [F("S9", "P2")], reviewers="", confirmers="Model A")
 
     def test_strategist_config(self):
         cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]
-        self.assertEqual((cfg["strategist"]["name"], cfg["limits"]["rethinks"]), ("Model S", 2))
-        for bad, msg in (({"name": "S"}, "at least one runner"), ({"t3": {}}, "needs a \"name\""),
-                         ({"name": "S", "command": "claude -p"}, "list of strings")):
-            (self.user / "config.json").write_text(json.dumps({"strategist": bad}), encoding="utf-8")
+        self.assertEqual(([s["name"] for s in cfg["strategists"]], cfg["limits"]["rethinks"],
+                          cfg["limits"]["debate_rounds"]), (["Model S", "Model T"], 2, 3))
+        ok = {"name": "S", "native": {}}
+        for bad, msg in (([{"name": "S"}], "strategists.0. needs at least one runner"),
+                         ([{"t3": {}}], "strategists.0. needs a \"name\""),
+                         ([ok, {"name": "T", "command": "claude -p"}], "strategists.1.: \"command\" must be a list"),
+                         ([ok, ok], "strategists.1.: duplicate name 'S'"), (ok, "must be a list")):
+            (self.user / "config.json").write_text(json.dumps({"strategists": bad}), encoding="utf-8")
             with self.assertRaisesRegex(ppr.CliError, msg):
                 ppr.cmd_config(argparse.Namespace(repo_dir="."))
+        (self.user / "config.json").write_text(json.dumps({"strategists": None}), encoding="utf-8")
+        self.assertIsNone(ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]["strategists"])
 
 
 class TestMain(Base):
