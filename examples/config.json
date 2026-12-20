@@ -1,5 +1,5 @@
 {
-  "$comment": "Copy to ~/.config/crossfire/config.json (all repos) or <repo>/.crossfire.json (one repo). List reviewers cheapest first. Each reviewer needs at least one runner: t3 (T3 Code delegate_task target), command (any shell; the brief goes to stdin, the reply comes from stdout) or native (a subagent of your own harness). The strategists study a loop that stopped converging and decide how to finish (see the skill's Rethink). They take the same runners. Use two from different companies: they must agree, and they debate if they do not.",
+  "$comment": "Copy to ~/.config/crossfire/config.json (all repos) or <repo>/.crossfire.json (one repo). List reviewers cheapest first. Each reviewer needs at least one runner: t3 (T3 Code delegate_task target), command (any shell; the brief goes to stdin, the reply comes from stdout) or native (a subagent of your own harness). The strategists study a loop that stopped converging and decide how to finish (see the skill's Rethink). They take the same runners and are read-only like reviewers. Use two from different companies: they must agree, and they debate if they do not.",
   "reviewers": [
     {
       "name": "GPT-6.2 Sol",
@@ -32,8 +32,8 @@
       "effort": "xhigh",
       "t3": {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": {"effort": "xhigh"}},
       "command": ["claude", "-p", "--model", "claude-fable-5-2", "--effort", "xhigh", "--permission-mode", "dontAsk",
-                  "--allowedTools", "Read", "Grep", "Glob", "Write", "Bash(git diff:*)", "Bash(git log:*)",
-                  "Bash(git show:*)", "Bash(git status:*)", "Bash(python3:*)", "Bash(node:*)"],
+                  "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
+                  "Bash(git show:*)", "Bash(git status:*)"],
       "native": {"model": "claude-fable-5-2"}
     },
     {

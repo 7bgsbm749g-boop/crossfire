@@ -39,8 +39,9 @@ approval you can trust. And the review behind it is stronger:
   disputes it with evidence. The score is computed from the open findings, never
   chosen by a model.
 - **Loops that end.** Rules stop runaway review loops: fixes of fixes, chasing
-  invented inputs, and variants of one weakness. Every few rounds the agent
-  stops and asks you, with a plain status card.
+  invented inputs, and variants of one weakness. When a loop stops
+  converging, two strong models study it and decide how it ends. You get a
+  plain status card after every round, not a question.
 - **Configurable.** Choose the reviewers, their models, reasoning levels and
   when each one runs, per user or per repo (see [Configure](#configure)).
 - **Open source** (MIT) and **no per-review fee.** It runs on the model
@@ -82,12 +83,15 @@ next step (see [Roadmap](#roadmap)).
    the next round is refused until two **strategists** have studied every
    round and decided: continue, change the approach, merge with follow-ups, or
    stop. The strategists are your strongest models, from different companies,
-   each with a fresh context. If they do not agree, each one gets the other's
-   reply and they debate, until they agree, find a joint plan, or both say
-   that they cannot agree. The agent acts on an agreed verdict and tells you.
-   It asks you only when the strategists cannot agree, when the plan takes
-   away something you asked for, when a merge would leave a P0/P1 open, or
-   when two rethinks did not end the loop.
+   each with a fresh context. There are always two: if one cannot run,
+   another model takes its seat. If they do not agree, each one gets the
+   other's reply and they debate, until they agree, find a joint plan, or both
+   say that they cannot agree. Only the strategists end a debate. The agent
+   acts on an agreed verdict and tells you. It asks you only when the
+   strategists cannot agree, when the plan takes away something you asked for,
+   or when a merge would leave a P0/P1 open. If rethinks did not end a loop,
+   the next one must end it: stop, merge with follow-ups, or a change that a
+   measurement shows will end it.
 8. **Done** at 5/5 (the bot approves), or at a rethink's verdict.
 
 After every round the agent shows you a status card: the goal, the state before
@@ -214,10 +218,12 @@ when a loop stops converging. Each entry takes `name`, `effort` and the same
 runners as a reviewer. Use two strong models from different companies at their
 highest effort, as in [`examples/config.json`](examples/config.json): they
 work alone first, and their verdict counts when they agree. If they do not,
-they debate for at most `debate_rounds` exchanges. With one entry, that one
-decides. With none, the agent picks the two strongest models it can reach. A
-strategist measures designs against your real data, so its runner must let it
-run scripts. It must not edit the repo.
+they debate. A rethink always has two strategists: the first two entries that
+can run, with further entries as reserves. If fewer than two can run (also
+with one entry or none), the agent fills the empty seat with the strongest
+other model it can reach, or with a second, separate run of the same model. A
+strategist is read-only, like a reviewer: its reply is its report, and the
+agent runs any measurement that it cannot run itself.
 
 **Limits** (`limits`)
 
@@ -229,8 +235,8 @@ run scripts. It must not edit the repo.
 | `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
 | `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. Also: rounds that may bring new findings after a round with no P0/P1 before a rethink is due. |
-| `rethinks` | 2 | Rethinks on one change before the agent stops and asks you. |
-| `debate_rounds` | 3 | Exchanges in a debate between strategists that do not agree, before the agent asks you. |
+| `rethinks` | 2 | Rethinks on one change after which the next one must end the loop: stop, merge with follow-ups, or a change that a measurement shows will end it. |
+| `debate_rounds` | 3 | Exchanges in a debate after which each strategist must take the other's plan or give its final position. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
 `record_dir` (default `null`): a folder for one JSON record per reviewed PR
@@ -354,31 +360,40 @@ the bot's earlier approval.
 
 Every result lists `coverage_gaps`: round 1 reviewers that have not reviewed
 more than `new_change_lines` changed lines of this head (lockfiles excluded),
-counted from the rounds they were not in, with the commit they last reviewed.
+counted from the rounds they were not in, with the commit they last reviewed
+(`since_sha`) and the base of the change at that commit (`since_base`).
 A 5/5 round with a gap is refused and posts nothing. `--accept-stale REASON`
 approves anyway and puts the gap and the reason on the card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
 an amended commit), the two versions of the change are compared, so a rebase
-alone counts as zero changed lines.
+alone counts as zero changed lines. A line that moved counts. When GitHub
+gives no patch for a file, both of its versions count in full, and when a
+comparison has 300 files or more the count is unknown: an unknown count is a
+gap.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
 `rethink` with `due`, `after_round` and `reasons`. The command refuses a round
-(`not posted: …`, nothing is posted) in two cases:
+(`crossfire: not posted: …`, nothing is posted) in three cases:
 
 - a rethink is due after the last round, and no [`rethink`](#rethink) is
   recorded for it;
-- the round lists only `--confirmers`, and it has an open P0/P1 or a finding
-  id that no earlier round had. A confirmation round reports nothing new.
+- the round lists only `--confirmers`, and the round before it left a P0/P1
+  open. That makes it a fix round, and its reviewers go in `--reviewers`;
+- the round lists only `--confirmers`, and it has a P2 that no earlier round
+  had. A confirmation round checks named fixes. A new P0/P1 is accepted: it
+  goes on the card, and the next round is a fix round.
 
 If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
-with those findings in full on the card, and a warning.
+with those findings in full on the card, marked "inline comment refused", and
+a warning.
 
 The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
-that failed half way can simply run again. When the config sets `record_dir`,
+that failed half way can simply run again. A round that is already posted
+gives `"status": "exists"` with the same `loop` and `coverage_gaps`. When the config sets `record_dir`,
 the round is also added to the review record (see [`record`](#record)).
 
 ### `record`
@@ -393,7 +408,9 @@ without posting anything. Same input as `round`. Use it for local reviews;
 `round` already records PR rounds. Running a round again replaces it.
 A filename collision with another repository or branch adds a short hash to the new record name.
 With `--branch`, the record is where the loop rules read the earlier rounds:
-the result has the same `loop`, and the same two refusals apply.
+the result has the same `loop`, and the same refusals apply. Each round keeps
+the severities its findings had in that round, so a later change of severity
+does not change the trend of the earlier rounds.
 
 ### `rethink`
 
@@ -409,7 +426,6 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
   "plan": "Match one clear candidate or ask the user. Delete the tie-break rules added in rounds 2-4.",
   "stop_rule": "One fix round with the whole panel, then one confirmation round.",
   "narrows": "",
-  "report": "/path/to/report.md",
   "agreement": "agreed-after-debate"
 }
 ```
@@ -425,9 +441,12 @@ diagnosis, the plan, how the review ends), adds the rethink to the review
 record, and lets the next round through. The counts that made the rethink due
 start again. A non-empty `narrows` puts a ⚠️ line on the card: the plan takes
 away part of what the user asked for and needs their yes. After `rethinks`
-rethinks on one change, the next due rethink tells the agent to stop and ask
-you; `--by "the user"` records your decision. Running it again for the same
-round changes nothing.
+rethinks on one change, the message for the next due rethink tells the agent
+that the strategists must now end the loop. `--by "the user"` is for a
+`not-agreed` verdict that you decided. The first verdict for a round stays:
+running it again for the same round gives `"status": "exists"` with that
+verdict, and a warning if the input has another one. With `--branch` it needs
+`record_dir`, and the round must be in the record.
 
 ### `reply`
 

@@ -15,6 +15,7 @@ user's `gh` auth and marks bot comments as posted from the user's account.
 from __future__ import annotations
 
 import argparse
+import difflib
 import base64
 import hashlib
 import json
@@ -47,7 +48,9 @@ SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 ROUND_MARKER_RE = re.compile(r"<!-- crossfire:round:(\d+):([0-9a-f]{40}) -->")
 REVIEW_MARKER_RE = re.compile(r"<!-- crossfire:review:(\d+):([0-9a-f]{40}) -->")
 BASE_MARKER_RE = re.compile(r"<!-- crossfire:base:([0-9a-f]{40}) -->")
-RETHINK_MARKER_RE = re.compile(r"<!-- crossfire:rethink:(\d+):([0-9a-f]{40}) -->")
+RETHINK_MARKER_RE = re.compile(r"<sub>Rethink · round (\d+) · `[0-9a-f]{7,40}` · crossfire</sub>\r?\n"
+                               r"<!-- crossfire:rethink:(\d+):([0-9a-f]{40}) -->\s*\Z")
+VERDICT_RE = re.compile(r"^\*\*Verdict: ([a-z -]+)\*\*", re.M)
 FINDING_MARKER_RE = re.compile(r"<!-- crossfire:finding:([A-Za-z0-9][A-Za-z0-9_.\-]{0,63}) -->")
 SCORE_RE = re.compile(r"Confidence Score: (\d)/5")
 TITLE_RE = re.compile(r"\*\*(.+?)\*\*")
@@ -123,8 +126,9 @@ def parse_base_marker(body: str | None) -> str | None:
 
 
 def parse_rethink_marker(body: str | None) -> tuple[int, str] | None:
+    """The round and commit of a rethink card. A marker quoted inside another comment is not one."""
     m = RETHINK_MARKER_RE.search(body or "")
-    return (int(m.group(1)), m.group(2)) if m else None
+    return (int(m.group(2)), m.group(3)) if m and m.group(1) == m.group(2) else None
 
 
 def parse_open(body: str | None) -> dict[str, str]:
@@ -410,7 +414,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
                          resolved: list[str], resolved_info: dict[str, dict],
                          prefix: str = "", confirmers: str = "", coverage: str = "",
                          coverage_note: str = "", narrowed: dict[str, str] | None = None,
-                         base: str = "") -> str:
+                         base: str = "", refused: set[str] | None = None) -> str:
     out = [prefix + f"### Confidence Score: {score}/5"]
     if note:
         out.append(note)
@@ -428,7 +432,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             if f.found_by:
                 line += " · " + found_by_text(f).replace("Found by", "found by", 1)
             if f.id not in inline and not url:
-                line += " · outside the diff"
+                line += " · inline comment refused" if f.id in (refused or ()) else " · outside the diff"
                 if f.body:
                     body = "\n".join("  " + x if x else "" for x in f.body.splitlines())
                     line += "\n\n  <details><summary>Details</summary>\n\n" + body + "\n\n  </details>"
@@ -479,8 +483,6 @@ def render_rethink(*, k: int, sha: str, by: str, verdict: str, reasons: list[str
                    + "\n".join(f"- **{md_text(p['by'])}:** {p['position']}" for p in positions))
     if fields.get("narrows"):
         out.append(f"⚠️ **Needs the user's yes:** this plan takes away part of what was asked for: {fields['narrows']}")
-    if fields.get("report"):
-        out.append(f"Full report: {fields['report']}")
     out.append(f"<sub>Rethink · round {k} · `{sha[:7]}` · crossfire</sub>\n{rethink_marker(k, sha)}")
     return "\n\n".join(out)
 
@@ -1051,10 +1053,13 @@ def round_comments(client: Client, owner: str, repo: str, pr: int, rethinks: lis
         mk = parse_round_marker(c.get("body"))
         if mk:
             rounds.append(card(mk, c.get("body"), c.get("html_url"), c.get("id"), c.get("created_at")))
-        rk = parse_rethink_marker(c.get("body"))
+        rk = None if mk else parse_rethink_marker(c.get("body"))
         if rk and rethinks is not None:
+            label = VERDICT_RE.search(c.get("body") or "")
             rethinks.append({"after_round": rk[0], "sha": rk[1], "url": c.get("html_url"),
-                             "created_at": c.get("created_at")})
+                             "created_at": c.get("created_at"),
+                             "verdict": next((key for key, text in RETHINK_VERDICTS.items()
+                                              if label and text == label.group(1)), None)})
     for r in client.paginate(f"/repos/{owner}/{repo}/pulls/{pr}/reviews"):
         mk = parse_round_marker(r.get("body"))
         if mk:
@@ -1070,6 +1075,8 @@ LIMIT_DEFAULTS = {"new_change_lines": 200, "checkpoint_every": 4, "convergence_g
 
 def blocking(card: dict) -> int:
     """Open P0/P1 findings of a round. A card whose rows cannot be read gives the least its score allows."""
+    if card.get("blocking") is not None:
+        return card["blocking"]
     if card.get("open"):
         return sum(sev in ("P0", "P1") for sev in card["open"].values())
     return {1: 1, 2: 2, 3: 1}.get(card.get("score") or 5, 0)
@@ -1131,8 +1138,10 @@ def rethink_text(state: dict) -> str:
     r = state["rethink"]
     text = f"a rethink is due after round {r['after_round']} ({'; '.join(r['reasons'])})"
     if r["limit_reached"]:
-        return (text + f". {len(state['rethinks'])} rethinks already ran on this change: stop, leave it open and"
-                " report to the user. Record what the user decides with `crossfire rethink --by \"the user\"`.")
+        return (text + f". Start no fix and no review. {len(state['rethinks'])} rethinks already ran on this"
+                " change: say so in the strategists' brief. They must end the loop (stop, or merge with"
+                " follow-ups) or show by a measurement why one more change ends it. Record their verdict with"
+                " `crossfire rethink`.")
     return (text + ". Start no fix and no review. Run the strategists (the skill's \"Rethink\"), then record"
             " their verdict with `crossfire rethink`.")
 
@@ -1144,21 +1153,23 @@ def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: i
     state = loop_state(earlier, rethinks, limits)
     if state["rethink"]["due"]:
         raise CliError(f"not posted: {rethink_text(state)}")
-    if not confirm_only:
+    if not confirm_only or not earlier:
         return
-    open_blockers = [f.id for f in findings if f.severity in ("P0", "P1")]
-    if open_blockers:
-        raise CliError(f"not posted: round {k} lists only confirmers, but {', '.join(open_blockers)} is P0/P1."
-                       " A round with a P0/P1 open is a fix round: name its reviewers in --reviewers.")
-    if any(c.get("score") != 5 and not c.get("open") for c in earlier):
-        return                              # an older card whose findings cannot be read: no way to tell
+    last = max(earlier, key=lambda c: (c["round"], c.get("created_at") or ""))
+    if blocking(last):
+        raise CliError(f"not posted: round {last['round']} left a P0/P1 open, so round {k} is a fix round, and it"
+                       " lists only confirmers. The reviewers of a fix round review the changed code: name them in"
+                       " --reviewers.")
+    if last.get("score") != 5 and not last.get("open"):
+        return                              # the last card's findings cannot be read: no way to tell what is new
     seen = {fid for c in earlier for fid in c.get("open") or {}}
-    fresh = [f.id for f in findings if f.id not in seen]
-    if earlier and fresh:
-        raise CliError(f"not posted: {', '.join(fresh)} is new, and round {k} lists only confirmers. A confirmation"
-                       " round reports nothing new. If a fix broke something, keep that fix's finding open with"
-                       " the reason. If the reviewer reviewed changed code, name it in --reviewers or --coverage."
-                       " Anything else is a follow-up: put it under \"declined\".")
+    # A new P0/P1 is never kept off the card: it makes the next round a fix round.
+    fresh = [f.id for f in findings if f.id not in seen and f.severity == "P2"]
+    if fresh:
+        raise CliError(f"not posted: {', '.join(fresh)} is a new P2, and round {k} lists only confirmers. A"
+                       " confirmation round checks named fixes. If a fix broke something, keep that fix's finding"
+                       " open with the reason. If the reviewer reviewed changed code, name it in --reviewers or"
+                       " --coverage. Anything else is a follow-up: put it under \"declined\".")
 
 
 # --------------------------------------------------------------------------- review coverage
@@ -1172,14 +1183,13 @@ def file_lines(f: dict) -> int:
     return int(f.get("additions") or 0) + int(f.get("deletions") or 0)
 
 
-def patch_changes(patch: str) -> dict[tuple[str, str], int]:
-    """How often each added or removed line occurs in a unified diff patch."""
-    out: dict[tuple[str, str], int] = {}
-    for raw in patch.split("\n"):          # a GitHub file patch starts at its first hunk: no file header
-        if raw[:1] in ("+", "-"):
-            key = (raw[0], raw[1:])
-            out[key] = out.get(key, 0) + 1
-    return out
+COMPARE_FILE_LIMIT = 300        # GitHub lists at most this many files for one comparison
+PATCH_PAIR_LIMIT = 25_000_000   # above this product of two patch lengths, a line-by-line comparison costs too much
+
+
+def patch_changes(patch: str) -> list[str]:
+    """The added and removed lines of a unified diff patch, in order, each with its sign."""
+    return [raw for raw in patch.split("\n") if raw[:1] in ("+", "-")]   # a GitHub patch has no file header
 
 
 def rewritten_lines(old: list[dict], new: list[dict]) -> int:
@@ -1194,12 +1204,15 @@ def rewritten_lines(old: list[dict], new: list[dict]) -> int:
         fa, fb = a.get(name), b.get(name)
         if fa and fb and fa.get("sha") and fa.get("sha") == fb.get("sha"):
             continue                                        # the same file content at both heads
-        if (fa and fa.get("patch") is None) or (fb and fb.get("patch") is None):
-            total += file_lines(fb or fa)                   # no patch to compare (too large, or binary)
+        ca = patch_changes(fa["patch"]) if fa and fa.get("patch") is not None else None
+        cb = patch_changes(fb["patch"]) if fb and fb.get("patch") is not None else None
+        if (fa and ca is None) or (fb and cb is None) or len(ca or ()) * len(cb or ()) > PATCH_PAIR_LIMIT:
+            # No way to compare line by line (no patch: too large, or binary): every line of both versions.
+            total += file_lines(fa or {}) + file_lines(fb or {})
             continue
-        ca = patch_changes(fa["patch"]) if fa else {}
-        cb = patch_changes(fb["patch"]) if fb else {}
-        total += sum(abs(ca.get(k, 0) - cb.get(k, 0)) for k in ca.keys() | cb.keys())
+        # In order, so that a line that moved, or that occurs twice, is not taken for unchanged.
+        ops = difflib.SequenceMatcher(None, ca or [], cb or [], autojunk=False).get_opcodes()
+        total += sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
     return total
 
 
@@ -1219,9 +1232,11 @@ def changed_lines(gh: Client, base: str, a: str, b: str, base_a: str | None = No
         return sum(file_lines(f) for f in counted(res.get("files")))
     if base_a and base_b:
         try:
-            old = gh.request("GET", f"{base}/compare/{base_a}...{a}") or {}
-            new = gh.request("GET", f"{base}/compare/{base_b}...{b}") or {}
-            return rewritten_lines(old.get("files") or [], new.get("files") or [])
+            old = (gh.request("GET", f"{base}/compare/{base_a}...{a}") or {}).get("files") or []
+            new = (gh.request("GET", f"{base}/compare/{base_b}...{b}") or {}).get("files") or []
+            if max(len(old), len(new)) >= COMPARE_FILE_LIMIT:
+                return None                 # the lists may be cut off: files past the limit are not compared
+            return rewritten_lines(old, new)
         except CliError:
             pass
     return None if res is None else sum(file_lines(f) for f in counted(res.get("files")))
@@ -1257,7 +1272,8 @@ def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current:
                 pair = (prev_sha, r["sha"])
                 if pair not in cache:
                     cache[pair] = changed_lines(gh, base, *pair, prev_base, r.get("base"))
-                missed.append({"round": r["round"], "from_round": prev_round, "from": prev_sha, "lines": cache[pair]})
+                missed.append({"round": r["round"], "from_round": prev_round, "from": prev_sha,
+                               "from_base": prev_base, "lines": cache[pair]})
             prev_sha, prev_round, prev_base = r["sha"], r["round"], r.get("base")
         if not missed:
             continue
@@ -1266,6 +1282,7 @@ def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current:
         if unknown or total > limit:
             gaps.append({"reviewer": name, "changed_lines": None if unknown else total,
                          "since_round": missed[0]["from_round"], "since_sha": missed[0]["from"],
+                         "since_base": missed[0]["from_base"] or None,
                          "missed_rounds": [m["round"] for m in missed]})
     return gaps
 
@@ -1340,6 +1357,7 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
     rounds = [r for r in rec.get("rounds") or [] if not (r.get("round") == k and r.get("head") == sha)]
     entry: dict[str, Any] = {"round": k, "kind": inp.kind, "head": sha, "score": score,
                              "reviewers": reviewers, "open": [f.id for f in inp.findings],
+                             "severities": {f.id: f.severity for f in inp.findings},
                              **({"confirmers": confirmers} if confirmers else {}),
                              **({"coverage": coverage} if coverage else {}),
                              "resolved": inp.resolved, "recorded_at": when, "source": source}
@@ -1486,13 +1504,18 @@ def record_file(record_dir: Any, owner: str, repo: str, pr: int | None, branch: 
 
 def record_cards(rec: dict) -> tuple[list[dict], list[dict]]:
     """The rounds and rethinks of a review record, in the shape `loop_state` reads from PR cards."""
-    sev = {f.get("id"): f.get("final") or "P2" for f in rec.get("findings") or [] if isinstance(f, dict)}
+    final = {f.get("id"): f.get("final") or "P2" for f in rec.get("findings") or [] if isinstance(f, dict)}
     cards = []
     for r in rec.get("rounds") or []:
         names = lambda key: [n for n, _ in parse_reviewers(r.get(key) or "")]
+        sev = r.get("severities")
+        # A round written before severities were kept: a finding's last severity may differ from the
+        # one it had in this round, so the round's own score gives the count.
+        old = {} if isinstance(sev, dict) else {"blocking": {1: 1, 2: 2, 3: 1}.get(r.get("score") or 5, 0)}
         cards.append({"round": r.get("round") or 0, "sha": r.get("head") or "", "score": r.get("score"),
-                      "created_at": r.get("recorded_at"), "base": r.get("base") or None,
-                      "open": {fid: sev.get(fid, "P2") for fid in r.get("open") or []},
+                      "created_at": r.get("recorded_at"), "base": r.get("base") or None, **old,
+                      "open": {fid: (sev if isinstance(sev, dict) else final).get(fid, "P2")
+                               for fid in r.get("open") or []},
                       "reviewed": names("reviewers"), "coverage": names("coverage"),
                       "confirmed": names("confirmers")})
     rethinks = [{"after_round": int(r.get("after_round") or 0)} for r in rec.get("rethinks") or []]
@@ -1771,16 +1794,17 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         raise CliError(f"cannot read --input: {e.strerror}") from None
     except ValueError as e:
         raise CliError(f"--input is not valid JSON: {e}") from None
-    if not isinstance(data, dict) or data.get("verdict") not in RETHINK_VERDICTS:
+    if not isinstance(data, dict) or not isinstance(data.get("verdict"), str) \
+            or data["verdict"] not in RETHINK_VERDICTS:
         raise CliError(f"input 'verdict' must be one of {', '.join(RETHINK_VERDICTS)}")
     # The text goes on the PR as written, except that it cannot carry a marker of its own.
     clean = lambda v: str(v or "").strip().replace("<!--", "&lt;!--")
-    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "stop_rule", "narrows", "report")}
+    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "stop_rule", "narrows")}
     for key in ("diagnosis", "plan"):
         if not fields[key]:
             raise CliError(f"input '{key}' must say something: the card is how the user learns what was decided")
     agreement = data.get("agreement")
-    if agreement is not None and agreement not in AGREEMENTS:
+    if agreement is not None and not (isinstance(agreement, str) and agreement in AGREEMENTS):
         raise CliError(f"input 'agreement' must be one of {', '.join(AGREEMENTS)}")
     raw_positions = data.get("positions") or []
     if not isinstance(raw_positions, list):
@@ -1802,7 +1826,13 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     res: dict[str, Any] = {"status": "recorded", "after_round": args.after_round, "verdict": data["verdict"],
                            "warnings": warnings}
 
-    if args.pr is not None:
+    if args.branch is not None:
+        # A local review keeps its rounds and rethinks only in the review record.
+        if not cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"].get("record_dir"):
+            raise CliError("the config sets no record_dir, and a local review keeps its rethinks only there")
+        if not any(c["round"] == args.after_round for c in local_rounds(args, owner, repo, args.branch)[0]):
+            raise CliError(f"round {args.after_round} is not in the review record of this branch")
+    else:
         auth = auth or resolve_auth(owner, repo)
         gh = auth.client
         base = f"/repos/{owner}/{repo}"
@@ -1814,11 +1844,17 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if not any(c["round"] == args.after_round for c in cards):
             raise CliError(f"round {args.after_round} is not posted on this PR")
         done = next((r for r in rethinks if r["after_round"] == args.after_round), None)
+        state = loop_state([c for c in cards if c["round"] <= args.after_round],
+                           [r for r in rethinks if r is not done], limits)
+        entry["reasons"] = state["rethink"].get("reasons") or []
         if done:
-            res.update({"status": "exists", "comment_url": done["url"]})
+            # The card on the PR is the record of this rethink: a second run changes nothing.
+            res.update({"status": "exists", "comment_url": done["url"], "verdict": done.get("verdict")})
+            if done.get("verdict") != data["verdict"]:
+                warnings.append(f"the rethink after round {args.after_round} is already on the PR with the verdict"
+                                f" {done.get('verdict')}; this input was not recorded")
+                return res
         else:
-            state = loop_state([c for c in cards if c["round"] <= args.after_round], rethinks, limits)
-            entry["reasons"] = state["rethink"].get("reasons") or []
             body = render_rethink(k=args.after_round, sha=sha, by=by, verdict=data["verdict"],
                                   reasons=entry["reasons"], fields=fields, prefix=auth.prefix(),
                                   agreement=agreement, positions=positions)
@@ -1833,16 +1869,24 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
             path = record_file(cfg["record_dir"], owner, repo, args.pr, args.branch)
 
             def add(rec: dict) -> dict:
-                rec["rethinks"] = [r for r in rec.get("rethinks") or []
-                                   if r.get("after_round") != args.after_round] + [entry]
+                rec.setdefault("repo", f"{owner}/{repo}")       # a record that starts here needs its identity
+                rec.setdefault("pr", args.pr)
+                if args.branch:
+                    rec.setdefault("branch", args.branch)
+                if not any(r.get("after_round") == args.after_round for r in rec.get("rethinks") or []):
+                    rec["rethinks"] = (rec.get("rethinks") or []) + [entry]     # the first record stays
                 return rec
 
             rec = write_record(path, add)
             res["record"] = str(path)
             if args.branch is not None:
+                kept = next(r for r in rec["rethinks"] if r.get("after_round") == args.after_round)
+                if kept != entry:
+                    res.update({"status": "exists", "verdict": kept.get("verdict")})
+                    if kept.get("verdict") != data["verdict"]:
+                        warnings.append(f"the rethink after round {args.after_round} is already recorded with the"
+                                        f" verdict {kept.get('verdict')}; this input was not recorded")
                 res["loop"] = loop_state(*record_cards(rec), limits)
-        elif args.branch is not None:
-            raise CliError("the config sets no record_dir, and a local review keeps its rethinks only there")
     except (CliError, OSError) as e:
         if args.branch is not None:
             raise CliError(f"could not write the review record: {e}") from None
@@ -1877,9 +1921,13 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         if c["round"] == k and c["sha"] == sha:
             threads = finding_threads(gh, owner, repo, args.pr)
             args.published_titles = {fid: info["title"] for fid, info in threads.items()}
+            loop = loop_state(cards, rethinks, limits)
+            if loop["rethink"]["due"]:
+                warnings.append(rethink_text(loop))
             return {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
                     "score": c["score"], "comment_url": c["url"],
                     "findings": [{"id": f.id, "url": (threads.get(f.id) or {}).get("url")} for f in inp.findings],
+                    "coverage_gaps": coverage_gaps(gh, base, cards, limits["new_change_lines"]), "loop": loop,
                     "warnings": warnings}
 
     score = compute_score(inp.findings)
@@ -1914,9 +1962,10 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         reason = " ".join((getattr(args, "accept_stale", None) or "").split())
         if not reason:
             raise CliError("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
-                           + ". Run a coverage review with each of them on `git diff <since sha>..HEAD`"
-                           " and list them in --coverage, or pass --accept-stale REASON if the user"
-                           " agrees to approve without it.")
+                           + ". Run a coverage review with each of them on the code that changed since"
+                           " that commit (`git diff <since sha>..HEAD`; after a rebase, `git range-diff"
+                           " <since base>..<since sha> <base>..HEAD`) and list them in --coverage, or pass"
+                           " --accept-stale REASON if the user agrees to approve without it.")
         coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
                          + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
     threads = finding_threads(gh, owner, repo, args.pr)
@@ -1931,6 +1980,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
 
     links: dict[str, str] = {}
     inline: set[str] = set()
+    refused: set[str] = set()
     new: list[Finding] = []
     for f in inp.findings:
         t = threads.get(f.id)
@@ -1991,6 +2041,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             # GitHub will not anchor the comments (a line outside this commit's diff, or a pending review
             # of the same account). The round is still posted: the card carries these findings in full.
             warnings.append(f"inline comments refused ({e.api_message}); the findings are on the card only")
+            refused = {f.id for f in new}
             new = []
     if pending is not None:
         for c in gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments"):
@@ -2024,7 +2075,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                 findings=inp.findings, links=links, inline=inline,
                                 resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
-                                confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base)
+                                confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base,
+                                refused=refused)
     comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
     return {
         "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
@@ -2167,7 +2219,7 @@ def validate_config(cfg: dict) -> None:
     names = set()
     for i, r in enumerate(strategists):
         where = f"config: strategists[{i}]"
-        if not isinstance(r, dict) or not str(r.get("name") or "").strip():
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not r["name"].strip():
             raise CliError(f"{where} needs a \"name\"")
         if r["name"] in names:
             raise CliError(f"{where}: duplicate name {r['name']!r}")

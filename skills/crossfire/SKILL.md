@@ -21,9 +21,9 @@ is the folder two levels above this skill's real path (resolve symlinks). It
 prints JSON; check it. It can fail in two ways:
 - **A failure** (GitHub, the network, sign-in): report the error and continue
   the loop. The mirror never blocks review.
-- **A refusal** (the message starts with `not posted:` or `not approved:`): the
-  command enforces a rule of this skill. Do what the message says. Never work
-  around it: do not change the round number, the reviewer lists, the ids or
+- **A refusal** (the error is `crossfire: not posted: …` or `crossfire: not
+  approved: …`): the command enforces a rule of this skill. Do what the
+  message says. Never work around it: do not change the round number, the reviewer lists, the ids or
   the severities to get a round accepted, and do not skip the mirror.
 
 **Config.** At the start, run `crossfire config --repo-dir <repo under review>`.
@@ -208,7 +208,9 @@ do. The user is told, not asked.
   `crossfire round` and `crossfire status` have `loop.trend` and
   `loop.rethink` (`due`, `after_round`, `reasons`), and `crossfire round`
   refuses the next round until the rethink is recorded. The last three are
-  yours to see. All counts start again after a rethink.
+  yours to see. All counts start again after a rethink. When a rethink is due
+  after 2 [`rethinks`] rethinks already ran, those did not end the loop: this
+  one must end it ("Rethink", the brief's rules).
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
 - **Fix now; a follow-up is the exception.** When a round runs anyway (a fix
@@ -241,17 +243,26 @@ their verdict without asking the user. If they do not agree, they debate.
 **When.** As soon as a reason in "A rethink, not a question" holds: before the
 next fix, not after one more try. Reviews that already run may finish.
 
-**Who.** Every entry of the config's `strategists`, each with its own model and
-settings. Start them at the same time, with the same brief and a scratch
-folder each. Neither sees the other's reply. With none configured: the two
-strongest models available, from different companies, at their highest
-reasoning effort; if there is a choice, not your own model and not the model
-whose findings make the loop. Start them with the runners of step 2. For `t3`:
-`delegate_task` with the `t3` object as `target`, `role: "research"`,
-`mode: "async"`; keep each task's thread id for the debate. A strategist that
-does not start has failed (step 2). If only one can run, its verdict stands:
-say so on the card and to the user. If none can run, ask the user the brief's
-four questions.
+**Who.** Always two strategists, so that no single model decides. Take the
+first two entries of the config's `strategists` that can run, each with its own
+model and settings; further entries are reserves, in list order. Start the two
+at the same time, with the same brief. Neither sees the other's reply. Start
+them with the runners of step 2. For `t3`: `delegate_task` with the `t3` object
+as `target`, `role: "research"`, `mode: "async"`; keep each task's thread id
+for the debate. A strategist that does not start has failed (step 2): start it
+once more, then give its seat to the next one.
+
+A seat that no configured strategist can fill (none is configured, no usage is
+left, the model is not available) goes to:
+1. the strongest model available that is not in the other seat, at its highest
+   reasoning effort. Prefer a company other than the other seat's, and a model
+   that is not your own and not the one whose findings make the loop;
+2. if no other model can run: a second, separate run of the other seat's model,
+   in a fresh context.
+
+Say on the card (in `--by`) and to the user which strategist was replaced, by
+which, and why. If no strategist at all can run, do not decide alone: start no
+fix, leave the change as it is, and report (step 6).
 
 **Material.** The strategists read the loop's evidence folder (step 3): every
 round's raw reviewer replies, briefs and ledgers, and every test or probe you
@@ -262,13 +273,14 @@ your view is what they check.
 **Brief.**
 ```
 Rethink of a review loop. You judge the loop as a whole, not one finding.
-Read-only: do not edit, commit or push in the repo, do not comment on PRs, do not start subagents.
-You may run read-only commands, and write scripts and notes only under <scratch folder>.
+Read-only: do not create, edit or delete files, do not commit or push, do not comment on PRs, do not
+start subagents. You may run commands that change nothing (git, grep, the tests, a one-line script).
 Repo: <abs path>  Base: <sha>  Head: <sha>  PR: <link, or the branch>
 What the change is for: <the goal, one line>
 Requirements (the user's; a plan must keep them): <one per line>
 The user's own words: <each message about this change and about this loop, copied whole>
 The loop: <loop.trend> · why the rethink is due: <loop.rethink.reasons, or your reason> · <the kind and score of each round>
+Rethinks so far: <"none", or for each one: after which round, by whom, the verdict, what was built after it>
 Evidence: <folder> holds each round's raw reviewer replies, briefs and ledgers, and the probes.
 Real data to test against: <path, or "none">
 What keeps coming back, as the implementer sees it: <2-4 lines>
@@ -289,21 +301,25 @@ Answer in this order:
    that ends them.
 
 Rules: ground every claim in a file, a line or a command you ran, and cite it. Where two designs
-differ, measure them on the real data; do not argue. Do not propose to weaken the review (fewer
-reviewers, a narrower brief, lower severities): the review is not the fault to fix. Prefer removing
-code that fix rounds added to adding code. If a P0 is open, say so first.
+differ, measure them on the real data; do not argue. If you cannot run a measurement, give the exact
+command: the implementer runs it and sends you the output. Do not propose to weaken the review
+(fewer reviewers, a narrower brief, lower severities): the review is not the fault to fix. Prefer
+removing code that fix rounds added to adding code. If a P0 is open, say so first.
+If "Rethinks so far" lists <the `rethinks` limit> or more, they did not end the loop. Choose `stop` or
+`merge-with-follow-ups`, or show by a measurement on the real data why one more change ends it.
 
-Write the full report to <scratch folder>/report.md. Reply in plain English, at most about 900 words,
-with the ratings as one table, and end with only this JSON:
+Your reply is the report: nobody reads files you leave behind. Reply in plain English, at most
+about 1,200 words, with the ratings as one table and each measurement with its command, and end
+with only this JSON:
 {"verdict":"continue|change-approach|merge-with-follow-ups|stop",
  "diagnosis":"2-3 sentences: what the loop is, and why",
  "plan":"what to do next, in order",
  "stop_rule":"how the review ends",
- "narrows":"the requirement that the plan takes away from, and what users lose; empty if none",
- "report":"<path of report.md>"}
+ "narrows":"the requirement that the plan takes away from, and what users lose; empty if none"}
 ```
 
-Save each whole reply in the evidence folder.
+Save each whole reply in the evidence folder. If a strategist gives a command
+that it could not run, run it and send the output, unchanged, to both.
 
 **Compare.** The strategists **agree** when they give the same verdict and
 their plans lead to the same code and the same end of the review. A difference
@@ -311,11 +327,10 @@ of wording or of detail is not a disagreement. If you are not sure, they do
 not agree. Do not pick a side, and do not mix the two plans yourself.
 
 **Debate** (only when they do not agree). Give each strategist the other's
-whole reply and report, unchanged and with nothing of your own, and these
-lines:
+whole reply, unchanged and with nothing of your own, and these lines:
 ```
 Another strategist studied the same loop and recommends something else.
-Its reply: <the whole reply>   Its report: <path>
+Its reply: <the whole reply>
 Check its claims against the files and the real data. Measure where you can.
 Reply with: what it has right that you missed; what you still hold, and the evidence; your position
 now. You may keep your plan, take its plan, or propose a joint plan that uses parts of both.
@@ -329,20 +344,31 @@ Keep each strategist's context. In T3, send the lines to that strategist's own
 thread with `t3_thread_send` and wait for the reply. With a `command` or
 `native` runner, start it again with the brief, its own last reply and these
 lines. One exchange is one such message to each strategist, at the same time.
-After each exchange, compare again with the newest replies. The debate ends
-when:
+After each exchange, compare again with the newest replies.
+
+Only the strategists end a debate; you never do. It ends when:
 - both give the same verdict and plan, their first one or a new joint one:
   they **agreed after a debate**;
-- both set `"final": true`, or 3 [`debate_rounds`] exchanges did not bring
-  agreement: they **did not agree**.
+- both set `"final": true`: they **did not agree**.
+
+If 3 [`debate_rounds`] exchanges brought neither, send both one more message,
+with the other's newest reply and this line in place of the first one:
+`This is the last exchange. Take the other strategist's latest plan as it is ("agree": true), or give your final position ("final": true). A reply that does neither counts as final.`
+Then compare one last time. If each took the other's plan, both plans are
+agreed: use the plan of the strategist that is first in the config.
 
 **Act on the verdict.** An agreed verdict binds you. If you have evidence that
 a claim in it is wrong, send it to both strategists once; they decide.
-- `continue`: the findings are real, separate bugs. Run the next fix round.
+- `continue`: the findings are real, separate bugs. Run the round that was
+  due: a fix round if a P0/P1 is open, the next P2 confirmation round if only
+  P2s are open (its count starts again).
 - `change-approach`: build the plan. Write its acceptance test first, if it
   names one. Delete what the plan replaces (code that fix rounds added). The
-  next round is a fix round on the new code, with coverage reviews from the
-  whole round 1 panel (step 5).
+  next round has coverage reviews of the new code from the whole round 1 panel
+  (step 5), together with what was due: the finders' re-check of a fix round
+  if a P0/P1 was open, the confirmers of the P2 fixes if only P2s were open.
+  A coverage review is a full review of the changed code, so this is never a
+  fix round that P2s started.
 - `merge-with-follow-ups`: with only P2s open, decline them as follow-ups with
   issues ("Fix now"), mirror, and finish at 5/5. With a P0/P1 open, the user
   decides.
@@ -358,9 +384,11 @@ strategist's plan, and to stop. Do not start a fix while you wait.
 user's decision, and `"positions": [{"by": "<model (effort)>", "position":
 "<its final verdict and plan, one line>"}, ...]` gives each side. Then run
 `crossfire rethink --repo OWNER/REPO --pr N --after-round K --head <sha> --by
-"<models with effort, or the user>" --input <file>` (local mode: `--branch
-<branch>` in place of `--pr N`). It posts a rethink card on the PR, adds the
-rethink to the review record, and lets the next round through. Record every
+"<the strategists with their effort>" --input <file>` (`--by "the user"` only
+for `not-agreed`; local mode: `--branch <branch>` in place of `--pr N`). It
+posts a rethink card on the PR, adds the rethink to the review record, and
+lets the next round through. The first verdict recorded for a round stays: a
+second run for the same round changes nothing and says so. Record every
 rethink, also one whose reason was yours to see.
 
 **Tell the user.** Send 5-10 plain lines (in T3 with `send_to_user`): why the
@@ -373,10 +401,10 @@ ratings, the verdict, and what you do now. Do not wait for an answer.
 - the plan narrows a requirement (`narrows` is not empty). Show what users
   lose. Without a yes, use the best-rated option that keeps every requirement;
 - the verdict is `merge-with-follow-ups` and a P0/P1 is open;
-- a P0 is disputed, or a P1 stays disputed after two replies;
-- a third rethink is due [`rethinks`: 2]. Two changes of approach did not end
-  the loop: stop, report, and let the user decide. Record their decision with
-  `crossfire rethink --by "the user"`.
+- a P0 is disputed, or a P1 stays disputed after two replies.
+
+A loop that comes back after rethinks is not a reason to ask: the strategists
+end it (the brief's rule for "Rethinks so far").
 
 ## Status card (every round)
 
@@ -400,15 +428,15 @@ Next: <what you do now, one line>
 ```
 
 The card informs; it does not ask. If "Converging on" is "handling more
-invented inputs", or the trend does not go down, a rethink is due (common
-sense).
+invented inputs", a rethink is due (common sense). The command decides from the
+trend; do not read a rethink into the trend yourself.
 
 ## Asking the user
 
 Crossfire asks rarely: a loop that does not end goes to a rethink, never to a
 question. The questions that remain (a disputed finding, strategists that did
 not agree, a fix or a plan that narrows a requirement, a merge with a P0/P1
-open, a coverage gap, a third rethink) use this format. The user often sees only the question dialog, much
+open, a coverage gap) use this format. The user often sees only the question dialog, much
 later, without the conversation. The dialog alone must let them decide. Use
 the question tool (`AskUserQuestion` in Claude Code, `request_user_input` in
 Codex).
@@ -577,10 +605,17 @@ approval: stop that reviewer, then start it again with the ledger.
 
 **A reviewer that did not start is not a review.** A `t3` task that is still
 `starting` after about 5 minutes, a command that ends with no JSON, or a
-reviewer with no reply after 30 [`review_minutes`] minutes has failed. Check
-the status of each pending reviewer each time you become active (a notice, a
-message from the user). Never say that a review runs unless its status says so
-now. Stop a failed reviewer and start it once more. If it fails again (no
+reviewer with no reply after 30 [`review_minutes`] minutes has failed. A
+reviewer that never starts sends no notice, so nothing wakes you. When you
+start a round, set one deadline: a single wake-up about 5 minutes later. When
+it comes, check each pending reviewer once; if all run, set one more for the
+end of the review time. In T3 Code a deadline is `schedule_task` with
+`schedule: {"type": "once", "runAt": "<time>"}`, bound to the current thread;
+in a harness with background shell commands it is one background `sleep`. A
+deadline is one wake-up, never a loop of checks; remove one that is no longer
+needed. Also check each pending reviewer when you become active for another
+reason (a notice, a message from the user). Never say that a review runs
+unless its status says so now. Stop a failed reviewer and start it once more. If it fails again (no
 usage left, the model is not available, no runner works), it cannot run:
 - use the next configured reviewer that can run, in list order, whatever its
   `when`; prefer one whose model is not your own;
@@ -743,7 +778,9 @@ to the reviewed commit.
    if the model is unknown. Leave reviewer credit on the finding and score card.
    Use "Fixed in `<sha7>`" plus one line, or give evidence for a disagreement.
    Resolve only threads you fixed or declined with a reason. Keep replies
-   short, factual and polite. Skip filler and apologies.
+   short, factual and polite. Skip filler and apologies. A finding that the
+   card marks "outside the diff" or "inline comment refused" has no thread and
+   gets no reply: its outcome goes on the next round's card.
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an
@@ -754,8 +791,10 @@ to the reviewed commit.
 
 ## 5. Next round
 
-**Fix round.** Start one only if the last round had a P0/P1, you changed code to
-fix it, and no rethink is due.
+**Fix round.** Start one only if the last round had a P0/P1, you answered it (a
+fix, or a disagreement with evidence), and no rethink is due. After a round
+that left a P0/P1 open, `crossfire round` refuses a round that lists only
+confirmers: the reviewers of a fix round go in `--reviewers`.
 
 Who reviews it. Each P0/P1 you fixed is re-checked by at least one of its
 finders:
@@ -766,10 +805,13 @@ finders:
 3. A fixed P0/P1 with no reviewer finder (CI or you): the cheapest round 1
    reviewer checks it.
 4. Coverage: before you start the round, count the changed lines each round 1
-   reviewer has not reviewed: the rounds it was not in, plus this fix
-   (`git diff --shortstat <last round head>..HEAD`), or read `coverage_gaps`
-   from the last round's result. A reviewer over about 200
-   [`new_change_lines`] lines gets a coverage review in this round. A fix that
+   reviewer has not reviewed. Read `coverage_gaps` from the last round's
+   result for the rounds it was not in, and add this fix: the lines of your
+   own fix commits (`git diff --shortstat HEAD~<number of fix commits>..HEAD`).
+   Never count `<last round head>..HEAD` across a rebase: that also counts
+   what came in with the new base, which is not part of the change. A reviewer
+   over about 200 [`new_change_lines`] lines gets a coverage review in this
+   round. A fix that
    adds a new design (a new protocol, crypto, auth flow or storage format) gets
    coverage reviews from the whole round 1 panel, whatever its size.
 
@@ -798,6 +840,11 @@ Review all code changed since then: git diff <since sha>..HEAD, in the context o
 change (git diff <base>). Findings so far, with their outcomes: <ledger>.
 Report new findings in that code only; do not re-report ledger ids.
 ```
+If the branch was rebased since that review (the gap's `since_base` is not the
+base now), `git diff <since sha>..HEAD` also shows what came in with the new
+base. Give this line in place of the `git diff <since sha>..HEAD` part:
+`git range-diff <since base>..<since sha> <base>..HEAD` (what the change's own
+commits changed; code that only came in with the new base is not in scope).
 Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
 `--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
 after you showed the gap, or the reviewer cannot run at all (no runner works,
@@ -833,13 +880,14 @@ card says who did not review how many lines, and why.
    (and any coverage reviewers of this round in `--coverage`): `resolved` lists
    the confirmed and the declined ids; open findings are the `still_open` ones.
    No open findings means 5/5 and the approval, if coverage is complete.
-   A confirmation round reports nothing new: `crossfire round` refuses a round
-   that lists only confirmers and has a P0/P1 or an id that no earlier round
-   had. If a P2 fix broke something, that is `still_open` for the id of that
-   fix. If a confirmer reports something else, check it: a real P0/P1 in
-   changed code starts a fix round; anything else is a follow-up under
-   `"declined"`. Do not change this brief, and do not add a wider review to a
-   confirmation round.
+   A confirmation round reports no new P2: `crossfire round` refuses a round
+   that lists only confirmers and has a P2 that no earlier round had. If a P2
+   fix broke something, that is `still_open` for the id of that fix, with the
+   severity it has now. If a confirmer reports something else, check it. A
+   real P0/P1 in changed code goes on this round's card as a new finding, with
+   that confirmer as its finder, and the next round is a fix round. Anything
+   else is a follow-up under `"declined"`. Do not change this brief, and do
+   not add a wider review to a confirmation round.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
    with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
    follow-up (with its issue), mirror, and report it.
@@ -852,12 +900,13 @@ card says who did not review how many lines, and why.
 Done: the last round is 5/5 on the current head (in PR mode the bot approved
 it), every round 1 reviewer reviewed the final code (coverage), and you have no
 P0/P1 concern of your own. In local mode nothing checks coverage for you: count
-it with `git diff --shortstat` per reviewer, as in step 5, before you stop.
+it per reviewer before you stop, as in step 5 (the lines of the fix commits of
+each round it was not in; never a diff across a rebase).
 
 Stuck: a P1 stays disputed after two replies, a P0 is disputed, or the
 strategists did not agree. Show both sides in 2-3 lines each and let the user
 decide. Stopped: a rethink's verdict
-was `stop`, or a third rethink was due. The change stays unmerged; report the
+was `stop`, or no strategist could run. The change stays unmerged; report the
 state, each rethink and the options. Merge with follow-ups: a rethink's verdict
 with only P2s open, or the user's choice with a P0/P1 open. File an issue for
 each open finding and link the issues in the report and in the PR body.
@@ -885,8 +934,10 @@ round must be recorded, including confirmation rounds and a round that only
 declines the last P2s. In local mode the record is also where the command
 reads the loop from: `crossfire record` gives the same `loop` result and the
 same refusals as `crossfire round`. With no `record_dir`, nothing watches a
-local loop for you: count the rounds yourself and run the rethink when a
-reason holds.
+local loop for you, and `crossfire rethink --branch` has nowhere to write:
+count the rounds yourself, run the rethink when a reason holds, keep its
+verdict JSON in the evidence folder, and start the counts again from its
+round.
 
 **Missed findings (only when the config sets `miss_watch`).** When a round
 resolves a finding as `fixed` or `narrowed`, and the watched model reviewed the
