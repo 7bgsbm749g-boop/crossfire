@@ -245,8 +245,10 @@ next fix, not after one more try. Reviews that already run may finish.
 
 **Who.** Always two strategists, so that no single model decides. Take the
 first two entries of the config's `strategists` that can run, each with its own
-model and settings; further entries are reserves, in list order. Start the two
-at the same time, with the same brief. Neither sees the other's reply. Start
+model and settings; further entries are reserves, in list order. The first
+one you take has seat 1, the other has seat 2, and a replacement keeps the
+seat. Start the two at the same time, with the same brief. Neither sees the
+other's reply. Start
 them with the runners of step 2. For `t3`: `delegate_task` with the `t3` object
 as `target`, `role: "research"`, `mode: "async"`; keep each task's thread id
 for the debate. A strategist that does not start has failed (step 2): start it
@@ -346,16 +348,22 @@ thread with `t3_thread_send` and wait for the reply. With a `command` or
 lines. One exchange is one such message to each strategist, at the same time.
 After each exchange, compare again with the newest replies.
 
-Only the strategists end a debate; you never do. It ends when:
-- both give the same verdict and plan, their first one or a new joint one:
-  they **agreed after a debate**;
+Only the strategists end a debate. You never do, and no number of exchanges
+does. It ends when:
+- the newest replies give the same verdict and plan, their first one or a new
+  joint one: they **agreed after a debate**;
 - both set `"final": true`: they **did not agree**.
 
-If 3 [`debate_rounds`] exchanges brought neither, send both one more message,
-with the other's newest reply and this line in place of the first one:
-`This is the last exchange. Take the other strategist's latest plan as it is ("agree": true), or give your final position ("final": true). A reply that does neither counts as final.`
-Then compare one last time. If each took the other's plan, both plans are
-agreed: use the plan of the strategist that is first in the config.
+Until then, send the next exchange. In two cases it gets one more line:
+- One strategist set `"final": true` and the other did not. Send the next
+  message only to the other one, with:
+  `The other strategist's position is final. Take its plan as it is ("agree": true), or give your own final position ("final": true).`
+- 3 [`debate_rounds`] exchanges, or a multiple of that, brought no end. Send
+  both:
+  `<N> exchanges have not ended this debate. Name the new evidence that the last exchange brought. If it brought none, the debate is at its end: set "final": true.`
+
+If each strategist took the other's plan in the same exchange, both accept
+both plans: use the plan that seat 1 held before that exchange.
 
 **Act on the verdict.** An agreed verdict binds you. If you have evidence that
 a claim in it is wrong, send it to both strategists once; they decide.
@@ -428,8 +436,10 @@ Next: <what you do now, one line>
 ```
 
 The card informs; it does not ask. If "Converging on" is "handling more
-invented inputs", a rethink is due (common sense). The command decides from the
-trend; do not read a rethink into the trend yourself.
+invented inputs", a rethink is due (common sense). Where the command computes
+the loop (`loop` in its results), it decides from the trend: do not read a
+rethink into the trend yourself. In local mode with no `record_dir`, apply the
+three counted rules of "A rethink, not a question" yourself.
 
 ## Asking the user
 
@@ -606,14 +616,16 @@ approval: stop that reviewer, then start it again with the ledger.
 **A reviewer that did not start is not a review.** A `t3` task that is still
 `starting` after about 5 minutes, a command that ends with no JSON, or a
 reviewer with no reply after 30 [`review_minutes`] minutes has failed. A
-reviewer that never starts sends no notice, so nothing wakes you. When you
-start a round, set one deadline: a single wake-up about 5 minutes later. When
-it comes, check each pending reviewer once; if all run, set one more for the
-end of the review time. In T3 Code a deadline is `schedule_task` with
-`schedule: {"type": "once", "runAt": "<time>"}`, bound to the current thread;
-in a harness with background shell commands it is one background `sleep`. A
-deadline is one wake-up, never a loop of checks; remove one that is no longer
-needed. Also check each pending reviewer when you become active for another
+reviewer that never starts sends no notice, so nothing wakes you. Every time
+you start reviewers (a round, a second try, a replacement), set one deadline:
+a single wake-up about 5 minutes later. When it comes, check each pending
+reviewer once. A failed one is started again or replaced (below), and that
+start sets its own deadline. For those that run, set one more deadline for
+the end of the review time. In T3 Code a deadline is `schedule_task` with
+`schedule: {"type": "once", "runAt": "<time>"}`, bound to the current thread
+(with `sendMode: "auto"` if you wait inside one long turn); in a harness with
+background shell commands it is one background `sleep`. A deadline is one
+wake-up, never a loop of checks; remove one that is no longer needed. Also check each pending reviewer when you become active for another
 reason (a notice, a message from the user). Never say that a review runs
 unless its status says so now. Stop a failed reviewer and start it once more. If it fails again (no
 usage left, the model is not available, no runner works), it cannot run:
@@ -780,7 +792,8 @@ to the reviewed commit.
    Resolve only threads you fixed or declined with a reason. Keep replies
    short, factual and polite. Skip filler and apologies. A finding that the
    card marks "outside the diff" or "inline comment refused" has no thread and
-   gets no reply: its outcome goes on the next round's card.
+   gets no reply. The next card shows only its id as resolved, so write its
+   outcome in that round's `"note"`: "S5: fixed in `<sha7>`, <one line>".
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an
@@ -805,9 +818,10 @@ finders:
 3. A fixed P0/P1 with no reviewer finder (CI or you): the cheapest round 1
    reviewer checks it.
 4. Coverage: before you start the round, count the changed lines each round 1
-   reviewer has not reviewed. Read `coverage_gaps` from the last round's
-   result for the rounds it was not in, and add this fix: the lines of your
-   own fix commits (`git diff --shortstat HEAD~<number of fix commits>..HEAD`).
+   reviewer has not reviewed since its last review: the fix commits of every
+   round it was not in, plus this fix (`git show --shortstat <sha>` for each
+   commit). Keep this sum per reviewer in the ledger: `coverage_gaps` in a
+   round's result lists only the reviewers that are already over the limit.
    Never count `<last round head>..HEAD` across a rebase: that also counts
    what came in with the new base, which is not part of the change. A reviewer
    over about 200 [`new_change_lines`] lines gets a coverage review in this
@@ -840,11 +854,15 @@ Review all code changed since then: git diff <since sha>..HEAD, in the context o
 change (git diff <base>). Findings so far, with their outcomes: <ledger>.
 Report new findings in that code only; do not re-report ledger ids.
 ```
-If the branch was rebased since that review (the gap's `since_base` is not the
-base now), `git diff <since sha>..HEAD` also shows what came in with the new
-base. Give this line in place of the `git diff <since sha>..HEAD` part:
-`git range-diff <since base>..<since sha> <base>..HEAD` (what the change's own
-commits changed; code that only came in with the new base is not in scope).
+If the branch was rebased since that review, `git diff <since sha>..HEAD` also
+shows what came in with the new base. Then you list the commits for the
+reviewer. `git range-diff <since base>..<since sha> <base>..HEAD` marks each
+commit of the change: `=` unchanged, `!` changed, `>` new, `<` dropped.
+`<since base>` is the gap's `since_base`; if that is empty, it is the base in
+the brief of that round. In place of the `git diff <since sha>..HEAD` part,
+give: `these commits, each with git show <sha>: <sha7 and subject of every
+new and changed commit>. Dropped since then: <subjects, or "none">. The branch
+was rebased: code that only came in with the new base is not in scope.`
 Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
 `--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
 after you showed the gap, or the reviewer cannot run at all (no runner works,

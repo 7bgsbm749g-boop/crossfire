@@ -1619,6 +1619,8 @@ class TestRewrittenHistory(Base):
                 for i in range(ppr.COMPARE_FILE_LIMIT)]
         self.gh.compare[(BASE2, SHA2)] = {"status": "ahead", "files": many}
         self.assertIsNone(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2))
+        self.gh.compare[(SHA2, SHA3)] = {"status": "ahead", "files": many}        # no rewritten history
+        self.assertIsNone(ppr.changed_lines(self.gh, "/repos/o/r", SHA2, SHA3))
         with self.assertRaisesRegex(ppr.CliError, "Model B has not reviewed an unknown number of changed lines"):
             self.approve()
 
@@ -1669,6 +1671,9 @@ class TestLocalLoop(Base):
             input=self.write("other.json", {"verdict": "stop", "diagnosis": "No.", "plan": "Stop."})))
         self.assertEqual((again["status"], again["verdict"]), ("exists", "continue"))    # the first verdict stays
         self.assertTrue(any("already recorded with the verdict continue" in w for w in again["warnings"]))
+        same = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
+                                                  by="Model S (xhigh), Model T (xhigh)", input=inp, repo_dir="."))
+        self.assertEqual((same["status"], same["warnings"]), ("exists", []))             # the same input again
         with self.assertRaisesRegex(ppr.CliError, "round 9 is not in the review record of this branch"):
             ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=9, head=SHA,
                                                by="Model S (xhigh)", input=inp, repo_dir="."))
@@ -1700,6 +1705,23 @@ class TestLocalLoop(Base):
         rec = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual((rec["repo"], rec["pr"], len(rec["rethinks"])), ("o/r", 1, 1))
         self.assertEqual(ppr.record_file(str(self.records), "o", "r", 1, None), path)
+
+    def test_only_the_input_of_the_card_fills_a_record_without_the_rethink(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F(line=99)]})
+        path = self.records / "r-pr1.json"
+        run = lambda name, plan: ppr.cmd_rethink(argparse.Namespace(
+            repo="o/r", pr=1, branch=None, after_round=1, head=SHA, by="Model S", repo_dir=".",
+            input=self.write(name, {"verdict": "continue", "diagnosis": "A real bug.", "plan": plan})),
+            ppr.Auth(gh, "app", "bot[bot]"))
+        self.assertEqual(run("first.json", "Go on.")["status"], "posted")
+        path.unlink()                                                     # as if the record write had failed
+        other = run("other.json", "Rewrite the matcher.")                 # the same verdict, another plan
+        self.assertEqual((other["status"], other["verdict"]), ("exists", "continue"))
+        self.assertTrue(any("differs from that card" in w for w in other["warnings"]))
+        self.assertFalse(path.exists())
+        self.assertEqual(run("first.json", "Go on.")["status"], "exists")
+        self.assertEqual([r["plan"] for r in json.loads(path.read_text(encoding="utf-8"))["rethinks"]], ["Go on."])
 
     def test_strategist_config(self):
         cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]

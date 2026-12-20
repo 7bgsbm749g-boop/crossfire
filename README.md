@@ -86,7 +86,8 @@ next step (see [Roadmap](#roadmap)).
    each with a fresh context. There are always two: if one cannot run,
    another model takes its seat. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
-   say that they cannot agree. Only the strategists end a debate. The agent
+   say that they cannot agree. Only the strategists end a debate; no limit
+   on exchanges does. The agent
    acts on an agreed verdict and tells you. It asks you only when the
    strategists cannot agree, when the plan takes away something you asked for,
    or when a merge would leave a P0/P1 open. If rethinks did not end a loop,
@@ -236,7 +237,7 @@ agent runs any measurement that it cannot run itself.
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
 | `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. Also: rounds that may bring new findings after a round with no P0/P1 before a rethink is due. |
 | `rethinks` | 2 | Rethinks on one change after which the next one must end the loop: stop, merge with follow-ups, or a change that a measurement shows will end it. |
-| `debate_rounds` | 3 | Exchanges in a debate after which each strategist must take the other's plan or give its final position. |
+| `debate_rounds` | 3 | Exchanges in a debate after which the strategists are asked what new evidence the last one brought. No number of exchanges ends a debate: only the strategists do. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
 `record_dir` (default `null`): a folder for one JSON record per reviewed PR
@@ -367,10 +368,12 @@ approves anyway and puts the gap and the reason on the card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
 an amended commit), the two versions of the change are compared, so a rebase
-alone counts as zero changed lines. A line that moved counts. When GitHub
-gives no patch for a file, both of its versions count in full, and when a
-comparison has 300 files or more the count is unknown: an unknown count is a
-gap.
+alone counts as zero changed lines. A changed line that moved among the other
+changed lines counts. A block that moved as a whole to another place in the
+file, with no other change, is not seen. When GitHub gives no patch for a
+file, both of its versions count in full. When any comparison lists 300 files
+or more, the list can be cut off and the count is unknown: an unknown count
+is a gap.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
@@ -393,7 +396,8 @@ a warning.
 The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
 that failed half way can simply run again. A round that is already posted
-gives `"status": "exists"` with the same `loop` and `coverage_gaps`. When the config sets `record_dir`,
+gives `"status": "exists"`, with `loop` and `coverage_gaps` as they are on the
+PR now (later rounds included). When the config sets `record_dir`,
 the round is also added to the review record (see [`record`](#record)).
 
 ### `record`
@@ -445,7 +449,8 @@ rethinks on one change, the message for the next due rethink tells the agent
 that the strategists must now end the loop. `--by "the user"` is for a
 `not-agreed` verdict that you decided. The first verdict for a round stays:
 running it again for the same round gives `"status": "exists"` with that
-verdict, and a warning if the input has another one. With `--branch` it needs
+verdict. If the input is not the one on the card, it is not written to the
+review record either, and the result has a warning. With `--branch` it needs
 `record_dir`, and the round must be in the record.
 
 ### `reply`
