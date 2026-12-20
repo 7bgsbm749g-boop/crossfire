@@ -8,6 +8,7 @@ import difflib
 import hashlib
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import random
@@ -702,7 +703,14 @@ class TestRound(Base):
             self.assertEqual(gh.reviews[0]["state"], "PENDING", what)
             self.assertFalse([c for c in gh.calls if c[0] == "DELETE"], what)
             self.assertFalse(gh.posts("/events"), what)
-            self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), what)
+            # Text of the developer is named as such. A list that is not complete is not: nothing shows
+            # who wrote the comment that it leaves out.
+            kept = next(w for w in res["warnings"] if "stays as it is" in w)
+            if what.startswith("the developer"):
+                self.assertIn(ppr.NOT_OWN, kept)
+            else:
+                self.assertIn("it has 2 comments and GitHub's list of them has 1", kept)
+                self.assertNotIn(ppr.NOT_OWN, kept)
             self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
 
     def test_a_pending_review_that_cannot_be_read_again_is_kept_and_says_why(self):
@@ -762,6 +770,51 @@ class TestRound(Base):
         self.assertEqual(res["findings"][1]["url"], None)
         self.assertIn("· S2 · inline comment not found", gh.reviews[0]["body"])
         self.assertIn("Other words.", gh.reviews[0]["body"])
+
+    def test_a_list_that_leaves_out_crossfires_own_comment_does_not_blame_the_developer(self):
+        own = dict(auth_mode="gh", login="octo")
+        gh = FakeGitHub()
+        data = {"findings": [F(body="Why it breaks."), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data, **own)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}                # every comment is crossfire's own
+        res = self.run_round(gh, data, **own)
+        self.assertEqual((res["status"], res["event"], gh.reviews[0]["state"]), ("posted", "NONE", "PENDING"))
+        self.assertFalse([c for c in gh.calls if c[0] == "DELETE"])
+        kept = next(w for w in res["warnings"] if "stays as it is" in w)
+        self.assertIn("it has 2 comments and GitHub's list of them has 1", kept)
+        self.assertNotIn(ppr.NOT_OWN, kept)
+        # The next round cannot delete it either, and gives the same reason.
+        res = self.run_round(gh, data, k=2, **own)
+        self.assertTrue(any("still on the PR" in w and "GitHub's list of them has 1" in w for w in res["warnings"]))
+        gh.hidden = set()
+        self.run_round(gh, data, k=3, **own)                            # the whole list: all of it is crossfire's
+        self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED"])
+
+    def test_threads_that_cannot_be_read_after_the_publish_give_a_warning(self):
+        gh = FakeGitHub()
+        data = {"findings": [F(body="Why it breaks."), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}
+        real, state = gh._graphql, {"published": False}
+
+        def read(q, v):
+            if "reviewThreads" in q and gh.reviews[0]["state"] != "PENDING":
+                return {"errors": [{"message": "Something went wrong"}]}
+            return real(q, v)
+
+        with mock.patch.object(gh, "_graphql", side_effect=read):
+            res = self.run_round(gh, data)
+        self.assertEqual((res["event"], gh.reviews[0]["state"]), ("COMMENT", "COMMENTED"))
+        # The comment is public, but the result cannot show its thread: it says so and says what to do.
+        self.assertEqual([(f["url"] is None, f["inline"]) for f in res["findings"]], [(True, False), (False, True)])
+        said = [w for w in res["warnings"] if "could not be read after it was published" in w]
+        self.assertEqual(len(said), 1)
+        self.assertIn("no link for S1", said[0])
+        self.assertIn("crossfire status", said[0])
+        # With no finding in doubt there is no such request and no warning.
+        gh = FakeGitHub()
+        res = self.run_round(gh, data)
+        self.assertFalse([w for w in res["warnings"] if "could not be read" in w])
 
     def test_a_comment_without_a_link_gets_one_from_its_id(self):
         gh = FakeGitHub()
@@ -1983,12 +2036,14 @@ class TestRewrittenHistory(Base):
     BASES = ("complete", "cut off", "diverged")
 
     @classmethod
-    def count(cls, trees, base="complete", renames=((), (), ()), github=None):
+    def count(cls, trees, base="complete", renames=((), (), ()), github=None, lookup=True):
         """The changed lines between two versions of a change, from four trees: the old base, the old
         head, the new base and the new head. `base`: GitHub's list of what the base branch changed is
         complete, is cut off, or is not given because the two bases diverged. `renames`: by the old
-        version, by the new version and by the base branch. `github`: a list that gets the fake."""
+        version, by the new version and by the base branch. `github`: a list that gets the fake.
+        `lookup`: GitHub gives the file versions."""
         gh = FakeGitHub()
+        gh.refuse_objects = not lookup
         for commit, tree in zip((BASE1, SHA, BASE2, SHA2), trees):
             gh.put(commit, tree)
         gh.comparison(BASE1, SHA, renames=renames[0])
@@ -2189,6 +2244,162 @@ class TestRewrittenHistory(Base):
         self.assertEqual(self.count(({"x": page}, {"x": page, "y": page}, {"x": page}, {"y": page}),
                                     renames=((), [("x", "y")], ())), 133)
 
+    def test_a_file_that_moves_to_a_path_that_became_free_counts_no_line(self):
+        doc = self.text([f"row {i}" for i in range(131)])
+        was = self.text([f"old {i}" for i in range(80)])
+        away = ((), (), [("p", "q")])
+        for base in self.BASES:
+            # The change adds a file. The base branch renames another file away, and the new version has
+            # the added file at the path that is now free.
+            trees = ({"p": was}, {"p": was, "a": doc}, {"q": was})
+            self.assertEqual(self.count((*trees, {"q": was, "p": doc}), base, renames=away), 0, base)
+            # The added file stays where it was too: the file at the free path is a copy.
+            self.assertEqual(self.count((*trees, {"q": was, "a": doc, "p": doc}), base, renames=away), 131, base)
+            # The change itself removed the file at that path, or renamed it away.
+            self.assertEqual(self.count(({"p": was}, {"a": doc}, {"p": was}, {"p": doc}), base), 0, base)
+            self.assertEqual(self.count(({"p": was}, {"r": was, "a": doc}, {"p": was}, {"r": was, "p": doc}), base,
+                                        renames=([("p", "r")], (), ())), 0, base)
+            self.assertEqual(self.count(({"p": was}, {"a": doc}, {"p": was}, {"a": doc, "p": doc}), base), 131, base)
+        # The change also edited the file that the base branch renamed away.
+        edit = was.replace("old 5\n", "old 5, by the change\n")
+        self.assertEqual(self.count(({"p": was}, {"p": edit, "a": doc}, {"q": was}, {"q": edit, "p": doc}),
+                                    renames=away), 0)
+        # GitHub does not give the file versions: the lists alone say that the two added files are one.
+        z, up = {"z": "z\n"}, {"z": "z\n", "up": "u\n"}
+        self.assertEqual(self.count((z, {**z, "a/old.md": doc}, up, {**up, "a/new.md": doc}), lookup=False), 0)
+        self.assertEqual(self.count((z, {**z, "a/old.md": doc}, up, {**up, "a/old.md": doc, "a/new.md": doc}),
+                                    lookup=False), 131)
+
+    def test_a_file_that_both_sides_edited_counts_no_line_at_another_path(self):
+        a = self.text([f"a {i}" for i in range(130)])
+        mine, theirs = a.replace("a 5\n", "a 5, by the change\n"), a.replace("a 100\n", "a 100, by the base\n")
+        both = mine.replace("a 100\n", "a 100, by the base\n")
+        q = self.text([f"q {i}" for i in range(80)])
+        # The change edits a and renames q to r. The base branch edits a in another place. The new
+        # version has a, with both edits, at the path q: GitHub lists a as removed and q as changed.
+        trees = ({"a": a, "q": q}, {"a": mine, "r": q}, {"a": theirs, "q": q})
+        for base in self.BASES:
+            self.assertEqual(self.count((*trees, {"q": both, "r": q}), base, renames=([("q", "r")], (), ())), 0, base)
+            # The author also adds a line to it.
+            self.assertEqual(self.count((*trees, {"q": both + "by the author\n", "r": q}), base,
+                                        renames=([("q", "r")], (), ())), 1, base)
+            self.assertEqual(self.count((*trees, {"a": both, "r": q}), base,
+                                        renames=([("q", "r")], [("q", "r")], ())), 0, base)
+
+    def test_a_file_that_the_change_moves_to_a_path_that_the_new_base_has_is_there_once(self):
+        x = self.text([f"x {i}" for i in range(300)])
+        # The change moves f to n. The base branch then has another file at n. A rebase alone has the
+        # file of the change there.
+        trees = ({"f": x}, {"n": x}, {"f": x, "n": x.replace("x 7\n", "x 7, earlier\n")})
+        moved = [("f", "n")]
+        for base in self.BASES:
+            self.assertEqual(self.count((*trees, {"n": x}), base, renames=(moved, (), ())), 0, base)
+            # The new version also has a copy: GitHub lists the copy as the renamed file.
+            copy = (*trees, {"n": x, "c": x})
+            self.assertEqual(self.count(copy, base, renames=(moved, [("f", "c")], ())), 300, base)
+        # The copy cannot be read. The diffs that GitHub lists do not have the lines of the file that
+        # the base branch had at n: no count.
+        with mock.patch.object(ppr, "FILE_SIZE_LIMIT", 50):
+            self.assertIsNone(self.count(copy, renames=(moved, [("f", "c")], ())))
+
+    def test_files_at_each_others_paths_are_compared_by_path_when_that_counts_less(self):
+        x = self.text([f"line {i}" for i in range(180)])
+        first, later = x.replace("line 20\n", "line 20, first\n"), x.replace("line 150\n", "line 150, later\n")
+        # One version renames p to r and adds a. The other one renames p to a and adds r. The file at
+        # a path differs by one line from the file that the other version has there.
+        one, other = ({"a": first, "r": x}, [("p", "r")]), ({"a": x, "r": later}, [("p", "a")])
+        for (old, old_renames), (new, new_renames) in ((one, other), (other, one)):
+            self.assertEqual(self.count(({"p": x}, old, {"p": x}, new), renames=(old_renames, new_renames, ())), 4)
+        # Two files exchanged their paths: no line.
+        y = self.text([f"other {i}" for i in range(90)])
+        self.assertEqual(self.count(({"z": "z\n"}, {"z": "z\n", "a": x, "b": y}, {"z": "z\n"},
+                                     {"z": "z\n", "a": y, "b": x})), 0)
+
+    def test_files_that_are_almost_the_same_are_compared_at_their_own_paths(self):
+        block = self.BLOCK
+
+        def with_block(lines, at):
+            return self.text(lines[:at] + block + lines[at:])
+
+        for size in (400, 100):                                         # the files are longer than the block, or shorter
+            one = self.BELOW[:size]
+            other = ["another first line"] + one[1:]
+            a, b, near, far = self.text(one), self.text(other), size // 8, size - size // 8
+            for kind in self.BASES:
+                # The change adds the same block to two files that differ by one line. The new version has
+                # the block in another place in each, and b now has the first line of a. By their lines
+                # alone, the two files exchanged their names and one line changed.
+                trees = ({"a": a, "b": b}, {"a": with_block(one, near), "b": with_block(other, far)}, {"a": a, "b": b},
+                         {"a": with_block(one, far), "b": with_block(one, near)})
+                moved = 2 * min(len(block), far - near)                 # a block that moved, as a diff counts it
+                self.assertEqual(self.count(trees, kind), 2 * moved + 2, (size, kind))
+                # The two files have the same text: each one is now what the other one was.
+                trees = ({"a": a, "b": a}, {"a": with_block(one, near), "b": with_block(one, far)}, {"a": a, "b": a},
+                         {"a": with_block(one, far), "b": with_block(one, near)})
+                self.assertEqual(self.count(trees, kind), 2 * moved, (size, kind))
+                # The change adds the block to a. The new version has it in b, and b has the text of a.
+                trees = ({"a": a, "b": b}, {"a": with_block(one, near), "b": b}, {"a": a, "b": b},
+                         {"a": a, "b": with_block(one, near)})
+                self.assertEqual(self.count(trees, kind), 502, (size, kind))
+        # Two files with no line in common, each with a line that the change added, exchanged their paths.
+        p, r = self.text([f"p {i}" for i in range(150)]), self.text([f"r {i}" for i in range(120)])
+        for kind in self.BASES:
+            self.assertEqual(self.count(({"a": p, "b": r}, {"a": p + "mine\n", "b": r + "mine\n"}, {"a": p, "b": r},
+                                         {"a": r + "mine\n", "b": p + "mine\n"}), kind), 0, kind)
+
+    def test_a_file_at_the_path_that_a_file_like_it_left_is_compared_with_that_file(self):
+        block, one = self.BLOCK, self.BELOW
+        other = ["another first line"] + one[1:]
+
+        def with_block(lines, at):
+            return self.text(lines[:at] + block + lines[at:])
+
+        a, b, renamed = self.text(one), self.text(other), ((), [("y", "x")], ())
+        for kind in self.BASES:
+            # The change adds the same block to two files. The new version has the block in another
+            # place in each, and the second file under a new name. That file is then the same as the
+            # first one was: by the files alone, the first file went to the new name.
+            trees = ({"a": a, "y": b}, {"a": with_block(one, 50), "y": with_block(other, 350)}, {"a": a, "y": b},
+                     {"a": with_block(one, 350), "x": with_block(one, 50)})
+            self.assertEqual(self.count(trees, kind, renames=renamed), 1002, kind)
+            trees = ({"a": a, "y": a}, {"a": with_block(one, 50), "y": with_block(one, 350)}, {"a": a, "y": a},
+                     {"a": with_block(one, 350), "x": with_block(one, 50)})
+            self.assertEqual(self.count(trees, kind, renames=renamed), 1000, kind)
+            # The change adds the block to a. The new version has it in the second file, under a new name.
+            trees = ({"a": a, "y": b}, {"a": with_block(one, 50), "y": b}, {"a": a, "y": b},
+                     {"a": a, "x": with_block(one, 50)})
+            self.assertEqual(self.count(trees, kind, renames=renamed), 502, kind)
+        # The same two trees come from files that only moved. The change edits f and adds a copy of it
+        # with one more edit. The new version has f under a new name and the copy at the path of f. The
+        # data does not say which it was, so the file at f is compared with the one that was there: the
+        # lines by which the two differ count, for f and for the file that moved away.
+        f = self.text([f"f {i}" for i in range(150)])
+        mine = f.replace("f 5\n", "f 5, by the change\n")
+        copy = mine.replace("f 9\n", "f 9, in the copy\n")
+        self.assertEqual(self.count(({"f": f}, {"f": mine, "n": copy}, {"f": f}, {"m": mine, "f": copy})), 4)
+        w = [f"w {i}" for i in range(300)]
+        far = self.text(w[:100] + [f"other {i}" for i in range(120)] + w[220:])
+        mine = self.text(w + ["by the change"])
+        self.assertEqual(self.count(({"f": self.text(w)}, {"f": mine, "n": far}, {"f": self.text(w)},
+                                     {"m": mine, "f": far})), 482)
+
+    def test_a_copy_of_a_file_that_the_base_branch_took_counts_with_no_file_versions(self):
+        x = self.text([f"x {i}" for i in range(300)])
+        mine = x.replace("x 7\n", "x 7, by the change\n")
+        renames = ([("f", "n")], [("f", "c")], ())
+        # The change moves f to n and edits it. The base branch takes that file at n and keeps f. The new
+        # version moves f to c with the same edit: n and c are the same file twice.
+        copy = ({"f": x}, {"n": mine}, {"f": x, "n": mine}, {"n": mine, "c": mine})
+        self.assertEqual(self.count(copy, renames=renames), 300)
+        # GitHub does not give the file versions. The lists do not say that the new base has a file at n,
+        # and they are the same as for a file that only moved once more: no count.
+        for kind in self.BASES:
+            self.assertIsNone(self.count(copy, kind, renames=renames, lookup=False), kind)
+        # The base branch did not change n: the file only moved once more.
+        once = ({"f": x}, {"n": mine}, {"f": x, "up": "u\n"}, {"up": "u\n", "c": mine})
+        self.assertEqual(self.count(once, renames=renames), 0)
+        self.assertEqual(self.count(once, renames=renames, lookup=False), 0)
+
     def test_a_rebase_alone_of_many_files_counts_no_line_with_each_list_of_the_base(self):
         files = {f"f{i}.py": self.text([f"{i} line {j}" for j in range(40)]) for i in range(250)}
         edited = {path: text.replace(" line 7\n", " line 7, by the change\n") for path, text in files.items()}
@@ -2357,6 +2568,39 @@ class TestRewrittenHistory(Base):
         self.assertEqual(ppr.changed_lines(self.gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2), 34)
 
 
+def renames_as_git_finds_them(old, new):
+    """The renames between two trees (path to text) as Git reports them: a removed file and an added
+    file with the same content first, then the two that have most lines in common, if that is at least
+    half of the lines of the larger one."""
+    gone, came = [p for p in sorted(old) if p not in new], [p for p in sorted(new) if p not in old]
+    close = []
+    for s in gone:
+        for d in came:
+            a, b = old[s].split("\n"), new[d].split("\n")
+            shared = sum((collections.Counter(a) & collections.Counter(b)).values())
+            if 2 * shared >= max(len(a), len(b)):
+                close.append((old[s] != new[d], -shared, s, d))
+    out = []
+    for _, _, s, d in sorted(close):
+        if s in gone and d in came:
+            out.append((s, d))
+            gone.remove(s)
+            came.remove(d)
+    return out
+
+
+def lines_apart(one, other):
+    """The lines that a diff of two lists of lines removes and adds."""
+    ops = difflib.SequenceMatcher(None, one, other, autojunk=False).get_opcodes()
+    return sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
+
+
+def almost_the_same(one, other):
+    """Two lists of lines have at least half of the lines of the shorter one in common."""
+    shared = sum((collections.Counter(one) & collections.Counter(other)).values())
+    return 2 * shared >= min(len(one), len(other))
+
+
 class TestRewrittenHistoryAtRandom(unittest.TestCase):
     """Random changes on a base branch that moved. The change and the base branch edit, rename and remove
     files. The author then edits, renames, removes, copies and brings back files in the new version. The
@@ -2365,11 +2609,15 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
     STEPS = ["edit", "remove", "add", "copy", "bring back", "rename", "rename and edit", "rename an added file",
              "remove an added file", "copy becomes rename", "rename becomes removal", "rename becomes copy",
              "rename to another name", "rename undone", "other file at the old name"]
+    RENAMES = {"rename", "rename an added file", "rename to another name", "rename undone"}
 
-    def case(self, rng, steps):
-        """One case: the count with a complete list of the base's changes and with a list that is cut
-        off, the lines by which the new version differs from the rebase alone, the lines that the
-        replay keeps from the base branch, and the steps of the author."""
+    def case(self, rng, steps, only=None):
+        """One case: the trees (the old base, the old head, the new base, the rebase alone, the new
+        head, each with the lines of its files), the renames that GitHub reports (by the old version,
+        the new version and the base branch), the lines by which the new version differs from the
+        rebase alone, the lines that the replay keeps from the base branch, and the steps of the
+        author. `only`: the steps to choose from. The step "move any file" keeps no record of the
+        renames: it is for lists that are made as Git makes them."""
         names = [f"f{i}.py" for i in range(6)]
         base = {n: [f"{n} line {j}" for j in range(30)] for n in names}
         # The change: what it does to each file of the base, and the files that it adds.
@@ -2422,7 +2670,7 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         # The author's steps. `renames` is what GitHub reports as renamed between the new base and head.
         done = []
         for uid in range(1, steps + 1):
-            step = rng.choice(self.STEPS)
+            step = rng.choice(only or self.STEPS)
             files, sources = sorted(head), {s for s, _ in renames}
             own = [p for p in sorted(added) if p in head and took[p] == "no"]
             as_base = [p for p in files if p not in sources and head[p] == new_base.get(p)]
@@ -2434,6 +2682,12 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                 p = rng.choice(files)
                 del head[p]
                 renames = [(s, d) for s, d in renames if d != p]
+            elif step == "move any file" and files:
+                # To a new name, or to a path that one of the trees has and that is free.
+                p = rng.choice(files)
+                free = sorted({n for tree in (base, old_head, new_base, rebased) for n in tree} - set(head))
+                to = rng.choice(free) if free and rng.random() < 0.5 else f"moved{uid}_{p}"
+                head[to] = head.pop(p)
             elif step == "add":
                 head[f"author{uid}.py"] = [f"author {uid} line {j}" for j in range(12)]
             elif step == "copy" and files:
@@ -2446,8 +2700,11 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                 renames.append((p, f"a{uid}_{p}"))
             elif step == "rename an added file" and own:
                 p = rng.choice(own)
-                head[f"moved{uid}_{p}"] = head.pop(p)
-                renames = [(s, f"moved{uid}_{p}" if d == p else d) for s, d in renames]
+                # To a new name, or to a path of the old base that the base branch or the change freed.
+                freed = [n for n in names if n not in head]
+                to = rng.choice(freed) if freed and rng.random() < 0.5 else f"moved{uid}_{p}"
+                head[to] = head.pop(p)
+                renames = [(s, to if d == p else d) for s, d in renames if s != to]
             elif step == "remove an added file" and own:
                 p = rng.choice(own)
                 del head[p]
@@ -2479,17 +2736,6 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                 continue
             done.append(step)
 
-        gh = FakeGitHub()
-        for commit, tree in ((BASE1, base), (SHA, old_head), (BASE2, new_base), (SHA2, head)):
-            gh.put(commit, {p: "\n".join(c) + "\n" for p, c in tree.items()})
-        gh.comparison(BASE1, SHA, renames=old_renames)
-        gh.comparison(BASE2, SHA2, renames=renames)
-        gh.comparison(BASE1, BASE2, renames=base_renames)
-        gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": []}
-        count = ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
-        gh.compare[(BASE1, BASE2)]["files"] = [{"filename": f"other{i}.py", "status": "modified"}
-                                               for i in range(ppr.COMPARE_FILE_LIMIT)]
-        cut_off = ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
         # A rename moves no line, so the lines of all files together are compared.
         was, now = (collections.Counter(line for c in tree.values() for line in c) for tree in (rebased, head))
         differ = sum(((was - now) + (now - was)).values())
@@ -2499,33 +2745,115 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         # already and does not count.
         kept = (sum(fate[n] == "remove" and new_base.get(n) not in (None, base[n]) for n in names)
                 + sum(how == "earlier" for how in took.values()))
-        return count, cut_off, differ, kept, done
+        return (base, old_head, new_base, rebased, head), (old_renames, renames, base_renames), differ, kept, done
+
+    @staticmethod
+    def counts(trees, renames=None):
+        """The count for four trees (the old base, the old head, the new base, the new head) with a
+        complete list of the base's changes, and with a list that is cut off. `renames`: by the old
+        version, the new version and the base branch; None: as Git finds them."""
+        base, old_head, new_base, head = ({p: "\n".join(c) + "\n" for p, c in tree.items()} for tree in trees)
+        if renames is None:
+            renames = [renames_as_git_finds_them(*pair) for pair in ((base, old_head), (new_base, head),
+                                                                     (base, new_base))]
+        gh = FakeGitHub()
+        for commit, tree in ((BASE1, base), (SHA, old_head), (BASE2, new_base), (SHA2, head)):
+            gh.put(commit, tree)
+        gh.comparison(BASE1, SHA, renames=renames[0])
+        gh.comparison(BASE2, SHA2, renames=renames[1])
+        gh.comparison(BASE1, BASE2, renames=renames[2])
+        gh.compare[(SHA, SHA2)] = {"status": "diverged", "files": []}
+        count = ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
+        gh.compare[(BASE1, BASE2)]["files"] = [{"filename": f"other{i}.py", "status": "modified"}
+                                               for i in range(ppr.COMPARE_FILE_LIMIT)]
+        return count, ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
 
     def test_the_count_is_never_below_what_the_author_changed(self):
-        rng = random.Random(20)
-        counted = 0
-        for i in range(3000):
-            count, cut_off, differ, kept, done = self.case(rng, rng.randint(0, 3))
-            about = f"case {i}: {done}"
-            self.assertIsNotNone(count, about)                          # a complete list always gives a count
-            self.assertGreaterEqual(count + kept, differ, about)
-            self.assertTrue(count or not differ, about)
-            if not done:
-                self.assertLessEqual(count, kept, about)                # a rebase alone
-            # A list that is cut off gives the same count, or no count.
-            self.assertIn(cut_off, (count, None), about)
-            counted += cut_off is not None
-        self.assertGreater(counted, 1000)
+        # The renames are as the steps made them, and then as Git finds them: a file that the change
+        # copies and removes is then a renamed file.
+        for seed, cases, as_git in ((20, 3000, False), (22, 2000, True)):
+            rng = random.Random(seed)
+            counted = 0
+            for i in range(cases):
+                trees, renames, differ, kept, done = self.case(rng, rng.randint(0, 3))
+                count, cut_off = self.counts(trees[:3] + trees[4:], None if as_git else renames)
+                about = f"case {i}: {done}, renames as Git finds them: {as_git}"
+                self.assertIsNotNone(count, about)                      # a complete list always gives a count
+                self.assertGreaterEqual(count + kept, differ, about)
+                self.assertTrue(count or not differ, about)
+                if not as_git and (not done or set(done) <= self.RENAMES):
+                    self.assertLessEqual(count, kept, about)            # a rebase alone, and renames alone
+                # A list that is cut off gives the same count, or no count.
+                self.assertIn(cut_off, (count, None), about)
+                counted += cut_off is not None
+            self.assertGreater(counted, cases // 3)
+
+    def test_files_that_only_move_count_no_line(self):
+        rng, strict = random.Random(23), 0
+        for i in range(1500):
+            trees, _, _, _, done = self.case(rng, rng.randint(1, 3), only=["move any file"])
+            alone, _ = self.counts(trees[:4])
+            # One exception: two files of the new head are almost the same. By the files alone, one of
+            # them at the path of the other one is the same as a change in that file. So the two can be
+            # compared with each other: twice the lines by which they differ.
+            texts = sorted({tuple(c) for c in trees[4].values()})
+            near = sum(2 * lines_apart(one, other) for one, other in itertools.combinations(texts, 2)
+                       if almost_the_same(one, other))
+            strict += not near
+            for n in self.counts(trees[:3] + trees[4:]):
+                if n is not None:
+                    self.assertLessEqual(n, alone + near, f"case {i}: {len(done)} moves")
+        self.assertGreater(strict, 1000)
+
+    def test_a_copy_next_to_a_renamed_file_counts_by_path_when_another_file_moves(self):
+        # The change renames a file and adds a copy of it, and the base branch changes 120 of its 300
+        # lines. GitHub lists one of the two as the renamed file.
+        was = [f"x {i}" for i in range(300)]
+        onto = was[:100] + [f"base {i}" for i in range(100, 220)] + was[220:]
+        edited = onto[:5] + ["x 5, by the author"] + onto[6:]
+        other = [f"y {i}" for i in range(50)]
+        trees = [{"f5.py": was, "f0.py": other}, {"f0.py": other, "r_f5.py": was, "new0.py": was},
+                 {"f5.py": onto, "f0.py": other}]
+        heads = ({"f0.py": other, "r_f5.py": onto, "new0.py": was},      # a rebase alone
+                 {"f5.py": other, "r_f5.py": onto, "new0.py": was},      # and the other file moves to the free path
+                 {"f5.py": other, "r_f5.py": edited, "new0.py": was})    # and the author changes one line
+
+        def text(tree):
+            return {p: "\n".join(c) + "\n" for p, c in tree.items()}
+
+        def counts(listed):
+            return [self.counts(trees + [head], [[("f5.py", listed)],
+                                                 renames_as_git_finds_them(text(trees[2]), text(head)), []])
+                    for head in heads]
+
+        # It lists the file that the change renamed. The replay has the lines of the base branch there.
+        self.assertEqual(counts("r_f5.py"), [(0, 0), (0, 0), (2, 2)])
+        # It lists the copy. The replay then has the lines of the base branch in the copy, and the new
+        # head has them in the renamed file: two files that are almost the same, exchanged. After a
+        # rebase alone the content says which file is which. When the other file moves, GitHub lists
+        # the renamed file as an added file in both versions: the same file at the same path, which is
+        # compared with itself. The data does not say that the two files only exchanged.
+        self.assertEqual(counts("new0.py"), [(0, 0), (480, 480), (482, 482)])
+
+    def test_two_files_that_are_almost_the_same_and_exchange_paths_count_by_path(self):
+        # The same two trees come from 120 changed lines in each of the two files, each at its own path.
+        # The data does not say which it was, and a count that is too low lets a reviewer miss a review.
+        one = [f"x {i}" for i in range(300)]
+        other = one[:100] + [f"base {i}" for i in range(100, 220)] + one[220:]
+        kept = {"k": ["k"]}
+        self.assertEqual(self.counts([kept, {**kept, "f": one, "n": other}, kept, {**kept, "f": other, "n": one}]),
+                         (480, 480))
 
     def test_files_that_cannot_be_read_do_not_lower_the_count(self):
         for limit, value in (("FILE_SIZE_LIMIT", 50), ("LINE_PAIR_LIMIT", 10), ("CONTENT_FILE_LIMIT", 2)):
-            rng = random.Random(21)
-            with mock.patch.object(ppr, limit, value):
-                for i in range(1000):
-                    count, cut_off, differ, kept, done = self.case(rng, rng.randint(0, 3))
-                    for n in (count, cut_off):
-                        if n is not None:
-                            self.assertGreaterEqual(n + kept, differ, f"{limit}, case {i}: {done}")
+            for seed, cases, as_git in ((21, 1000, False), (24, 400, True)):
+                rng = random.Random(seed)
+                for i in range(cases):
+                    trees, renames, differ, kept, done = self.case(rng, rng.randint(0, 3))
+                    with mock.patch.object(ppr, limit, value):
+                        for n in self.counts(trees[:3] + trees[4:], None if as_git else renames):
+                            if n is not None:
+                                self.assertGreaterEqual(n + kept, differ, f"{limit}, case {i}: {done}, {as_git}")
 
 
 class TestLocalLoop(Base):

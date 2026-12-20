@@ -377,27 +377,40 @@ approves anyway and puts the gap and the reason on the card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
 an amended commit), the command reads the versions of each changed file from
-GitHub and replays the old version on the new base, as a rebase does. The
-lines by which the new version differs from that result count: what the
-author added, removed, changed or moved. So a rebase alone counts as zero
-changed lines, and a block that moved to another place counts as removed
-lines and added lines, as in a normal diff. A file is followed across a
-rename, by the base branch or by either version of the change, so a rename
-alone counts no line. A file that one version renames and the other removes
-or copies counts as the removed or added file. Lines are counted as Git
-counts them.
+GitHub and compares two sets of files: the old version replayed on the new
+base, as a rebase alone gives it, and the new version. The lines by which
+the two sets differ count: what the author added, removed, changed or moved.
+So a rebase alone counts as zero changed lines, and a block that moved to
+another place counts as removed lines and added lines, as in a normal diff.
+A file is followed across a rename, by the base branch or by either version
+of the change, so a file that only has another name counts no line. A file
+that the author removed or added counts all its lines, and so does a copy.
+Lines are counted as Git counts them.
 
-GitHub's two lists do not always say which file of the old version is which
+GitHub's lists do not always say which file of the old version is which
 file of the new one. So the command asks GitHub which content is at each
-listed path in the two bases and the two versions, and decides from that:
+path that a version touches, in the two bases and the two versions, and
+pairs the files of the two sets. A file has one partner at most. Two files
+can be partners when they have the same content, are at the same path, are
+one file in GitHub's lists, or have at least half of their lines in common.
+The command pairs the files in each order of these four and uses the lowest
+count. A pair counts the lines by which its two files differ, and a file
+with no partner counts all its lines. So every line that only one of the
+two sets has counts, whatever the pairs are. That is not so for lines that
+only changed place, because the lines that two files have in common do not
+say where the lines are.
 
-- a path that has a file in both versions is one file when one list has it
-  as a file that only that version adds: GitHub then reports a rename by
-  the change in the other list only;
-- a file that only the old version adds and a file that only the new version
-  adds are one file when their content is the same and neither path has a
-  file in a base or in the other version: the author gave it another name.
-  Each file has one partner at most, so a copy counts as an added file.
+One pair is made before all others. A file that is at the same path in both
+sets, and that is the same file in GitHub's lists, stays one pair when its
+two versions have at least half of the lines of the shorter one in common,
+or when one of them cannot be read. The reason: the same two sets of files
+can come from two histories. Two files that are almost the same exchanged
+their paths, or a block moved to another place in each of them. GitHub's
+data does not say which one it was, and a count that is too low lets a
+reviewer miss a review. So the command compares such a file with the file
+at its own path, which gives the higher count. Files that are almost the
+same and that exchanged their paths then count the lines by which they
+differ, and so does a file that moved to the path that a file like it left.
 
 This costs about one request for each 15 listed files, also when a rebase
 changed nothing.
@@ -407,28 +420,59 @@ or gives no count:
 
 - **A conflict that the author resolved.** Where the new base and the change
   both changed the same lines, the replay keeps the lines of both. So a
-  resolved conflict counts a few lines, a line of the base branch that the
-  new version dropped counts, and so do the lines that the base branch added
-  to a file that the change removes. A file that the change and the base
+  resolved conflict counts a few lines, and so does a line of the base
+  branch that the new version dropped. A file that the change and the base
   branch both added is replayed in the same way: the lines that the two
   share stay once. So when the base branch took the first commits of the
   change, only the lines that the later commits replaced count.
-- **A rename that GitHub does not report as one** is a removed file and an
-  added file for the command, as it is for Git. A file of the base that a
-  version of the change renames this way counts in full, and so does a file
-  that the change adds and that a later version both renames and edits. When the base branch
+- **Two files at one path.** When the change moves a file to a path where
+  the new base has another file, a rebase alone has no result. The command
+  takes the change's file at that path. So the base's file counts in full
+  when the new version has it, also when the new version has both files.
+- **A rename that GitHub does not report as one.** The command then finds
+  the file by its content, or by the lines that it has in common with a file
+  of the other set. A file that a version replaces by a file with another
+  name and less than half of its lines is a removed file and an added file,
+  as it is for Git. Files are not paired by the lines that they have in
+  common when more than 400 pairs of files would have to be compared: a file
+  that was renamed and edited then counts in full. When the base branch
   renamed a file this way, and only the old version lists it, the count is
   unknown if the base branch added a file with the same content. If the
   content changed too, the two are different files.
+- **Files that are almost the same.** A file is compared with the file at
+  its own path when the two are almost the same (see above). So files that
+  only moved can count lines: two 300-line files that differ in 120 lines
+  and that exchanged their paths count 480 lines. The cost is one coverage
+  review that was not necessary.
+- **A copy next to a renamed file.** When the change renames a file and also
+  adds a copy of it, GitHub can give the copy as the renamed file in one
+  list and not in the other. A rebase alone can then count a few lines of
+  an edited file. When the base branch changed that file, the replay puts
+  the lines of the base branch in the copy, and the new version has them in
+  the renamed file: two files that are almost the same, exchanged. If
+  another file of the new version moved, GitHub's lists can then give the
+  renamed file as the same added file in both versions, and the two files
+  count the lines of the base branch, though the author changed none of
+  them: 480 lines when the base branch changed 120 lines of 300.
 - **The lines of a changed block.** The count can differ from
   `git diff --numstat` by a few lines, because the two can pair the lines of
   a changed block in different ways.
 - **A file that cannot be compared** counts every line of both of its diffs:
   a binary file, a version above 1 MB, a file too long to compare line by
   line, each file after the first 200 whose text the command must read, or
-  no answer from GitHub. A file that the command found under another name
-  (see above) then counts together with the list entry that it came from:
-  every line of the diffs of both.
+  no answer from GitHub. A file that is paired with a file of another list
+  entry then counts together with it: every line of the diffs of both. The
+  count is unknown when one of them is the base's file of two files at one
+  path (see above).
+- **No file versions.** When GitHub does not answer the request for the
+  file versions, only its lists are used. A file with the same content in
+  both versions then counts no line if the base branch did not change it,
+  and so does a file that only got another name. Each other file counts
+  every line of both of its diffs. The count is unknown when the old version
+  moved a file to a path that the base branch changed, or to any path when
+  the changes of the base branch are not known, unless the new version lists
+  another file there: the new base can have a file of its own at that path,
+  and the lists then do not show a copy next to it.
 - **A list of files that is cut off.** When a comparison of a version with
   its base lists 300 files or more, the count is unknown: an unknown count is
   a gap.
@@ -468,7 +512,9 @@ when all of its text is the command's own, and leaves it as it is otherwise,
 with a warning that says what to do. It reads the review again just before it
 publishes or deletes it: its text, its comments and their number. If GitHub
 does not show the review at that moment, the command leaves it too, and the
-warning says that it was not read. GitHub has
+warning says that it was not read. It also leaves a review when GitHub's
+list does not have all of its comments: the warning then gives the two
+numbers, and does not say that you wrote in it. GitHub has
 no request that changes a review only if nobody wrote in it, so what you
 write in the moment after that read is deleted or published with the review. A comment of a pending review is never
 linked from a card, because only its author can read it: the card carries
@@ -476,7 +522,9 @@ that finding in full. GitHub's list of the comments of a pending review can
 leave one out. The card then carries that finding in full too, marked
 "inline comment not found", and does not call it outside the diff. When the
 review is public, the command reads the threads again, and its result has
-the link of each one that GitHub then shows. A card that is too long for one GitHub
+the link of each one that GitHub then shows. If that read fails, the result
+has a warning and no such link: `crossfire status` then shows which findings
+have a thread. A card that is too long for one GitHub
 comment (65,536 characters) keeps as much of each finding's details as fits,
 and marks each cut.
 

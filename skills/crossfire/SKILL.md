@@ -248,6 +248,9 @@ do. The user is told, not asked.
   thread. A finding that has no thread (the card marks it "outside the diff"
   or "inline comment refused", or it marks it "inline comment not found" and
   the result has no `url` for it) gets a link to the score card that lists it.
+  If the result warns that the threads could not be read, run
+  `crossfire status` first: a finding that it lists has a thread, and that
+  `url` is its link.
   A finding that is on no card (you did not mirror it: a bug in code that the
   change does not use) gets a link to the PR and the reviewed commit. In both
   cases its details go in the issue. Link the issues in the PR body and the
@@ -825,7 +828,11 @@ to the reviewed commit.
    outcome in that round's `"note"`: "S5: fixed in `<sha7>`, <one line>".
    The mark "inline comment not found" says that GitHub did not list the
    comment when the card was written: if the result of the round has a `url`
-   for that finding, it has a thread, and you reply there.
+   for that finding, it has a thread, and you reply there. If the result
+   warns that the threads could not be read after the review was published,
+   run `crossfire status` before you decide: a finding in its `findings` has
+   a thread, and you reply there. A finding that is not there has no thread:
+   write its outcome in the next round's `"note"`.
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an
@@ -859,7 +866,11 @@ finders:
    (the command does not count them). After a rebase or an amended commit the
    command compares the file versions itself. Its count can differ from Git's
    by a few lines, because the two can pair the lines of a changed block in
-   different ways; near the limit, the command's count decides. Keep this sum
+   different ways; near the limit, the command's count decides. When files of
+   the change are almost the same, the command can also count lines for files
+   that only moved, because GitHub's data is the same for that and for
+   changes in the files (the README has the cases). Its count is then too
+   high: give the coverage review that it asks for. Keep this sum
    per reviewer in the
    ledger: `coverage_gaps` in a round's result lists only the reviewers that
    are already over the limit.
