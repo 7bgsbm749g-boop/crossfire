@@ -2015,6 +2015,16 @@ class TestRewrittenHistory(Base):
     def text(lines):
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def more(lines, n=120, at=350, tag="base added"):
+        """The lines with `n` new lines before line `at`."""
+        return lines[:at] + [f"{tag} {i}" for i in range(n)] + lines[at:]
+
+    @staticmethod
+    def moved(lines, start, end, to):
+        """The lines with the block from `start` to `end` before line `to`."""
+        return lines[:start] + lines[end:to] + lines[start:end] + lines[to:]
+
     def setUp(self):
         super().setUp()
         self.gh = gh = FakeGitHub()
@@ -2541,6 +2551,163 @@ class TestRewrittenHistory(Base):
             self.assertEqual(self.count((*old, {"a": a, "b": b, "s": "s\n"}), kind,
                                         renames=([("source", "a")], [("source", "a")], ())), 0, kind)
 
+    def test_renamed_files_that_exchange_their_texts_next_to_copies_count_by_path(self):
+        block, one = self.BLOCK, self.BELOW
+        a, b = (self.text(one[:at] + block + one[at:]) for at in (50, 350))
+        # The change renames two files that are almost the same and adds an equal copy of each. The new
+        # version has the texts of the two renamed files exchanged, and GitHub lists each under the
+        # name of the other one. A block moved in each of the two: the copies do not change that.
+        old = ({"s": a, "t": b}, {"a": a, "b": b, "c": a, "d": b}, {"s": a, "t": b})
+        listed = ([("s", "a"), ("t", "b")], [("s", "b"), ("t", "a")], ())
+        self.assertEqual(self.count((*old, {"a": b, "b": a, "c": a, "d": b}), renames=listed), 1000)
+        self.assertEqual(self.count((*old, {"a": b + "one more\n", "b": a, "c": a, "d": b}), renames=listed), 1001)
+        # GitHub does not give the file versions. One path then has two different files of the base
+        # in the two lists, and nothing says how much the two differ: no count.
+        for kind in self.BASES:
+            self.assertIsNone(self.count((*old, {"a": b, "b": a, "c": a, "d": b}), kind, renames=listed,
+                                         lookup=False), kind)
+
+    def test_a_rebase_alone_counts_no_line_when_the_list_names_the_copy(self):
+        was = [f"x {i}" for i in range(300)]
+        onto = was[:100] + [f"base {i}" for i in range(100, 220)] + was[220:]
+        v1, v2, edit = self.text(was), self.text(onto), "# edit\n"
+        # The change renames a file to `a`, adds one line to it, and adds a copy of the first text as
+        # `b`. The base branch changes 120 lines of the file. GitHub lists the copy as the renamed file
+        # in the old version: it is the nearer one. A rebase gives the lines of the base branch to `a`,
+        # the file that Git renamed, and GitHub lists `a` in the new version.
+        old = ({"src": v1}, {"a": edit + v1, "b": v1}, {"src": v2})
+        listed = ([("src", "b")], [("src", "a")], ())
+        self.assertEqual(self.count((*old, {"a": edit + v2, "b": v1}), renames=listed), 0)
+        # One more line by the author counts, in either file, and nothing else.
+        self.assertEqual(self.count((*old, {"a": edit + v2 + "one more\n", "b": v1}), renames=listed), 1)
+        self.assertEqual(self.count((*old, {"a": edit + v2, "b": v1 + "one more\n"}), renames=listed), 1)
+        # The author also gives the file another name.
+        self.assertEqual(self.count((*old, {"dir/a": edit + v2, "b": v1}),
+                                    renames=([("src", "b")], [("src", "dir/a")], ())), 0)
+        # The same for two files of the base at a time.
+        z1 = self.text([f"z {i}" for i in range(200)])
+        z2 = z1 + "by the base\n"
+        two = ({"src": v1, "lib": z1}, {"a": edit + v1, "b": v1, "la": edit + z1, "lb": z1}, {"src": v2, "lib": z2})
+        listed = ([("src", "b"), ("lib", "lb")], [("src", "a"), ("lib", "la")], ())
+        head = {"a": edit + v2, "b": v1, "la": edit + z2, "lb": z1}
+        self.assertEqual(self.count((*two, head), renames=listed), 0)
+        self.assertEqual(self.count((*two, {**head, "la": edit + z2 + "one more\n"}), renames=listed), 1)
+        # The change renames two equal files, and the base branch changes one of them. The old list
+        # names each as the other one, the new list does not: still a rebase alone.
+        a, a2 = self.text(self.BELOW), self.text(self.more(self.BELOW))
+        trees = ({"s": a, "t": a}, {"a": a, "b": a}, {"s": a2, "t": a}, {"a": a2, "b": a})
+        self.assertEqual(self.count(trees, renames=([("t", "a"), ("s", "b")], [("s", "a"), ("t", "b")], ())), 0)
+
+    def test_long_files_that_exchange_their_texts_count_in_full(self):
+        lines = [f"line {i}" for i in range(6001)]                      # too long to compare line by line
+        x, y = self.text(lines), self.text(lines[250:] + lines[:250])
+        same = ({"s": x, "t": y}, {"a": x, "b": y}, {"s": x, "t": y})
+        old_list = [("s", "a"), ("t", "b")]
+        # The change renames two files. The new version has their texts exchanged. No list of GitHub has
+        # the diff of one of these files with the other one, so all their lines count.
+        listed = (old_list, [("s", "b"), ("t", "a")], ())
+        self.assertEqual(self.count((*same, {"a": y, "b": x}), renames=listed), 4 * 6001)
+        self.assertIsNone(self.count((*same, {"a": y, "b": x}), renames=listed, lookup=False))
+        # No change by the author.
+        self.assertEqual(self.count((*same, {"a": x, "b": y}), renames=(old_list, old_list, ())), 0)
+
+    def test_an_empty_file_at_the_old_path_of_a_renamed_file_counts_no_line(self):
+        v1 = self.text([f"x {i}" for i in range(300)])
+        listed = ([("src", "a")], [("src", "b")], ())
+        # The change renames a file to `a`. The new version has it as `b`, and a file with no line at
+        # `a`: the file moved once more, and the file with no line is not that file.
+        self.assertEqual(self.count(({"src": v1}, {"a": v1}, {"src": v1}, {"a": "", "b": v1}), renames=listed), 0)
+        self.assertEqual(self.count(({"src": v1}, {"a": v1}, {"src": v1}, {"a": "other\n", "b": v1}),
+                                    renames=listed), 1)
+
+    def test_a_copy_that_exchanges_its_text_with_the_renamed_file_counts_by_path(self):
+        text, one, block = self.text, self.BELOW, self.BLOCK
+        a = [f"line {i}" for i in range(400)]
+        # The change renames a file to `b` and adds `a`, the same file with a moved block. The base
+        # branch adds 60 lines to the file. The new version has the two texts exchanged, and GitHub
+        # lists `a` as the renamed file there. The two are in both versions: each is compared with itself.
+        t = self.moved(a, 20, 170, 300)
+        near, onto = self.moved(t, 30, 180, 320), self.more(t, 60)
+        trees = ({"t": text(t)}, {"a": text(near), "b": text(t)}, {"t": text(onto)}, {"a": text(onto), "b": text(near)})
+        self.assertEqual(self.count(trees, renames=([("t", "b")], [("t", "a")], ())), 2 * ppr.line_changes(near, onto))
+        # The same next to another file that the change edits.
+        other = ["first line, other"] + a[1:]
+        t = self.moved(other, 20, 170, 300)
+        near, onto, edited = self.moved(a, 30, 180, 320), self.more(t, 60), text(["# edit"] + a)
+        trees = ({"s": text(a), "t": text(t)}, {"s": edited, "a": text(near), "b": text(t)},
+                 {"s": text(a), "t": text(onto)}, {"s": edited, "a": text(onto), "b": text(near)})
+        self.assertEqual(self.count(trees, renames=([("t", "b")], [("t", "a")], ())), 2 * ppr.line_changes(near, onto))
+        # The renamed file and the file with the moved block exchange their texts under new names,
+        # next to a copy that does not change: a block moved in each of the two, with each change of
+        # the base branch.
+        rng = random.Random(31)
+        for i in range(120):
+            by_base = rng.choice(["", "base added\n"])
+            x, y = (text(one[:at] + block + one[at:]) for at in (rng.randrange(75), rng.randrange(325, 400)))
+            trees = ({"src/a": text(one)}, {"pkg/a": x, "pkg/b": y, "pkg/c": x}, {"src/a": text(one) + by_base},
+                     {"lib/a": y + by_base, "lib/b": x, "pkg/c": x})
+            self.assertEqual(self.count(trees, renames=([("src/a", "pkg/a")], [("src/a", "lib/a")], ())), 1000, i)
+
+    def test_files_that_exchange_their_whole_texts_under_new_names_are_renamed_files(self):
+        a = [f"line {i}" for i in range(400)]
+        x, y = self.text(a), self.text(self.moved(a, 20, 170, 300))
+        # The new version has two files that are almost the same in another folder, each with the whole
+        # text of the other one. No path is in both versions, and GitHub lists each text under its new
+        # name: two renamed files. The same trees come from a block that moved in each file; the data
+        # does not say which it was.
+        trees = ({"s": x, "t": y}, {"s": x, "t": y, "x": "2\n"}, {"s": x, "t": y}, {"dir/s": y, "dir/t": x, "x": "2\n"})
+        self.assertEqual(self.count(trees, renames=((), [("s", "dir/t"), ("t", "dir/s")], ())), 0)
+
+    def test_two_files_do_not_give_the_changes_of_the_base_branch_to_one_file(self):
+        text, a = self.text, [f"line {i}" for i in range(400)]
+        long, short = self.more(a, 120, 200, "x"), self.more(a, 60, 200, "y")
+
+        def base(s, t):
+            return {"s": text(["#s"] + s), "t": text(["#t"] + t)}
+
+        # The change renames two files with the same content and adds a copy. The base branch adds
+        # lines to both files. The new version has the lines of one of them in the copy, and the
+        # renamed files as they were: the lines of the other one went.
+        old = {"dir/s": text(a), "dir/t": text(a), "a": text(a)}
+        head = {**old, "a": text(long), "s": "", "t": ""}
+        listed = ([("s", "dir/s"), ("t", "dir/t")], [], [])
+        for new_base in (base(long, short), base(short, long)):         # the same count for either file
+            self.assertEqual(self.count((base(a, a), old, new_base, head), renames=listed), 60)
+        # The base branch adds the same lines to both files. The copy can have them from either file,
+        # so it has them from neither: each file is compared with itself.
+        self.assertEqual(self.count((base(a, a), old, base(long, long), head), renames=listed), 360)
+        rebased = {"dir/s": text(long), "dir/t": text(long), "a": text(a), "s": "", "t": ""}
+        self.assertEqual(self.count((base(a, a), old, base(long, long), rebased), renames=listed), 0)
+
+    def test_equal_copies_have_the_changes_of_the_base_branch_where_the_new_version_has_them(self):
+        text, a = self.text, [f"line {i}" for i in range(400)]
+        near, other = self.moved(a, 20, 170, 300), [f"unrelated {i}" for i in range(400)]
+        # The change renames `t` to `b` and adds `c`, an equal copy. It also renames `s`, a file that
+        # is almost the same, and edits it. GitHub lists `c` as the file of `t` and `b` as the file of
+        # `s`. The base branch adds 120 lines to `t`, and a rebase gives them to `b`.
+        trees = ({"s": text(a), "t": text(near)}, {"a": text(["# edit"] + a), "b": text(near), "c": text(near)},
+                 {"s": text(a), "t": text(self.more(near))},
+                 {"a": text(["# edit"] + a + ["one more"]), "b": text(self.more(near)), "c": text(near)})
+        self.assertEqual(self.count(trees, renames=([("t", "c"), ("s", "b")], [("t", "b"), ("s", "c")], ())), 1)
+        # Two equal files of the base and four equal files in the change. The base branch adds the
+        # same lines to both. The new version has them in two files that the old list does not name,
+        # and one of the listed files under a new name.
+        onto = text(self.more(other))
+        base = {"s": text(a), "t": text(other), "u": text(other)}
+        new_base = {"s": text(self.more(a)), "t": onto, "u": onto}
+        old = {"a": text(a), "c": text(other), "d": text(other), "e": text(other), "f": text(other)}
+        head = {"a": new_base["s"], "c": onto, "d": text(other), "dir/f": text(other), "e": onto}
+        listed = ([("u", "e"), ("s", "a"), ("t", "f")], [("u", "c"), ("t", "e"), ("s", "a")], ())
+        self.assertEqual(self.count((base, old, new_base, head), renames=listed), 0)
+        # Three equal files in the change. The new version has the lines of the base branch in a file
+        # that the old list does not name, and a moved block in a listed file.
+        block_moved = self.moved(self.more(other), 40, 190, 330)
+        old = {"a": text(a), "b": text(other), "c": text(other), "d": text(other)}
+        head = {"a": new_base["s"], "b": onto, "c": text(other), "d": text(block_moved)}
+        listed = ([("u", "d"), ("t", "c"), ("s", "a")], [("u", "b"), ("s", "a"), ("t", "d")], ())
+        self.assertEqual(self.count((base, old, new_base, head), renames=listed),
+                         ppr.line_changes(self.more(other), block_moved))
+
     def test_the_lines_of_a_removed_file_in_a_new_file_are_added_lines(self):
         f = [f"l {i}" for i in range(100)]
         added = [f"new {i}" for i in range(30)]
@@ -3000,28 +3167,159 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         onto = was[:100] + [f"base {i}" for i in range(100, 220)] + was[220:]
         edited = onto[:5] + ["x 5, by the author"] + onto[6:]
         other = [f"y {i}" for i in range(50)]
-        trees = [{"f5.py": was, "f0.py": other}, {"f0.py": other, "r_f5.py": was, "new0.py": was},
-                 {"f5.py": onto, "f0.py": other}]
-        heads = ({"f0.py": other, "r_f5.py": onto, "new0.py": was},      # a rebase alone
-                 {"f5.py": other, "r_f5.py": onto, "new0.py": was},      # and the other file moves to the free path
-                 {"f5.py": other, "r_f5.py": edited, "new0.py": was})    # and the author changes one line
 
         def text(tree):
             return {p: "\n".join(c) + "\n" for p, c in tree.items()}
 
-        def counts(listed):
-            return [self.counts(trees + [head], [[("f5.py", listed)],
-                                                 renames_as_git_finds_them(text(trees[2]), text(head)), []])
-                    for head in heads]
+        for copies in (0, 2):                                           # more copies that no version changes
+            more = {f"copy{i}.py": was for i in range(copies)}
+            trees = [{"f5.py": was, "f0.py": other}, {"f0.py": other, "r_f5.py": was, "new0.py": was, **more},
+                     {"f5.py": onto, "f0.py": other}]
+            heads = ({"f0.py": other, "r_f5.py": onto, "new0.py": was, **more},     # a rebase alone
+                     {"f5.py": other, "r_f5.py": onto, "new0.py": was, **more},     # and the other file moves to the free path
+                     {"f5.py": other, "r_f5.py": edited, "new0.py": was, **more})   # and the author changes one line
 
-        # It lists the file that the change renamed. The replay has the lines of the base branch there.
-        self.assertEqual(counts("r_f5.py"), [(0, 0), (0, 0), (2, 2)])
-        # It lists the copy. The replay then has the lines of the base branch in the copy, and the new
-        # head has them in the renamed file: two files that are almost the same, exchanged. The two
-        # have the same content in the old version, so the list could name either of them, and a rebase
-        # can give the lines of the base branch to either of them. Neither is held at its path: the
-        # content says which file is which.
-        self.assertEqual(counts("new0.py"), [(0, 0), (0, 0), (2, 2)])
+            def counts(listed):
+                return [self.counts(trees + [head], [[("f5.py", listed)],
+                                                     renames_as_git_finds_them(text(trees[2]), text(head)), []])
+                        for head in heads]
+
+            # It lists the file that the change renamed. The replay has the lines of the base branch there.
+            self.assertEqual(counts("r_f5.py"), [(0, 0), (0, 0), (2, 2)], copies)
+            # It lists the copy. The two have the same content in the old version, so the list could
+            # name either of them, and a rebase can give the lines of the base branch to either of
+            # them. The new head has them in the renamed file, as a rebase gives them, and the copy as
+            # it was: the renamed file took them.
+            self.assertEqual(counts("new0.py"), [(0, 0), (0, 0), (2, 2)], copies)
+
+    NEAR_STEPS = ["none", "none", "exchange", "exchange", "exchange into dir", "block in one", "one line",
+                  "rename one", "empty at old path", "exchange and one line"]
+
+    def near_copies(self, rng, added):
+        """One case with copies and files that are almost the same: the trees (the old base, the old
+        head, the new base, the new head, each with the lines of its files), the renames close to what
+        Git reports, the lines that the author changed by path, the step of the author, the two files
+        that exchange their texts, the rebase alone, and the rebase alone if the base branch's lines
+        went to the files that the old list names. `added`: the number of lines that the base branch
+        adds to a file. The base has one to three files. The change keeps or renames each, and can add
+        an equal copy or a file that is almost the same. A rebase gives the base branch's lines to the
+        file that the change renamed, also when the list names a copy that is nearer to the base."""
+        block = 150
+        a = [f"line {i}" for i in range(400)]
+        a1 = ["first line, other"] + a[1:]
+        unrelated = [f"unrelated {i}" for i in range(400)]
+
+        def moved(lines, start=20, to=300):
+            return lines[:start] + lines[start + block:to] + lines[start:start + block] + lines[to:]
+
+        def by_base(lines):
+            return lines[:-50] + [f"base added {i}" for i in range(added)] + lines[-50:]
+
+        def shared(one, other):
+            return sum((collections.Counter(one) & collections.Counter(other)).values())
+
+        def renames(old, new):
+            gone, came = [p for p in old if p not in new], [p for p in new if p not in old]
+            close = []
+            for s in gone:
+                for d in came:
+                    if old[s] and new[d] and 2 * shared(old[s], new[d]) >= max(len(old[s]), len(new[d])):
+                        close.append((old[s] != new[d], -shared(old[s], new[d]), rng.random(), s, d))
+            out = []
+            for *_, s, d in sorted(close):
+                if s in gone and d in came:
+                    out.append((s, d))
+                    gone.remove(s)
+                    came.remove(d)
+            return out
+
+        texts = {"A": a, "B": moved(a), "A1": a1, "B1": moved(a1), "U": unrelated}
+        names = ["s", "t"][:rng.choice([1, 2, 2])]
+        kinds = rng.choice([["A", "B"], ["A", "B1"], ["A", "A"], ["A", "U"], ["A1", "B"]])
+        base = {n: list(texts[k]) for n, k in zip(names, kinds)}
+        if rng.random() < 0.3:
+            base["u"] = list(unrelated)
+        old, origin, fresh = {}, {}, iter("abcdefgh")
+        for s in list(base):
+            act = rng.choice(["keep", "rename", "rename+copy", "keep+copy", "rename+near", "keep+near"])
+            path = s if act.startswith("keep") else next(fresh)
+            old[path], origin[path] = list(base[s]), s
+            if act.endswith("+copy"):
+                old[next(fresh)] = list(base[s])
+            if act.endswith("+near"):
+                old[next(fresh)] = moved(base[s], 30, 320) if rng.random() < 0.5 else ["# near"] + base[s]
+        if rng.random() < 0.35:                                         # the change edits one line of a file
+            p = rng.choice(sorted(old))
+            old[p] = ["# edit"] + old[p]
+        new_base = {p: (by_base(c) if rng.random() < 0.5 else list(c)) for p, c in base.items()}
+
+        def rebased(origin):
+            return {p: ppr.replayed(base[origin[p]], c, new_base[origin[p]])
+                    if origin.get(p) and new_base[origin[p]] != base[origin[p]] else list(c) for p, c in old.items()}
+
+        alone = rebased(origin)
+        head, by_path, pair = {p: list(c) for p, c in alone.items()}, 0, None
+        paths = sorted(old)
+        near = [(p, q) for i, p in enumerate(paths) for q in paths[i + 1:]
+                if alone[p] != alone[q] and 0 < 2 * shared(alone[p], alone[q]) >= min(len(alone[p]), len(alone[q]))]
+        step = rng.choice(self.NEAR_STEPS)
+        if step.startswith("exchange") and not near:
+            step = "none"
+        if step.startswith("exchange"):
+            p, q = pair = rng.choice(near)
+            head[p], head[q] = alone[q], alone[p]
+            by_path = 2 * ppr.line_changes(alone[p], alone[q])
+            if step == "exchange into dir":
+                for x in (p, q):
+                    head["dir/" + x] = head.pop(x)
+            if step == "exchange and one line":
+                head[p] = head[p] + ["one more"]
+                by_path = ppr.line_changes(alone[p], head[p]) + ppr.line_changes(alone[q], head[q])
+        elif step == "block in one":
+            p = rng.choice(paths)
+            head[p] = moved(alone[p], 40, 330)
+            by_path = ppr.line_changes(alone[p], head[p])
+        elif step == "one line":
+            p = rng.choice(paths)
+            head[p] = alone[p] + ["one more"]
+            by_path = 1
+        elif step == "rename one":
+            p = rng.choice(paths)
+            head["dir/" + p] = head.pop(p)
+        elif step == "empty at old path":
+            p = rng.choice(paths)
+            head["dir/" + p] = head.pop(p)
+            head[p] = []
+        lists = (renames(base, old), renames(new_base, head), ())
+        named = {new: was for was, new in lists[0]}
+        as_listed = rebased({p: named.get(p, p if p in base else None) for p in old})
+        return (base, old, new_base, head), lists, by_path, step, pair, alone, as_listed
+
+    def test_copies_and_files_that_are_almost_the_same_count_what_the_author_changed(self):
+        def text(lines):
+            return "\n".join(lines) + "\n" if lines else ""
+
+        for seed, cases, added in ((1, 700, 60), (2, 700, 120)):       # below and above half of the limit
+            rng, alone_cases, exchanges = random.Random(seed), 0, 0
+            for i in range(cases):
+                trees, lists, by_path, step, pair, alone, as_listed = self.near_copies(rng, added)
+                count = TestRewrittenHistory.count(tuple({p: text(c) for p, c in tree.items()} for tree in trees),
+                                                   renames=lists)
+                about = f"seed {seed}, case {i}: {step}, the lists {lists[:2]}"
+                if not step.startswith("exchange"):
+                    # A rebase alone counts no line, whichever file the lists name. A file that only
+                    # gets a new name counts no line. One more line or a moved block counts as it is.
+                    self.assertEqual(count, by_path, about)
+                    alone_cases += step == "none"
+                elif step != "exchange into dir" and trees[1][pair[0]] != trees[1][pair[1]] and alone == as_listed:
+                    # Two files exchange their texts at their paths. No assertion: for two files that
+                    # are equal in the old version, when the old list names another file than the one
+                    # that has the base branch's lines, and for whole texts under new names. There the
+                    # same trees come from a rebase alone or from renamed files.
+                    self.assertIsNotNone(count, about)
+                    self.assertGreaterEqual(count, by_path, about)
+                    exchanges += 1
+            self.assertGreater(min(alone_cases, exchanges), cases // 8)
 
     def test_two_files_that_are_almost_the_same_and_exchange_paths_count_by_path(self):
         # The same two trees come from 120 changed lines in each of the two files, each at its own path.

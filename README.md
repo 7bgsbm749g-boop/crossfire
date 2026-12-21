@@ -416,10 +416,31 @@ itself, which gives the higher count. Files that are almost the same and
 that exchanged their paths then count the lines by which they differ, and so
 does a file that moved to the path that a file like it left.
 
-One case is not held this way. When the change renames a file and also adds
-a file with the same content, GitHub names one of the two as the renamed
-file, and a rebase can give the changes of the base branch to either of
-them. So the content says which of these two is which.
+The file that GitHub's old list names as the renamed file is not always the
+file that has the base branch's changes after a rebase. The old version can
+have more files that come from one file of the base: a copy, a copy with an
+edit, or a second file that the change renamed from an equal file. GitHub
+lists the nearest one. Git decides it commit by commit, and a rebase gives
+the base branch's changes to the file that Git renamed. The command does not
+change which file is which. It moves only the base branch's changes, from
+the listed file to another file of the old version, when the new version
+shows that. All of these must be true:
+
+- The other file has at least half of its lines in common with the file of
+  the base. It has the same content as the listed file in the old version,
+  or the lists know it as a new file, or as a file of the base with the
+  same content.
+- In the new version, the other file is nearer to its replay on the new
+  base's file than to its old content, and it still has its own changes to
+  that file. It is at its own path. When no file is at that path and the
+  listed file stays at its own, it is a file under a new name.
+- In the new version, the listed file is nearer to its old content than to
+  its replay. If it is not exactly as the old version has it, the other file
+  must be the one that the new list names, with exactly the replay.
+- One listed file gives to the other file, and that file does not keep
+  changes of the base branch of its own.
+
+In each other case the listed file keeps the base branch's changes.
 
 GitHub's lists know no such file when only the change adds a file and the
 new version has it under another name. Its content then says which file it
@@ -429,8 +450,25 @@ and a block that moved in such a file counts.
 This costs about one request for each 15 listed files, also when a rebase
 changed nothing.
 
-GitHub's data does not decide every case. The command then counts too much
-or gives no count:
+GitHub's data does not decide every case. In two cases the same data comes
+from two histories, and the command uses the lower count:
+
+- **Whole texts under new names.** When no path of two files is in both
+  versions, and each new name has the whole text of one of them, they are
+  renamed files and count no line. For two files that are almost the same,
+  the same data comes from a rename of both and a block that moved in each.
+  A file whose path is in both versions is not read this way: it is
+  compared with itself (see above).
+- **The base branch's changes in another file.** When the rule above moves
+  the base branch's changes to a file that the old list does not name, the
+  new version is a rebase alone and counts no line. The author can make the
+  same data by hand: a move of those lines from the listed file to the other
+  file. The same is true the other way: when the new version has the base
+  branch's changes in the listed file, they count no line there, also if
+  Git's rebase gave them to another file and the author exchanged the two
+  texts.
+
+In the other cases the command counts too much or gives no count:
 
 - **A conflict that the author resolved.** Where the new base and the change
   both changed the same lines, the replay keeps the lines of both. So a
@@ -463,14 +501,15 @@ or gives no count:
   can count lines: two 300-line files that differ in 120 lines and that
   exchanged their paths count 480 lines. The cost is one coverage review
   that was not necessary.
-- **A copy next to a renamed file.** When the change renames a file and also
-  adds a copy of it, GitHub can give the copy as the renamed file in one
-  list and not in the other. A rebase alone can then count a few lines of
-  an edited file. When the base branch changed that file, the replay can
-  put the lines of the base branch in the copy, while the new version has
-  them in the renamed file. The two files had the same content in the old
-  version, so the command lets the content say which is which, and these
-  lines do not count.
+- **More files from one file of the base.** When the new version does not
+  show which file took the base branch's changes (see the rule above), the
+  listed file keeps them, and each file is compared with itself. The base
+  branch's lines then count two times: as lines that went from the listed
+  file, and as lines that came to the other file. That is so when two listed
+  files can give to one file, for example two equal files of the base that
+  the base branch changed in the same way. It is also so when the author
+  changed the listed file and the new list names the other file for another
+  file of the base. The cost is one coverage review that was not necessary.
 - **The lines of a changed block.** The count can differ from
   `git diff --numstat` by a few lines, because the two can pair the lines of
   a changed block in different ways.
@@ -478,9 +517,12 @@ or gives no count:
   a binary file, a version above 1 MB, a file too long to compare line by
   line, each file after the first 200 whose text the command must read, or
   no answer from GitHub. A file that is paired with a file of another list
-  entry then counts together with it: every line of the diffs of both. The
-  count is unknown when one of them is the base's file of two files at one
-  path (see above).
+  entry then counts together with it: every line of the diffs of both. Two
+  different files that have each other's place count all their lines when
+  they are too long to compare, and the count is unknown when they were not
+  read: no diff of GitHub compares one of them with the other. The count is
+  also unknown when one of them is the base's file of two files at one path
+  (see above).
 - **No file versions.** When GitHub does not answer the request for the
   file versions, only its lists are used. A file with the same content in
   both versions then counts no line if the base branch did not change it,
@@ -489,7 +531,9 @@ or gives no count:
   moved a file to a path that the base branch changed, or to any path when
   the changes of the base branch are not known, unless the new version lists
   another file there: the new base can have a file of its own at that path,
-  and the lists then do not show a copy next to it.
+  and the lists then do not show a copy next to it. The count is also
+  unknown when the two lists have two different files of the base at one
+  path, with another content.
 - **A list of files that is cut off.** When a comparison of a version with
   its base lists 300 files or more, the count is unknown: an unknown count is
   a gap.
@@ -589,7 +633,9 @@ Records the verdict of a rethink: `continue`, `change-approach`,
 `merge-with-follow-ups` or `stop`. The strategists decide between the first
 two. The last two end the review below 5/5, so they are your decision: the
 strategists can only advise them, and the command records one of them only
-with `--by "the user"`. `diagnosis` and `plan` are required.
+with `--by "the user"`. With another value it refuses the verdict
+(`crossfire: not recorded: …`) and posts nothing. `diagnosis` and `plan` are
+required.
 `agreement` (optional) says how the strategists came to their position:
 `agreed`, `agreed-after-debate` or `not-agreed`; leave it out when no
 strategist could run. With `not-agreed` the verdict

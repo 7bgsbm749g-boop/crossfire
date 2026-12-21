@@ -21,9 +21,9 @@ is the folder two levels above this skill's real path (resolve symlinks). It
 prints JSON; check it. It can fail in two ways:
 - **A failure** (GitHub, the network, sign-in): report the error and continue
   the loop. The mirror never blocks review.
-- **A refusal** (the error is `crossfire: not posted: …` or `crossfire: not
-  approved: …`): the command enforces a rule of this skill. Do what the
-  message says. Never work around it: do not change the round number, the reviewer lists, the ids or
+- **A refusal** (the error is `crossfire: not posted: …`, `crossfire: not
+  approved: …` or `crossfire: not recorded: …`): the command enforces a rule
+  of this skill. Do what the message says. Never work around it: do not change the round number, the reviewer lists, the ids or
   the severities to get a round accepted, and do not skip the mirror.
 
 **Config.** At the start, run `crossfire config --repo-dir <repo under review>`.
@@ -263,14 +263,22 @@ ends ("How a review ends" below).
   change does not use) gets a link to the PR and the reviewed commit. In both
   cases its details go in the issue. Link the issues in the PR body and the
   report. A follow-up with no issue is lost after the merge.
-  **A follow-up is still your work.** When this change is done, fix each
-  follow-up yourself in its own change, without a new request, if you have
-  the permission (the shipping skill gives it, and the steps). That is also so
-  when the user chose to merge with follow-ups: that choice moves the fixes
-  after the merge, and they stay yours. Two kinds wait for the user: a finding
-  that the user said to leave unfixed or to fix later, and one whose fix needs
-  the user's decision on a requirement. If you may not start new work
-  (crossfire ran alone), put the follow-ups first in the report.
+  **A follow-up is still your work.** What you do next depends on the flow:
+  - The shipping skill, ship: after the merge and the release, fix each
+    follow-up in its own change, without a new request (its step
+    "Follow-ups").
+  - The shipping skill, slip: nothing merges. Prepare each fix now, as its
+    own PR on top of this change's branch, and take it to ready to merge.
+  - Crossfire ran alone: you may not start new work unless the user allowed
+    it. Put the follow-ups first in the report. The user starts them.
+
+  That is also so when the user chose to merge with follow-ups: that choice
+  moves the fixes out of this change, and they stay yours. Three kinds wait
+  for the user in each flow: a finding that the user said to leave unfixed or
+  to fix later, one whose fix needs the user's decision on a requirement, and
+  one whose fix needs access that you do not have (another repository,
+  production, third-party code). Say which findings wait, and for what, in the
+  question and in the report.
 - Prefer deleting code that review rounds added over a new lock, cache, helper,
   option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
@@ -305,8 +313,11 @@ left, the model is not available) goes to:
 2. if no other model can run: a second, separate run of the other seat's model,
    in a fresh context.
 
-Say on the card (in `--by`) and to the user which strategist was replaced, by
-which, and why. If no strategist at all can run, do not decide alone: start no
+Say on the card and to the user which strategist was replaced, by which, and
+why. On the card that is in `--by`. When the user decided, `--by` is only
+`the user` ("Record it"): then it is in the `by` of that strategist's entry
+in `positions`, for example `"Model C (max), in place of Model B (xhigh): no
+usage left"`. If no strategist at all can run, do not decide alone: start no
 fix, and ask the user ("Asking the user"): the options are to go on with your
 plan, to merge with follow-ups, and to stop. Record the answer as the rethink
 ("Record it", `--by "the user"`): say in `diagnosis` that no strategist could
@@ -428,9 +439,9 @@ once; they decide.
   below 5/5. That is the user's decision, never theirs and never yours. Ask
   ("Asking the user") with their advice and their reasons in two or three
   lines. The options are to go on with the strategists' plan, to merge with
-  follow-ups (each open finding gets an issue, and you fix each one after the
-  merge in its own change, with no new request: "Fix it"), and to stop. Do not
-  start a fix while you wait. Record the user's decision as the rethink
+  follow-ups (each open finding gets an issue; "Fix it" says what you do with
+  them next in this flow, and which ones wait for the user), and to stop. Do
+  not start a fix while you wait. Record the user's decision as the rethink
   ("Record it"). With no answer, the change stays as it is, unmerged, and you
   report (step 6).
 
@@ -526,9 +537,18 @@ Each option:
 - The description says, in this order: what you will change; what review runs
   and what it checks; the score and approval the merge will have (5/5 with the
   bot's approval, or a lower score with findings open); which findings stay
-  open and why (each one needs a reason from "Fix it", and gets an issue), and
-  that you fix each of them after the merge in its own change, with no new
-  request; and the release, if shipping.
+  open and why (each one needs a reason from "Fix it", and gets an issue);
+  what you do with them next; and the release, if shipping.
+- What you do next with the findings that stay open depends on the flow
+  ("Fix it"). Promise only what this flow does:
+  - ship: you fix each one after the merge and the release, in its own
+    change, with no new request;
+  - slip: nothing merges, and you prepare each fix now as a PR on top of this
+    branch;
+  - crossfire alone: each issue waits for the user's request, unless the user
+    allowed you to start new work.
+
+  Name each finding that waits for the user in every flow, and say for what.
 - Put your recommendation first and mark it. Say why in the question, in one
   line.
 
@@ -552,7 +572,7 @@ Before you send it, read it as the user: with only this dialog open, do they
 know the state, the risk of each option and what happens after they choose? If
 not, rewrite it.
 
-Example:
+Example (the ship flow):
 ```
 akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because only you end a
 review below 5/5. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
@@ -1013,8 +1033,8 @@ decide. Stopped: the user chose to stop, or a question about the end of the
 review got no answer. The change stays unmerged; report the state, each
 rethink and the options. Merge with follow-ups: the user chose it. File an
 issue for each open finding and link the issues in the report and in the PR
-body. They stay your work: after the merge you fix each one in its own change,
-with no new request ("Fix it"). Nothing else ends a review below 5/5
+body. They stay your work: "Fix it" says what you do next in each flow, and
+which ones wait for the user. Nothing else ends a review below 5/5
 ("How a review ends").
 
 In local mode, do not push unless the user or the shipping skill asked.
