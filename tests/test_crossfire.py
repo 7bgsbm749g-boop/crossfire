@@ -1642,6 +1642,12 @@ class TestMissWatch(Base):
 
 
 class TestWebhook(Base):
+    def test_malformed_reply_returns_a_redacted_delivery_error(self):
+        with mock.patch.object(ppr.urllib.request.OpenerDirector, "open",
+                               side_effect=ppr.http.client.BadStatusLine("private")):
+            self.assertEqual(ppr.post_event("https://example.invalid/private", {}),
+                             "network error (BadStatusLine)")
+
     def test_redirect_cannot_turn_a_post_into_a_successful_get(self):
         response = mock.Mock(code=302, msg="Moved")
         response.info.return_value = {"location": "http://example.invalid/next"}
@@ -2114,6 +2120,14 @@ class TestLocalLoop(Base):
         self.assertEqual([e["sent"] for e in result["rethink_events"]], [False, True])
         self.assertEqual([c.args[1]["reason"] for c in post.call_args_list], ["repeat"] * 3)
         self.assertEqual([c.args[1]["reviews"][0]["branch"] for c in post.call_args_list], ["a", "a", "b"])
+        post.side_effect = None
+        rethink("a", 2)
+        post.reset_mock()
+        for branch in "ghi":
+            self.record(1, [F()], branch=branch)
+            rethink(branch, 1)
+        post.assert_called_once()
+        self.assertEqual({r["branch"] for r in post.call_args.args[1]["reviews"]}, set("ghi"))
 
     def test_record_refuses_the_round_after_a_due_rethink(self):
         for k in (1, 2, 3):

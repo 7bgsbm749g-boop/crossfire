@@ -18,6 +18,7 @@ import argparse
 import difflib
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -1702,7 +1703,7 @@ def post_event(url: str, payload: dict, timeout: float = 20.0) -> str | None:
         return f"HTTP {e.code}"
     except urllib.error.URLError as e:
         return f"network error ({type(e.reason).__name__})"
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         return f"network error ({type(e).__name__})"
 
 
