@@ -75,20 +75,37 @@ next step (see [Roadmap](#roadmap)).
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
-5. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
+5. **Bounds.** Some problems have no complete answer: the data cannot decide
+   a case, or two requirements cannot both hold. A loop on such a problem
+   never ends, because each fix is wrong for a new case. From round 2 the
+   implementer checks for this before every fix. At a bound it does not write
+   the next rule. It says the bound in plain words, gives everything past it
+   one simple rule on the safe side, removes the code that tried to go past
+   it, writes the bound in the docs and the PR body, and declines the findings
+   past it, with the bound as the reason. Reviewers get the known bounds in
+   their brief. They can dispute a bound one time, with a real input. If what
+   you asked for is itself past a bound, the agent builds the part that can be
+   done and tells you at once what cannot be done, and why.
+6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
    on the code that changed. When only P2s are left, a confirmation round
    checks the P2 fixes. A finding that is open after it is fixed too: the
    [`round` command](#round) says which round follows.
-6. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
+7. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
    refuses to approve until then, so a 5/5 means the whole panel reviewed the
    code that merges.
-7. **Rethink.** The command watches the loop. It can stop converging: three
+8. **Rethink.** The command watches the loop. It can stop converging: three
    rounds in a row do not bring the open P0/P1 count down, confirmation rounds
    keep leaving findings open, or a P0/P1 is still open after four rounds. Then
    the next round is refused until two **strategists** have studied every
-   round and decided how to go on: continue, or change the approach. The
+   round and decided how to go on: continue, or change the approach. Their job
+   is a view from outside the loop: where the problem ends, and the smallest
+   change that does what you asked for inside that bound. They do not look
+   for a better rule for the code that loops, and their plan must make that
+   code smaller. They do not get the implementer's plan. If the loop comes
+   back to a part that a rethink rebuilt, the next rethink moves the bound
+   back: that part is removed, or goes back to what it was. The
    strategists are your strongest models, from different companies,
    each with a fresh context. There are always two: if one cannot run,
    another model takes its seat. If no model at all can run as a strategist,
@@ -97,16 +114,18 @@ next step (see [Roadmap](#roadmap)).
    say that they cannot agree. Only the strategists end a debate; no limit
    on exchanges does. The agent
    acts on an agreed verdict and tells you. It asks you only when the
-   strategists cannot agree, when the plan takes away something you asked for,
+   strategists cannot agree, when the plan must choose between two things
+   that you asked for and neither is the safe one,
    or when the strategists advise to end the review below 5/5. The strategists
    do not decide when a review ends, and they set no rule for that. No number
    of rounds or of rethinks ends a review: it goes on until 5/5.
-8. **Done** at 5/5 (the bot approves). Only you end a review below 5/5: you
+9. **Done** at 5/5 (the bot approves). Only you end a review below 5/5: you
    choose to merge with follow-ups, or to stop.
 
 After every round the agent shows you a status card: the goal, the state before
 review, what "done" means, what this round found (new bugs, variants, fixes of
-fixes, invented inputs), the P0/P1 trend, any rethink, and what happens next.
+fixes, invented inputs), the P0/P1 trend, the known bounds, any rethink, and
+what happens next.
 
 ### Severity and score
 
@@ -379,169 +398,24 @@ A 5/5 round with a gap is refused and posts nothing. `--accept-stale REASON`
 approves anyway and puts the gap and the reason on the card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
-an amended commit), the command reads the versions of each changed file from
-GitHub and compares two sets of files: the old version replayed on the new
-base, as a rebase alone gives it, and the new version. The lines by which
-the two sets differ count: what the author added, removed, changed or moved.
-So a rebase alone counts as zero changed lines, and a block that moved to
-another place counts as removed lines and added lines, as in a normal diff.
-A file is followed across a rename, by the base branch or by either version
-of the change, so a file that only has another name counts no line. A file
-that the author removed or added counts all its lines, and so does a copy.
-Lines are counted as Git counts them.
+an amended commit), the two versions of the change are compared, so a rebase
+alone counts as zero changed lines. A changed line that moved among the other
+changed lines counts. When GitHub gives no patch for a file, both of its
+versions count in full. When any comparison lists 300 files or more, the list
+can be cut off and the count is unknown: an unknown count is a gap.
 
-GitHub's lists do not always say which file of the old version is which
-file of the new one. So the command asks GitHub which content is at each
-path that a version touches, in the two bases and the two versions, and
-pairs the files of the two sets. A file has one partner at most. Two files
-can be partners when they have the same content, are at the same path, are
-one file in GitHub's lists, or have at least half of their lines in common.
-The command pairs the files in each order of these four and uses the lowest
-count. A pair counts the lines by which its two files differ, and a file
-with no partner counts all its lines. So every line that only one of the
-two sets has counts, whatever the pairs are. That is not so for lines that
-only changed place, because the lines that two files have in common do not
-say where the lines are.
-
-One pair is made before all others. A file stays one pair with itself when
-its two versions have at least half of the lines of the shorter one in
-common, or when one of them cannot be read. Itself is the file at the same
-path in both sets, as it is for Git, and then the file that GitHub's lists
-know as one file under a new name. The reason: the same two sets of files
-can come from two histories. Two files that are almost the same exchanged
-their paths or their names, or a block moved to another place in each of
-them. GitHub's data does not say which one it was, and a count that is too
-low lets a reviewer miss a review. So the command compares such a file with
-itself, which gives the higher count. Files that are almost the same and
-that exchanged their paths then count the lines by which they differ, and so
-does a file that moved to the path that a file like it left.
-
-The file that GitHub's old list names as the renamed file is not always the
-file that has the base branch's changes after a rebase. The old version can
-have more files that come from one file of the base: a copy, a copy with an
-edit, or a second file that the change renamed from an equal file. GitHub
-lists the nearest one. Git decides it commit by commit, and a rebase gives
-the base branch's changes to the file that Git renamed. The command does not
-change which file is which. It moves only the base branch's changes, from
-the listed file to another file of the old version, when the new version
-shows that. All of these must be true:
-
-- The other file has at least half of its lines in common with the file of
-  the base. It has the same content as the listed file in the old version,
-  or the lists know it as a new file, or as a file of the base with the
-  same content.
-- In the new version, the other file is nearer to its replay on the new
-  base's file than to its old content, and it still has its own changes to
-  that file. It is at its own path. When no file is at that path and the
-  listed file stays at its own, it is a file under a new name.
-- In the new version, the listed file is nearer to its old content than to
-  its replay. If it is not exactly as the old version has it, the other file
-  must be the one that the new list names, with exactly the replay.
-- One listed file gives to the other file, and that file does not keep
-  changes of the base branch of its own.
-
-In each other case the listed file keeps the base branch's changes.
-
-GitHub's lists know no such file when only the change adds a file and the
-new version has it under another name. Its content then says which file it
-is, as it does for Git: the same content under another name counts no line,
-and a block that moved in such a file counts.
-
-This costs about one request for each 15 listed files, also when a rebase
-changed nothing.
-
-GitHub's data does not decide every case. In two cases the same data comes
-from two histories, and the command uses the lower count:
-
-- **Whole texts under new names.** When no path of two files is in both
-  versions, and each new name has the whole text of one of them, they are
-  renamed files and count no line. For two files that are almost the same,
-  the same data comes from a rename of both and a block that moved in each.
-  A file whose path is in both versions is not read this way: it is
-  compared with itself (see above).
-- **The base branch's changes in another file.** When the rule above moves
-  the base branch's changes to a file that the old list does not name, the
-  new version is a rebase alone and counts no line. The author can make the
-  same data by hand: a move of those lines from the listed file to the other
-  file. The same is true the other way: when the new version has the base
-  branch's changes in the listed file, they count no line there, also if
-  Git's rebase gave them to another file and the author exchanged the two
-  texts.
-
-In the other cases the command counts too much or gives no count:
-
-- **A conflict that the author resolved.** Where the new base and the change
-  both changed the same lines, the replay keeps the lines of both. So a
-  resolved conflict counts a few lines, and so does a line of the base
-  branch that the new version dropped. The same applies to a file that the
-  change removes: the lines that the base branch added to it go with the
-  file, so they count while the new version does not have them in that
-  file, also after a rebase alone. In another file of the new version they
-  are added lines, and count as such. A file that the change and the base
-  branch both added is replayed in the same way: the lines that the two
-  share stay once. So when the base branch took the first commits of the
-  change, only the lines that the later commits replaced count.
-- **Two files at one path.** When the change moves a file to a path where
-  the new base has another file, a rebase alone has no result. The command
-  takes the change's file at that path. So the base's file counts in full
-  when the new version has it, also when the new version has both files.
-- **A rename that GitHub does not report as one.** The command then finds
-  the file by its content, or by the lines that it has in common with a file
-  of the other set. A file that a version replaces by a file with another
-  name and less than half of its lines is a removed file and an added file,
-  as it is for Git. Files are not paired by the lines that they have in
-  common when more than 400 pairs of files would have to be compared: a file
-  that was renamed and edited then counts in full. When the base branch
-  renamed a file this way, and only the old version lists it, the count is
-  unknown if the base branch added a file with the same content. If the
-  content changed too, the two are different files.
-- **Files that are almost the same.** A file at the same path in both sets,
-  or one that GitHub's lists know in both, is compared with itself when its
-  two versions are almost the same (see above). So files that only moved
-  can count lines: two 300-line files that differ in 120 lines and that
-  exchanged their paths count 480 lines. The cost is one coverage review
-  that was not necessary.
-- **More files from one file of the base.** When the new version does not
-  show which file took the base branch's changes (see the rule above), the
-  listed file keeps them, and each file is compared with itself. The base
-  branch's lines then count two times: as lines that went from the listed
-  file, and as lines that came to the other file. That is so when two listed
-  files can give to one file, for example two equal files of the base that
-  the base branch changed in the same way. It is also so when the author
-  changed the listed file and the new list names the other file for another
-  file of the base. The cost is one coverage review that was not necessary.
-- **The lines of a changed block.** The count can differ from
-  `git diff --numstat` by a few lines, because the two can pair the lines of
-  a changed block in different ways.
-- **A file that cannot be compared** counts every line of both of its diffs:
-  a binary file, a version above 1 MB, a file too long to compare line by
-  line, each file after the first 200 whose text the command must read, or
-  no answer from GitHub. A file that is paired with a file of another list
-  entry then counts together with it: every line of the diffs of both. Two
-  different files that have each other's place count all their lines when
-  they are too long to compare, and the count is unknown when they were not
-  read: no diff of GitHub compares one of them with the other. The count is
-  also unknown when one of them is the base's file of two files at one path
-  (see above).
-- **No file versions.** When GitHub does not answer the request for the
-  file versions, only its lists are used. A file with the same content in
-  both versions then counts no line if the base branch did not change it,
-  and so does a file that only got another name. Each other file counts
-  every line of both of its diffs. The count is unknown when the old version
-  moved a file to a path that the base branch changed, or to any path when
-  the changes of the base branch are not known, unless the new version lists
-  another file there: the new base can have a file of its own at that path,
-  and the lists then do not show a copy next to it. The count is also
-  unknown when the two lists have two different files of the base at one
-  path, with another content.
-- **A list of files that is cut off.** When a comparison of a version with
-  its base lists 300 files or more, the count is unknown: an unknown count is
-  a gap.
-- **Renames by the base branch that are not known.** The list of what the
-  base branch changed between the two bases can be cut off or missing. The
-  count is then unknown when a file of the old base that only the old version
-  lists is not at its path in the new base: the base branch removed it or
-  renamed it, and the command cannot tell which.
+**The bound of this count.** After rewritten history the command has only
+GitHub's two diffs, and it compares their added and removed lines in order. A
+block that moved as a whole to another place in its file, with no other change
+in that file, is not seen: the two diffs then have the same lines in the same
+order. The diffs do not say where a block is in a way that stays the same
+across a rebase or a fix: the lines around a block and its line number also
+change when the base branch or a fix changes code near it, so a count that
+uses them is hundreds of lines too high on real rebases. An exact count needs the versions of each file and a replay of
+the rebase, which costs far more than this case does: the lines of such a
+block were reviewed, at another place, and no real case is known. The command
+does not follow a renamed file either: a file that has another name in one of
+the two versions counts every changed line of both diffs.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and

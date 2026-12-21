@@ -107,7 +107,9 @@ bypassing a harness approval prompt.
 11. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
    head, merge commit and release (ship), the proof, crossfire rounds and
    reviewers, **every P0 found** (even if fixed, and any action it still needs
-   outside the code), decisions you made, and the follow-ups: each issue with
+   outside the code), decisions you made, each bound that the review set
+   (what cannot be decided or done, what the change does there, and what that
+   costs), and the follow-ups: each issue with
    its PR and state, and each one that is still open with what it waits for.
    For slip, state that each PR is open, unmerged and ready, or what blocks it.
 
@@ -200,9 +202,12 @@ Ask only when:
 - the gate cannot pass and you cannot fix that yourself;
 - crossfire asks: a disputed P0, a disputed P1 after two replies, strategists
   that did not agree after their debate, strategists that advise to end the
-  review below 5/5, or a fix or a rethink plan that narrows a requirement. A
-  loop that does not converge is not a reason to ask, and not a reason to
-  stop: crossfire runs a rethink and the review goes on;
+  review below 5/5, or a fix or a rethink plan that narrows a requirement
+  where no side is clearly the safe one. A loop that does not converge is not
+  a reason to ask, and not a reason to stop: crossfire checks the bounds of
+  the problem, runs a rethink, and the review goes on. When the user's
+  request is past a bound, crossfire builds the part that can be done and
+  tells the user; it does not ask;
 - the user said "no crossfire" but the change needs review and they gave no
   compelling reason (see "Deciding on crossfire");
 - the next step is outside the permissions above;

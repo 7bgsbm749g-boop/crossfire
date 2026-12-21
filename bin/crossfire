@@ -15,11 +15,9 @@ user's `gh` auth and marks bot comments as posted from the user's account.
 from __future__ import annotations
 
 import argparse
-import collections
 import difflib
 import base64
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -1228,611 +1226,40 @@ def file_lines(f: dict) -> int:
 
 
 COMPARE_FILE_LIMIT = 300        # GitHub lists at most this many files for one comparison
-LINE_PAIR_LIMIT = 25_000_000    # above this product of two line counts, a line-by-line comparison costs too much
-FILE_SIZE_LIMIT = 1_000_000     # bytes of one file version that is read to compare it
-CONTENT_FILE_LIMIT = 200        # files of one comparison whose versions are read
-SIMILAR_PAIR_LIMIT = 400        # pairs of files with no pair that are compared to find a renamed file
-OBJECTS_PER_QUERY = 60          # Git objects asked for in one request
-TEXT_QUERY_BYTES = 3_000_000    # file text asked for in one request
-
-OBJECTS_QUERY = "query($owner:String!,$repo:String!%s){repository(owner:$owner,name:$repo){%s}}"
+PATCH_PAIR_LIMIT = 25_000_000   # above this product of two patch lengths, a line-by-line comparison costs too much
 
 
-class NoCompare(Exception):
-    """A file that cannot be compared line by line within the limits."""
+def patch_changes(patch: str) -> list[str]:
+    """The added and removed lines of a unified diff patch, in order, each with its sign."""
+    return [raw for raw in patch.split("\n") if raw[:1] in ("+", "-")]   # a GitHub patch has no file header
 
 
-def git_objects(gh: Client, base: str, exprs: list[str], fields: str = "byteSize isBinary") -> list[dict]:
-    """The Git object of each expression (`<commit>:<path>`, or an object id); {} for one that does not exist."""
-    _, _, owner, repo = base.split("/")
-    out: list[dict] = []
-    for i in range(0, len(exprs), OBJECTS_PER_QUERY):
-        part = exprs[i:i + OBJECTS_PER_QUERY]
-        query = OBJECTS_QUERY % (
-            "".join(f",$e{n}:String!" for n in range(len(part))),
-            " ".join(f"o{n}:object(expression:$e{n}){{__typename oid ...on Blob{{{fields}}}}}"
-                     for n in range(len(part))))
-        found = (gh.graphql(query, {"owner": owner, "repo": repo, **{f"e{n}": e for n, e in enumerate(part)}})
-                 .get("repository") or {})
-        out += [found.get(f"o{n}") or {} for n in range(len(part))]
-    return out
+def rewritten_lines(old: list[dict], new: list[dict]) -> int:
+    """Lines by which two versions of one change differ, from the files of each version's own diff.
 
-
-def shared_ends(*seqs: list[str]) -> tuple[int, int]:
-    """How many lines all the lists have in common at the start, and then at the end."""
-    first, n = seqs[0], min(len(s) for s in seqs)
-    i = 0
-    while i < n and all(s[i] == first[i] for s in seqs):
-        i += 1
-    j = 0
-    while j < n - i and all(s[-1 - j] == first[-1 - j] for s in seqs):
-        j += 1
-    return i, j
-
-
-def line_matcher(a: list[str], b: list[str]) -> difflib.SequenceMatcher:
-    if len(a) * len(b) > LINE_PAIR_LIMIT:
-        raise NoCompare
-    return difflib.SequenceMatcher(None, a, b, autojunk=False)
-
-
-def line_changes(a: list[str], b: list[str]) -> int:
-    """Removed plus added lines from a to b. A line that moved is removed in one place and added in another."""
-    i, j = shared_ends(a, b)
-    ops = line_matcher(a[i:len(a) - j], b[i:len(b) - j]).get_opcodes()
-    return sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
-
-
-def line_edits(base: list[str], side: list[str]) -> tuple[list[bool], list[list[str]]]:
-    """How `side` changed `base`: which base lines it kept, and the lines it put before each base line
-    (the last entry: after the last line)."""
-    kept = [False] * len(base)
-    added: list[list[str]] = [[] for _ in range(len(base) + 1)]
-    for tag, i1, i2, j1, j2 in line_matcher(base, side).get_opcodes():
-        if tag == "equal":
-            kept[i1:i2] = [True] * (i2 - i1)
-        else:
-            added[i1] = side[j1:j2]
-    return kept, added
-
-
-def replayed(base: list[str], old: list[str], onto: list[str]) -> list[str]:
-    """`old` as a rebase writes it: with the change from `base` to `onto` applied to it, line by line.
-
-    A base line stays if both kept it. Lines that either one added stay where they were added. Where
-    both added lines at the same place, equal lines stay once and different lines stay both, so that
-    whatever the author then wrote there differs from the result. A file that both added has no base:
-    the lines that the two share stand in for it, so that they stay once."""
-    if not base:
-        i, j = shared_ends(old, onto)
-        mid = old[i:len(old) - j]
-        blocks = line_matcher(mid, onto[i:len(onto) - j]).get_matching_blocks()
-        base = old[:i] + [line for m in blocks for line in mid[m.a:m.a + m.size]] + old[len(old) - j:]
-    i, j = shared_ends(base, old, onto)
-    out, tail = base[:i], base[len(base) - j:]
-    base, old, onto = base[i:len(base) - j], old[i:len(old) - j], onto[i:len(onto) - j]
-    (kept_a, added_a), (kept_b, added_b) = line_edits(base, old), line_edits(base, onto)
-    for n in range(len(base) + 1):
-        out += added_a[n] if added_a[n] == added_b[n] else added_a[n] + added_b[n]
-        if n < len(base) and kept_a[n] and kept_b[n]:
-            out.append(base[n])
-    return out + tail
-
-
-def text_lines(text: str) -> list[str]:
-    """The lines of a file as Git counts them: each one with its line end, and nothing after the last one."""
-    parts = text.split("\n")
-    return [p + "\n" for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
-
-
-def base_path(f: dict) -> str | None:
-    """Where the file of a compare entry is in the base of that comparison; None for a file that is new."""
-    return None if f.get("status") in ("added", "copied") else f.get("previous_filename") or f["filename"]
-
-
-def head_path(f: dict) -> str | None:
-    return None if f.get("status") == "removed" else f["filename"]
-
-
-def base_moves(gh: Client, base: str, mb_a: str, mb_b: str) -> tuple[dict[str, str], set[str] | None, set[str]]:
-    """What the base branch did between two bases of a change: the paths it renamed (old to new), every
-    path it changed (None if GitHub does not tell), and the blob ids of the files it added."""
-    if mb_a == mb_b:
-        return {}, set(), set()
-    try:
-        res = gh.request("GET", f"{base}/compare/{mb_a}...{mb_b}") or {}
-    except CliError:
-        return {}, None, set()
-    files = res.get("files") or []
-    if res.get("status") not in ("ahead", "identical") or len(files) >= COMPARE_FILE_LIMIT:
-        return {}, None, set()
-    moved = {f["previous_filename"]: f["filename"] for f in files
-             if f.get("status") == "renamed" and f.get("previous_filename") and f.get("filename")}
-    return (moved, {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n},
-            {f["sha"] for f in files if f.get("status") in ("added", "copied") and f.get("sha")})
-
-
-def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
-                    texts: dict[str, list[str]] | None = None) -> int | None:
-    """Lines by which two versions of one change differ when history was rewritten between them (a
-    rebase, an amended commit). `old` and `new` are GitHub's comparisons of each version with its base.
-
-    The commits themselves then differ by the whole change and by everything the new base brought in.
-    So two trees are compared: the old version replayed on the new base, as a rebase alone gives it,
-    and the new head. Each file of one tree is paired with at most one file of the other. A pair counts
-    the lines by which its two files differ, and a file with no pair counts all its lines: what the
-    author added, removed, changed or moved. A line that only one of the trees has counts, whatever
-    the pairs are, so files are paired in more than one way and the lowest count is used. A line that
-    only changed place counts or not with the pairs, so one pair is made before all others: a file
-    that is almost the same in both trees, at the same path or as the lists know it (see there). A
-    file with the same content under another name counts no line. A file that cannot be read or compared
-    within the limits counts every line of both diffs. None: a file cannot be followed from the old
-    base to the new one. `texts` keeps the file versions that were read, by blob id."""
-    texts = {} if texts is None else texts
-    sides = [[f for f in counted(c.get("files")) if f.get("filename")] for c in (old, new)]
-    mb_a, mb_b = ((c.get("merge_base_commit") or {}).get("sha") for c in (old, new))
-    if not (mb_a and mb_b):
-        return sum(file_lines(f) for side in sides for f in side)
-    moved, touched, base_added = base_moves(gh, base, mb_a, mb_b)
-
-    # A list entry is known by its key: the file of the new base that it changes, or the path of the
-    # file that it adds.
-    olds: dict[tuple[str, str], dict] = {}
-    news: dict[tuple[str, str], dict] = {}
-    for listed, side, renames in ((olds, sides[0], moved), (news, sides[1], {})):
-        for f in side:
-            at = base_path(f)
-            key = ("+", f["filename"]) if at is None else ("=", renames.get(at, at))
-            if key in listed:
-                return None                     # two files of one version on one path of the base
-            listed[key] = f
-    full = {key: file_lines(olds.get(key) or {}) + file_lines(news.get(key) or {}) for key in {*olds, *news}}
-
-    # The tree of a rebase alone, on the paths that a version touches: the path of each file that the
-    # old version has, and the paths of the new base whose file the old version removed or moved away.
-    rebased: dict[str, tuple[str, str]] = {}
-    left: set[str] = set()
-    for key, o in olds.items():
-        at = head_path(o)
-        if key[0] == "=" and at != base_path(o):
-            left.add(key[1])
-        if at is not None:
-            path = key[1] if at == base_path(o) else at
-            if path in rebased:
-                return None                     # two files of the old version on one path
-            rebased[path] = key
-    new_at = {head_path(n): key for key, n in news.items() if head_path(n)}
-    paths = sorted({*rebased, *left, *new_at, *(key[1] for key in news if key[0] == "=")})
-    commits = [mb_a, a, mb_b, b]
-    exprs = list(dict.fromkeys(
-        [f"{c}:{p}" for key, o in olds.items()
-         for c, p in ((mb_a, base_path(o)), (a, head_path(o)), (mb_b, key[1])) if p]
-        + [f"{mb_b}:{p}" for p in paths] + [f"{b}:{p}" for p in new_at]))
-    try:
-        found = git_objects(gh, base, commits + exprs)
-        if [o.get("oid") for o in found[:4]] != commits:
-            raise CliError("a commit is not in the repository")
-    except CliError:
-        # No blobs: only the lists say what is the same, and only when the list of the base branch's
-        # changes is known. The same content at both heads is no change if the base branch did not
-        # change the file. (The id of a removed file is the id of the content that went, so it says
-        # nothing about a head.) A file that only the old version adds and a file that only the new
-        # version adds are one file if they have the same content and the base branch did not touch the
-        # old path, so that the old file is not still there: one to one.
-        for path, key in rebased.items():
-            # One path has two different files of the base in the two versions, with another content.
-            # Without the files nothing says how much the two differ: no count.
-            other = new_at.get(path)
-            if (other and key[0] == other[0] == "=" and key != other
-                    and olds[key].get("sha") != news[other].get("sha")):
-                return None
-            # The path that the old version moved a file to can have a file in the new base. The new
-            # head then has that file, and the moved file can be there once more under another name.
-            # The lists exclude that only when the base branch did not change the path, or when the
-            # new version lists a file with another key there: if not, no count.
-            if (key[1] != path and ("=", path) not in olds and (touched is None or path in touched)
-                    and new_at.get(path) in (None, ("=", path))):
-                return None
-        if touched is None:
-            return sum(full.values())
-        heads = [{head_path(f) for f in side} for side in sides]
-        same = set()
-        for key, o in olds.items():
-            n = news.get(key)
-            if (n and head_path(o) and head_path(n) and o.get("sha") and o.get("sha") == n.get("sha")
-                    and not {base_path(o), base_path(n)} & touched):
-                same.add(key)
-        lone = [key for key, n in news.items()
-                if key[0] == "+" and key not in olds and n.get("sha") and n["filename"] not in heads[0]]
-        for key, o in olds.items():
-            if key[0] == "+" and key not in news and o["filename"] not in touched | heads[1]:
-                other = next((k for k in lone if k not in same and news[k]["sha"] == o.get("sha")), None)
-                if other is not None:
-                    same |= {key, other}
-        return sum(lines for key, lines in full.items() if key not in same)
-    blobs = {e: v if v.get("__typename") == "Blob" else {} for e, v in zip(exprs, found[4:])}
-
-    def blob(commit: str, path: str | None) -> dict:
-        return {} if path is None else blobs.get(f"{commit}:{path}") or {}
-
-    for key, o in olds.items():
-        if key[0] == "=" and key not in news and not blob(mb_b, key[1]) and (
-                touched is None or blob(mb_a, base_path(o)).get("oid") in base_added):
-            # A file of the old base that only the old version lists is not at its path in the new base,
-            # and the base branch can have renamed it: what it renamed is not known, or it added a file
-            # with the same content. Under another name the new version can have the file: no count.
-            return None
-
-    # The files of the two trees. `was`: a rebase alone. A file of the old version is there as the old
-    # version has it (`blob`) if the new base did not change it, and as a replay gives it (`parts`: the
-    # old base, the old head, the new base) if it did. Any other file is as the new base has it. When
-    # the old version moves a file to a path where the new base has another file, the rebase cannot
-    # keep both: the old version's file is there, and the other one is `displaced`. `now`: the new
-    # head. A file that the new version does not list is as the new base has it. A file that the old
-    # version removed is gone after a rebase alone, but not the lines that the base branch added to it:
-    # the replay keeps them (`gone`), so they count when the new version does not have them in that file.
-    was: list[dict] = []
-    now: list[dict] = []
-    displaced: set[tuple[str, str]] = set()
-    same_file: dict[tuple[str, str], tuple[str, str]] = {}      # a file that the old version adds is in the new base
-    for p in paths:
-        there, key = blob(mb_b, p), rebased.get(p)
-        if key:
-            o = olds[key]
-            base_a, head_a, onto = blob(mb_a, base_path(o)), blob(a, head_path(o)), blob(mb_b, key[1])
-            plain = (base_a.get("oid") == onto.get("oid") if key[0] == "=" else
-                     not onto or onto["oid"] == head_a.get("oid"))
-            was.append({"path": p, "key": key, "blob": head_a if plain else None, "parts": [base_a, head_a, onto],
-                        "ok": bool(head_a) and o.get("sha") == head_a["oid"] and (key[0] == "+" or bool(base_a))})
-            if there and key[1] != p and ("=", p) not in olds:
-                displaced.add(("=", p))
-            if there and key == ("+", p):
-                same_file[key] = ("=", p)
-        elif there and p not in left:
-            was.append({"path": p, "key": ("=", p), "blob": there, "ok": True})
-        elif there and ("=", p) in olds and head_path(olds[("=", p)]) is None:
-            base_a = blob(mb_a, base_path(olds[("=", p)]))
-            if base_a.get("oid") != there["oid"]:
-                was.append({"path": p, "key": ("=", p), "blob": None, "parts": [base_a, {}, there],
-                            "ok": bool(base_a), "gone": True})
-        key = new_at.get(p)
-        if key:
-            head_b = blob(b, p)
-            now.append({"path": p, "key": key, "blob": head_b,
-                        "ok": bool(head_b) and news[key].get("sha") == head_b["oid"]})
-        elif there and ("=", p) not in news:
-            now.append({"path": p, "key": ("=", p), "blob": there, "ok": True})
-
-    def same_blob(f: dict) -> str | None:
-        return f["blob"]["oid"] if f["ok"] and f.get("blob") else None
-
-    def known_as(f: dict) -> tuple[str, str]:
-        """The file that GitHub's lists say this is, with the same value in both trees: its key, and for
-        a file that the old version adds where the new base has one, the key of that file."""
-        return same_file.get(f["key"], f["key"])
-
-    def pair_up(rs: list[dict], ns: list[dict], rule, out: list[tuple[dict, dict]]) -> None:
-        """Pairs a file of `rs` with a file of `ns` if `rule` gives the two the same value: one to one."""
-        index: dict = {}
-        for n in ns:
-            if rule(n) is not None:
-                index.setdefault(rule(n), []).append(n)
-        for r in list(rs):
-            if rule(r) is not None and index.get(rule(r)):
-                n = index[rule(r)].pop(0)
-                rs[:] = [f for f in rs if f is not r]
-                ns[:] = [f for f in ns if f is not n]
-                out.append((r, n))
-
-    def itself(rule):
-        """`rule` for the files that can be held as one pair with themselves (see below): not the lines
-        that stay from a removed file."""
-        return lambda f: None if f.get("gone") else rule(f)
-
-    # The same file at the same path is no change. If the rest is the same files at other paths, the
-    # author only renamed files: no line, and no file is read. That is not so while a path has another
-    # file in the two trees, or a file that the lists know as one file differs in them: the author can
-    # have changed that file (see below).
-    same: list[tuple[dict, dict]] = []
-    pair_up(was, now, lambda f: same_blob(f) and (f["path"], same_blob(f)), same)
-    rs, ns = list(was), list(now)
-    pair_up(rs, ns, same_blob, [])
-    firm: list[tuple[dict, dict]] = []
-    for rule in (lambda f: f["path"], known_as):
-        pair_up(list(was), list(now), itself(rule), firm)
-    if not rs and not ns and all(same_blob(r) and same_blob(r) == same_blob(n) for r, n in firm):
-        return 0
-
-    # The other files are read, within the limits: first those that have no file with the same content
-    # in the other tree. A file that is not read has no lines.
-    reading: set[tuple[str, str]] = set()
-    for f in sorted(was + now, key=lambda f: all(f is not g for g in rs + ns)):
-        parts = [v for v in (f["parts"] if f.get("blob") is None else [f["blob"]]) if v]
-        f["read"], f["lines"] = None, None
-        if not f["ok"] or any(v.get("isBinary") or int(v.get("byteSize") or 0) > FILE_SIZE_LIMIT for v in parts):
+    Used when history was rewritten between two rounds (a rebase, an amended commit): the commits
+    themselves then differ by the whole change and by everything the new base brought in."""
+    a = {f.get("filename"): f for f in counted(old)}
+    b = {f.get("filename"): f for f in counted(new)}
+    total = 0
+    for name in a.keys() | b.keys():
+        fa, fb = a.get(name), b.get(name)
+        if fa and fb and fa.get("sha") and fa.get("sha") == fb.get("sha"):
+            continue                                        # the same file content at both heads
+        ca = patch_changes(fa["patch"]) if fa and fa.get("patch") is not None else None
+        cb = patch_changes(fb["patch"]) if fb and fb.get("patch") is not None else None
+        if (fa and ca is None) or (fb and cb is None) or len(ca or ()) * len(cb or ()) > PATCH_PAIR_LIMIT:
+            # No way to compare line by line (no patch: too large, or binary): every line of both versions.
+            total += file_lines(fa or {}) + file_lines(fb or {})
             continue
-        if f["key"] not in reading and len(reading) >= CONTENT_FILE_LIMIT:
-            continue
-        reading.add(f["key"])
-        f["read"] = parts
-    want = {v["oid"]: int(v.get("byteSize") or 0) for f in was + now for v in f["read"] or [] if v["oid"] not in texts}
-    batch: list[str] = []
-    size = 0
-    for oid in [*sorted(want), None]:
-        if batch and (oid is None or size + want[oid] > TEXT_QUERY_BYTES or len(batch) >= OBJECTS_PER_QUERY):
-            try:
-                for obj in git_objects(gh, base, batch, "isTruncated text"):
-                    if obj.get("text") is not None and not obj.get("isTruncated"):
-                        texts[obj["oid"]] = text_lines(obj["text"])
-            except CliError:
-                pass                            # these versions stay unread: their files count in full
-            batch, size = [], 0
-        if oid is not None:
-            batch.append(oid)
-            size += want[oid]
-    for f in was + now:
-        if f["read"] is None or any(v["oid"] not in texts for v in f["read"]):
-            continue
-        try:
-            f["lines"] = (texts[f["blob"]["oid"]] if f.get("blob") is not None else
-                          replayed(*([] if not v else texts[v["oid"]] for v in f["parts"])))
-            f["text"] = "".join(f["lines"])
-        except NoCompare:
-            pass
-
-    # Which file has the base branch's changes after a rebase alone. GitHub's old list names one file
-    # of the old version as the file of the base: the listed file, which has the replay so far. The
-    # old version can have more files that Git can take for that file of the base: a file with the
-    # content of the listed file, a file that the lists know as a new file, or the file of a file of
-    # the base with the same content. Git takes one of them as the renamed file, commit by commit,
-    # and a rebase gives the base branch's changes to that one, the taker. Which file is which does
-    # not change with that, only the content after a rebase alone: the listed file is as the old
-    # version has it, and the taker has the replay. The new head must show it, or the listed file
-    # keeps the replay:
-    # - The taker's file there has the taker's lines on the new base's file, and it is nearer to the
-    #   taker's replay than to its old content. It is at the taker's path. When no file is at that
-    #   path and the listed file stays at its own, it is a file under a new name.
-    # - The listed file there is nearer to its old content than to its replay. If it is not as the old
-    #   version has it, the taker's file is the one that the new list names, with the replay and no
-    #   other line.
-    # - A listed file that keeps its replay is no taker for another listed file.
-    # - One file can be the taker for a listed file, and one listed file gives to a taker.
-    here = {f["path"]: f for f in now}
-    old_paths = {f["path"] for f in was} | {r["path"] for r, _ in same}
-    new_names = [f for f in now if f["path"] not in old_paths]
-
-    def nearer(lines: list[str], one: list[str], other: list[str]) -> bool:
-        if lines == other or one == other:
-            return False
-        return lines == one or line_changes(one, lines) < line_changes(other, lines)
-
-    def of_base(key: tuple[str, str], oid: str) -> bool:
-        """A file that the lists know as a new file, or as a file of the old base with this content."""
-        return key[0] == "+" or (key in olds and blob(mb_a, base_path(olds[key])).get("oid") == oid)
-
-    def old_lines(f: dict) -> list[str] | None:
-        """A file of the old version as the old head has it."""
-        head = f["parts"][1] if rebased.get(f["path"]) == f["key"] and not f.get("gone") else None
-        return texts.get(head["oid"]) if head else None
-
-    replays = [f for f in was if f["key"][0] == "=" and f.get("blob") is None and f["lines"] is not None
-               and old_lines(f) is not None and all(f["parts"])]
-
-    def at_new_head(listed: dict) -> tuple[dict | None, bool]:
-        """The listed file at the new head, and if a file is at its path there. With no file at its
-        path, it is the file under the new name that the new list gives it, or the one file under a
-        new name that has its old content or its replay."""
-        there = here.get(listed["path"])
-        if there is not None and there["lines"] != []:
-            return there, True
-        named = head_path(news[listed["key"]]) if listed["key"] in news else None
-        if named and named not in old_paths and named in here:
-            return here[named], False
-        for lines in (old_lines(listed), listed["lines"]):
-            same = [f for f in new_names if f["lines"] == lines]
-            if len(same) == 1:
-                return same[0], False
-        return None, False
-
-    def keeps(listed: dict) -> bool:
-        """The listed file at the new head is not nearer to its old content than to its replay."""
-        there = at_new_head(listed)[0]
-        try:
-            return there is not None and (there["lines"] is None
-                                          or not nearer(there["lines"], old_lines(listed), listed["lines"]))
-        except NoCompare:
-            return True
-
-    keeping = {id(f) for f in replays if keeps(f)}
-    gives: list[tuple[dict, dict, list[str], dict]] = []
-    tried = 0
-    for listed in replays:
-        if id(listed) in keeping:
-            continue
-        x, y = (texts[listed["parts"][n]["oid"]] for n in (0, 2))
-        named = head_path(news[listed["key"]]) if listed["key"] in news else None
-        there, stays = at_new_head(listed)
-        as_it_was = there is not None and there["lines"] == old_lines(listed)
-        found: list[tuple[dict, list[str], dict]] = []
-        in_base = collections.Counter(x)
-        try:
-            for f in was:
-                content = None if f is listed or f["lines"] is None or id(f) in keeping else old_lines(f)
-                if content is None or not (content == old_lines(listed)
-                                           or of_base(f["key"], listed["parts"][0]["oid"])):
-                    continue
-                tried += 1
-                if tried > SIMILAR_PAIR_LIMIT:
-                    break
-                both = sum((collections.Counter(content) & in_base).values())
-                if not 0 < 2 * both >= min(len(content), len(x)):
-                    continue                    # not a file that Git takes for the file of the base
-                replay = replayed(x, content, y)
-                # The taker's file at the new head: at its path, or under a new name when no file
-                # is at its path and the listed file stays at its own.
-                at_path = here.get(f["path"])
-                moved = stays and (at_path is None or at_path["lines"] == [])
-                for target in (new_names if moved else [at_path]):
-                    if (target is not None and target["lines"] is not None and target["lines"] != f["lines"]
-                            and (as_it_was or target["path"] == named and target["lines"] == replay)
-                            and nearer(target["lines"], replay, content)
-                            and replayed(y, replay, target["lines"]) == target["lines"]):
-                        found.append((f, replay, target))
-                        break
-        except NoCompare:
-            continue
-        if any(target["path"] == named for _, _, target in found):
-            found = [t for t in found if t[2]["path"] == named]         # the file that the new list names
-        if len(found) > 1:
-            found = [t for t in found if t[2]["lines"] == t[1]]         # the one with the replay and no other line
-        if len(found) == 1:
-            gives.append((listed, *found[0]))
-    if tried > SIMILAR_PAIR_LIMIT:
-        gives = []
-    for n in (1, 3):                            # one listed file gives to a file, and to a file of the new head
-        to = collections.Counter(id(g[n]) for g in gives)
-        gives = [g for g in gives if to[id(g[n])] == 1]
-    # A taker with changes of the base branch of its own keeps them, if it does not give them to a
-    # file in turn: then nothing goes to it, nor to the files that give in a row before it.
-    while True:
-        giving = {id(g[0]) for g in gives}
-        kept = [g for g in gives if g[1].get("blob") is not None or id(g[1]) in giving]
-        if len(kept) == len(gives):
-            break
-        gives = kept
-    for listed, *_ in gives:
-        head = listed["parts"][1]
-        listed.update(blob=head, lines=texts[head["oid"]], text="".join(texts[head["oid"]]))
-    for _, taker, replay, _ in gives:
-        taker.update(blob=None, lines=replay, text="".join(replay))
-
-    costs: dict[tuple[int, int], int | None] = {}
-
-    def cost(r: dict, n: dict) -> int | None:
-        """The lines by which two files differ; None if they cannot be compared."""
-        if (id(r), id(n)) not in costs:
-            lines: int | None = None
-            if same_blob(r) and same_blob(r) == same_blob(n):
-                lines = 0
-            elif r["lines"] is not None and n["lines"] is not None:
-                try:
-                    lines = line_changes(r["lines"], n["lines"])
-                except NoCompare:
-                    # Too long to compare. For one file of the new base, the diffs that GitHub
-                    # listed say how much it differs. For two files they do not: all lines.
-                    if known_as(r) != known_as(n):
-                        lines = len(r["lines"]) + len(n["lines"])
-            costs[(id(r), id(n))] = lines
-        return costs[(id(r), id(n))]
-
-    def counted_as(pairs: list[tuple[dict, dict]], alone: list[dict]) -> int | None:
-        """The count for one way to pair the files. A pair counts the lines by which its two files differ,
-        a file with no pair counts all its lines. Keys with paired files are one group. A group with a
-        file that cannot be compared counts every line of the diffs of its keys, as GitHub listed them:
-        the files of a group all come from the same files of the new base, so the group does not
-        differ by more. That is not so for a group with a file that the rebase could not keep, nor
-        for a pair of two different files that were not read: None."""
-        group: dict[tuple[str, str], tuple[str, str]] = {}
-
-        def root(key: tuple[str, str]) -> tuple[str, str]:
-            while group.get(key, key) != key:
-                key = group[key]
-            return key
-
-        lines: list[tuple[tuple[str, str], int | None]] = []
-        for one, other in [*same_file.items(), *((r["key"], n["key"]) for r, n in pairs)]:
-            group[root(one)] = root(other)
-        for r, n in pairs:
-            if cost(r, n) is None and known_as(r) != known_as(n):
-                return None                     # two files that were not read: nothing says how much they differ
-            lines.append((r["key"], cost(r, n)))
-        lines += [(f["key"], None if f["lines"] is None else len(f["lines"])) for f in alone]
-        unknown = {root(key) for key, n in lines if n is None}
-        if any(root(key) in unknown for key in displaced):
-            return None
-        return (sum(n for key, n in lines if root(key) not in unknown)
-                + sum(n for key, n in full.items() if root(key) in unknown))
-
-    # The lists do not always say which file of a rebase alone is which file of the new head. Four
-    # things can say it: the same content, the same path, the same key (GitHub lists the two as one
-    # file of the new base), and most lines in common (a file with another name that also changed).
-    # Each order of the four gives a way to pair the files, one to one. Each way is a set of changes
-    # that makes the new head from the rebase alone, so the author did not change more than the
-    # smallest of them.
-    def a_file(rule):
-        return lambda f: None if f.get("gone") else rule(f)
-
-    # The lines that stay from a removed file pair only by their key: with the file that the lists
-    # know as that file, when the new version has it again. In any other file they are added lines.
-    rules = {"content": [a_file(same_blob), a_file(lambda f: f.get("text"))],
-             "path": [a_file(lambda f: f["path"])],
-             "key": [known_as]}
-
-    bags: dict[int, collections.Counter] = {}
-    shared: dict[tuple[int, int], int] = {}
-
-    def in_common(r: dict, n: dict) -> int:
-        """The lines that two files both have, each as often as both have it. Where the lines are does
-        not count."""
-        if (id(r), id(n)) not in shared:
-            one, other = (bags.setdefault(id(f), collections.Counter(f["lines"])) for f in (r, n))
-            shared[(id(r), id(n))] = sum((one & other).values())
-        return shared[(id(r), id(n))]
-
-    def by_shared_lines(rs: list[dict], ns: list[dict], out: list[tuple[dict, dict]]) -> None:
-        """Pairs files that have at least half of the lines of the larger one in common: first the two
-        with the fewest lines that are not in both."""
-        rs_, ns_ = ([f for f in fs if f["lines"] and not f.get("gone")] for fs in (rs, ns))
-        if len(rs_) * len(ns_) > SIMILAR_PAIR_LIMIT:
-            return
-        close = []
-        for i, r in enumerate(rs_):
-            for j, n in enumerate(ns_):
-                both = in_common(r, n)
-                if 2 * both >= max(len(r["lines"]), len(n["lines"])):
-                    close.append((len(r["lines"]) + len(n["lines"]) - 2 * both, i, j))
-        for _, i, j in sorted(close):
-            r, n = rs_[i], ns_[j]
-            if any(f is r for f in rs) and any(f is n for f in ns):
-                rs[:] = [f for f in rs if f is not r]
-                ns[:] = [f for f in ns if f is not n]
-                out.append((r, n))
-
-    # A file stays one pair with itself when its two versions have at least half of the lines of the
-    # smaller one in common, or when one of them was not read. Itself is the file at the same path in
-    # both trees, as for Git, and then the file that the lists know as one file under a new name.
-    # Another file can have the same text as one of the two: files exchanged their paths or their
-    # names. With files that are almost the same, that gives the same two trees as a block that moved
-    # in each of them. The data cannot say which it was, and a count that is too low lets a reviewer
-    # miss a review. So the file is compared with itself: the higher count. A file with no
-    # line is almost the same as no file.
-    for rule in (lambda f: f["path"], known_as):
-        held: list[tuple[dict, dict]] = []
-        pair_up(was, now, itself(rule), held)
-        for r, n in held:
-            if (r["lines"] is None or n["lines"] is None
-                    or 0 < 2 * in_common(r, n) >= min(len(r["lines"]), len(n["lines"]))):
-                same.append((r, n))
-            else:
-                was.append(r)
-                now.append(n)
-
-    best: int | None = None
-    for order in itertools.permutations(["content", "path", "key", "lines"]):
-        rs, ns, pairs = list(was), list(now), list(same)
-        for name in order:
-            if name == "lines":
-                by_shared_lines(rs, ns, pairs)
-            for rule in rules.get(name, []):
-                pair_up(rs, ns, rule, pairs)
-        count = counted_as(pairs, rs + ns)
-        if count is not None and (best is None or count < best):
-            best = count
-    return best
+        # In order, so that a line that moved, or that occurs twice, is not taken for unchanged.
+        ops = difflib.SequenceMatcher(None, ca or [], cb or [], autojunk=False).get_opcodes()
+        total += sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
+    return total
 
 
 def changed_lines(gh: Client, base: str, a: str, b: str, base_a: str | None = None,
-                  base_b: str | None = None, texts: dict[str, list[str]] | None = None) -> int | None:
+                  base_b: str | None = None) -> int | None:
     """Changed lines between two reviewed commits (lockfiles excluded); None if GitHub cannot compare.
 
     When b descends from a, these are the added plus deleted lines from a to b. When it does not, and
@@ -1851,11 +1278,11 @@ def changed_lines(gh: Client, base: str, a: str, b: str, base_a: str | None = No
         return listed(res.get("files"))
     if base_a and base_b:
         try:
-            old = gh.request("GET", f"{base}/compare/{base_a}...{a}") or {}
-            new = gh.request("GET", f"{base}/compare/{base_b}...{b}") or {}
-            if max(len(old.get("files") or []), len(new.get("files") or [])) >= COMPARE_FILE_LIMIT:
+            old = (gh.request("GET", f"{base}/compare/{base_a}...{a}") or {}).get("files") or []
+            new = (gh.request("GET", f"{base}/compare/{base_b}...{b}") or {}).get("files") or []
+            if max(len(old), len(new)) >= COMPARE_FILE_LIMIT:
                 return None
-            return rewritten_lines(gh, base, a, b, old, new, texts)
+            return rewritten_lines(old, new)
         except CliError:
             pass
     return None if res is None else listed(res.get("files"))
@@ -1875,7 +1302,6 @@ def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current:
         return []
     later = seq[seq.index(first) + 1:]
     cache: dict[tuple[str, str], int | None] = {}
-    texts: dict[str, list[str]] = {}
     gaps = []
     for name in dict.fromkeys(first.get("reviewed") or []):
         key = norm_model(name)
@@ -1891,7 +1317,7 @@ def coverage_gaps(gh: Client, base: str, cards: list[dict], limit: int, current:
             if key not in {norm_model(n) for n in r.get("reviewed") or []}:
                 pair = (prev_sha, r["sha"])
                 if pair not in cache:
-                    cache[pair] = changed_lines(gh, base, *pair, prev_base, r.get("base"), texts)
+                    cache[pair] = changed_lines(gh, base, *pair, prev_base, r.get("base"))
                 missed.append({"round": r["round"], "from_round": prev_round, "from": prev_sha,
                                "from_base": prev_base, "lines": cache[pair]})
             prev_sha, prev_round, prev_base = r["sha"], r["round"], r.get("base")
