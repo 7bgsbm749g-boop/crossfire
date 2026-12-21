@@ -83,8 +83,8 @@ next step (see [Roadmap](#roadmap)).
    one simple rule on the safe side, removes the code that tried to go past
    it, writes the bound in the docs and the PR body, and declines the findings
    past it, with the bound as the reason. A fix that costs much is not a bound.
-   When a bound removes code, the reviewers that found the declined findings
-   check the bound and the removal in the next round, as they check a fix.
+   A commit that sets or changes a bound is a design change: every round 1
+   reviewer reviews it in the next round, whatever its size.
    Reviewers get the known bounds in their brief. They can dispute a bound
    one time, with a real input. If what you asked for is itself past a
    bound, the agent builds the part that can be done and tells you at once

@@ -211,20 +211,19 @@ every fix from round 2 on. Do not wait for a rethink.
    check, or do what the software did before the change. Draw the line far
    from the edge. A line that needs a rule for each case is not a bound.
 3. **Cut back to it.** Remove the code and the tests that tried to go past the
-   bound. That part of the change must get smaller (`git diff --stat <base>`).
-   If it grows, you have not found the bound.
+   bound.
 4. **Write it down** where users and reviewers read it: the project's docs,
    a "Bounds" section in the PR body, and the `Known bounds` line of every
    later brief.
-5. **Push back.** Answer each open finding that is past the bound, in its
-   thread: "Past the bound: <the bound>. <what the software does there, and
-   what that costs>." Its outcome is `declined`. It gets no fix, no issue and
-   no follow-up, and nothing of it stays open.
+5. **Push back.** Answer each open finding of that part in its thread, with
+   the outcome that says what happened. A finding whose harm the cut ended is
+   `fixed`. A finding about a case that stays past the bound is `declined`:
+   "Past the bound: <the bound>. <what the software does there, and what that
+   costs>." It gets no fix, no issue and no follow-up, and nothing of it
+   stays open.
 
-A bound that changes code is reviewed as a fix is. Push it. In the next round
-the finders of the findings that it declines check the bound, its reason and
-what you removed (step 5, "Who reviews it"), and the coverage rule applies.
-No review ends at 5/5 on code that a bound changed and no reviewer saw.
+A commit that sets or changes a bound is a design change: the whole round 1
+panel reviews it (step 5, "Who reviews it", item 4).
 
 A bound is a fact about the problem. It is not a way to end a review:
 - It has a reason that a reader can check: the two situations, the two
@@ -1025,8 +1024,7 @@ that left a P0/P1 open, `crossfire round` refuses a round that lists only
 confirmers: the reviewers of a fix round go in `--reviewers`.
 
 Who reviews it. Each P0/P1 you fixed is re-checked by at least one of its
-finders. A finding that you declined with a bound that changed code counts as
-fixed in this list, a P2 too:
+finders:
 1. Include every model that is the **only** finder of a fixed P0/P1.
 2. For each fixed P0/P1 not yet covered, add the cheapest of its finders: the
    first in the config's `reviewers` order, or, with no configured reviewers,
@@ -1050,7 +1048,10 @@ fixed in this list, a P2 too:
    over about 200 [`new_change_lines`] lines gets a coverage review in this
    round. A fix that
    adds a new design (a new protocol, crypto, auth flow or storage format) gets
-   coverage reviews from the whole round 1 panel, whatever its size.
+   coverage reviews from the whole round 1 panel, whatever its size. So does a
+   commit that sets or changes a bound, in code or in docs, together with the
+   round that is due: a new limit of the software is a design change. An
+   answer that cites a bound that is already written changes nothing.
 
 Use the same model and options each reviewer had in round 1. A P2 never
 starts a fix round, and a P2 fix adds no finder to this list (rules 1-3).
@@ -1101,9 +1102,8 @@ card says who did not review how many lines, and why.
    wrong, because it is past a known bound, or as a follow-up that "Fix it"
    allows (with its issue); say why in
    its thread and resolve the thread. Push the fixes.
-2. If you fixed any P2, or declined one with a bound that changed code, pick
-   the reviewers the same way as for a fix round
-   ("Who reviews it" above), applied to those P2s: every model that is the
+2. If you fixed any P2, pick the reviewers the same way as for a fix round
+   ("Who reviews it" above), applied to the fixed P2s: every model that is the
    only finder of a fixed P2 is included, and each remaining P2 goes to the
    cheapest of its finders, preferring a reviewer already included. Each
    reviewer confirms only the P2s assigned to it. So if one model found all the
@@ -1138,9 +1138,10 @@ card says who did not review how many lines, and why.
    loop. After 2 [`confirmation_rounds`] confirmation rounds that each left a
    finding open, a rethink is due ("Rules that stop runaway loops"): the
    command says so and refuses the next round.
-5. If you declined every remaining P2 and changed no code, no reviewer is
-   needed: mirror a round on the same head with those ids under `resolved` and a note
-   that gives the reason for each.
+5. If you declined every remaining P2 and the head is still the one that
+   the last round reviewed, no reviewer is needed: mirror a round on that
+   head with those ids under `resolved` and a note that gives the reason for
+   each.
 
 ## 6. Stop and report
 
