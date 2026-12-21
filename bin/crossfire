@@ -47,6 +47,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 ROUND_MARKER_RE = re.compile(r"<!-- crossfire:round:(\d+):([0-9a-f]{40}) -->")
 REVIEW_MARKER_RE = re.compile(r"<!-- crossfire:review:(\d+):([0-9a-f]{40}) -->")
+DRAFT_MARKER_RE = re.compile(r"<!-- crossfire:draft:([0-9a-f]{40}) -->")
 BASE_MARKER_RE = re.compile(r"<!-- crossfire:base:([0-9a-f]{40}) -->")
 RETHINK_MARKER_RE = re.compile(r"<sub>Rethink · round (\d+) · `[0-9a-f]{7,40}` · crossfire</sub>\r?\n"
                                r"<!-- crossfire:rethink:(\d+):([0-9a-f]{40}) -->\s*\Z")
@@ -409,13 +410,51 @@ def parse_footer(body: str | None) -> dict[str, list[str]]:
     return out
 
 
+COMMENT_LIMIT = 65_000          # characters of one comment or review body (GitHub refuses more than 65,536)
+DETAILS_OPEN, DETAILS_CLOSE = "\n\n  <details><summary>Details</summary>\n\n", "\n\n  </details>"
+DETAILS_CUT = "\n\n  … (cut here: the card was too long)"
+DETAILS_OUT = " · details left out (the card was too long)"
+DETAILS_MIN = 200               # a text that would keep fewer characters than this is left out
+
+
+def fit_details(blocks: dict[str, str], room: int) -> dict[str, str]:
+    """Cut the longest texts so that all of them, each in its frame, fit in `room` characters. Each
+    text gets an equal share of the room, and what a short text does not use goes to the longer ones.
+    A text that would keep too little is left out ("")."""
+    out = dict(blocks)
+    frame = len(DETAILS_OPEN) + len(DETAILS_CLOSE)
+    for n, fid in enumerate(sorted(out, key=lambda i: (len(out[i]), i))):
+        share = room // (len(out) - n) - frame
+        if len(out[fid]) > share:
+            text = out[fid][:max(share - len(DETAILS_CUT) - len("\n  ```"), 0)]
+            # End at a line or at a word, if that is near: a long paragraph is not given up for it.
+            near = len(text) * 3 // 4
+            at = text.rfind("\n") if text.rfind("\n") >= near else text.rfind(" ")
+            text = (text[:at] if at >= near else text).rstrip()
+            if text.count("```") % 2:
+                text += "\n  ```"              # the cut was inside a code block: close it
+            out[fid] = text + DETAILS_CUT if len(text) >= DETAILS_MIN else ""
+        if out[fid]:
+            room -= len(out[fid]) + frame
+    return out
+
+
 def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: str,
                          findings: list[Finding], links: dict[str, str], inline: set[str],
                          resolved: list[str], resolved_info: dict[str, dict],
                          prefix: str = "", confirmers: str = "", coverage: str = "",
                          coverage_note: str = "", narrowed: dict[str, str] | None = None,
-                         base: str = "", refused: set[str] | None = None) -> str:
+                         base: str = "", refused: set[str] | None = None, unlisted: set[str] | None = None,
+                         room: int | None = None) -> str:
+    """The score card of a round. A finding that has no thread has its details on the card; `room` is
+    the number of characters that all those details may take (None: no limit). `refused`: GitHub took
+    no inline comment for these. `unlisted`: these are in the diff, and the review that this card
+    publishes shows no inline comment for them."""
     out = [prefix + f"### Confidence Score: {score}/5"]
+    blocks = {f.id: "\n".join("  " + x if x else "" for x in f.body.splitlines())
+              for f in findings if f.body and f.id not in inline and not links.get(f.id)}
+    if room is not None:
+        blocks = fit_details(blocks, room)
     if note:
         out.append(note)
     order = {s: i for i, s in enumerate(SEVERITIES)}
@@ -432,10 +471,10 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             if f.found_by:
                 line += " · " + found_by_text(f).replace("Found by", "found by", 1)
             if f.id not in inline and not url:
-                line += " · inline comment refused" if f.id in (refused or ()) else " · outside the diff"
-                if f.body:
-                    body = "\n".join("  " + x if x else "" for x in f.body.splitlines())
-                    line += "\n\n  <details><summary>Details</summary>\n\n" + body + "\n\n  </details>"
+                line += (" · inline comment refused" if f.id in (refused or ()) else
+                         " · inline comment not found" if f.id in (unlisted or ()) else " · outside the diff")
+                if f.id in blocks:
+                    line += DETAILS_OPEN + blocks[f.id] + DETAILS_CLOSE if blocks[f.id] else DETAILS_OUT
             rows.append(line)
         out.append("\n".join(rows))
     else:
@@ -462,6 +501,9 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
 
 RETHINK_VERDICTS = {"continue": "continue", "change-approach": "change approach",
                     "merge-with-follow-ups": "merge with follow-ups", "stop": "stop"}
+# The verdicts that end a review below 5/5. Only the user gives one.
+END_VERDICTS = ("merge-with-follow-ups", "stop")
+THE_USER = "the user"
 # How the strategists of one rethink came to its verdict.
 AGREEMENTS = {"agreed": "the strategists agreed", "agreed-after-debate": "the strategists agreed after a debate",
               "not-agreed": "the strategists did not agree"}
@@ -475,7 +517,7 @@ def render_rethink(*, k: int, sha: str, by: str, verdict: str, reasons: list[str
            + (f" · {AGREEMENTS[agreement]}" if agreement else "")]
     if reasons:
         out.append("**Why it ran:** " + "; ".join(md_text(r) for r in reasons))
-    for key, label in (("diagnosis", "Diagnosis"), ("plan", "Plan"), ("stop_rule", "The review ends when")):
+    for key, label in (("diagnosis", "Diagnosis"), ("plan", "Plan")):
         if fields.get(key):
             out.append(f"**{label}:** {fields[key]}")
     if positions:
@@ -926,6 +968,16 @@ def make_jwt(app_id: str, key_path: Path, openssl: str, now: int | None = None) 
     return f"{header}.{payload}.{b64url(proc.stdout)}"
 
 
+def card_text(card: dict, warnings: list[str], tail: str = "", **more: Any) -> str:
+    """The score card of a round, with the details of its findings cut if it is too long for one comment."""
+    body = render_round_comment(**card, **more) + tail
+    if len(body) > COMMENT_LIMIT:
+        bare = render_round_comment(**card, **more, room=0) + tail
+        body = render_round_comment(**card, **more, room=COMMENT_LIMIT - len(bare)) + tail
+        warnings.append("the card was too long for one comment: the details of its findings were cut")
+    return body
+
+
 @dataclass
 class Auth:
     client: Client
@@ -994,7 +1046,7 @@ query($owner:String!,$name:String!,$number:Int!,$after:String){
       reviewThreads(first:100,after:$after){
         pageInfo{hasNextPage endCursor}
         nodes{id isResolved isOutdated path line
-          comments(first:1){nodes{databaseId url body author{login}}}}
+          comments(first:1){nodes{databaseId url body state author{login}}}}
       }
     }
   }
@@ -1008,7 +1060,10 @@ mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id isResolv
 
 
 def finding_threads(client: Client, owner: str, repo: str, pr: int) -> dict[str, dict]:
-    """Map finding id -> thread info, from review threads whose first comment has a marker."""
+    """Map finding id -> thread info, from review threads whose first comment has a marker.
+
+    The comments of a pending review are left out: only their author sees them, so a link to one leads
+    nowhere for other readers, and they go away when the pending review is deleted."""
     out: dict[str, dict] = {}
     after = None
     for _ in range(50):
@@ -1017,7 +1072,7 @@ def finding_threads(client: Client, owner: str, repo: str, pr: int) -> dict[str,
         threads = pr_node.get("reviewThreads") or {}
         for t in threads.get("nodes") or []:
             first = ((t.get("comments") or {}).get("nodes") or [None])[0]
-            if not first:
+            if not first or first.get("state") == "PENDING":
                 continue
             fid = parse_finding_marker(first.get("body"))
             if not fid:
@@ -1070,7 +1125,7 @@ def round_comments(client: Client, owner: str, repo: str, pr: int, rethinks: lis
 # --------------------------------------------------------------------------- the loop
 
 LIMIT_DEFAULTS = {"new_change_lines": 200, "checkpoint_every": 4, "convergence_guard": 3,
-                  "confirmation_rounds": 2, "rethinks": 2}
+                  "confirmation_rounds": 2}
 
 
 def blocking(card: dict) -> int:
@@ -1089,8 +1144,11 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
     counted over the rounds since the last rethink:
     - not converging: each of the last `convergence_guard` rounds left a P0/P1 open, and the last of them
       has no fewer than the first;
-    - P2 loop: `confirmation_rounds` rounds that followed a round with no P0/P1 each brought new findings;
+    - P2 loop: `confirmation_rounds` rounds that followed a round with no P0/P1 each left a finding open
+      (a new one, or one whose fix was not confirmed);
     - long loop: `checkpoint_every` rounds of review and fixes, and a P0/P1 is still open.
+    The number of rethinks that already ran changes nothing: a rethink says how the review goes on, and
+    no count of rounds or of rethinks ends a review.
     """
     lim = {**LIMIT_DEFAULTS, **{k: v for k, v in (limits or {}).items() if isinstance(v, int)}}
     latest: dict[int, dict] = {}
@@ -1115,10 +1173,10 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
         if len(live) >= n and all(r["p0p1"] for r in live[-n:]) and last["p0p1"] >= live[-n]["p0p1"]:
             reasons.append(f"not converging: {last['p0p1']} P0/P1 open after round {last['round']}, "
                            f"{live[-n]['p0p1']} after round {live[-n]['round']}")
-        noisy = [r["round"] for r in live if r["after_clean"] and r["new"]]
+        noisy = [r["round"] for r in live if r["after_clean"] and r["score"] != 5]
         if len(noisy) >= lim["confirmation_rounds"]:
             reasons.append("P2 loop: rounds " + ", ".join(str(k) for k in noisy)
-                           + " were due to confirm fixes, and each brought new findings")
+                           + " were due to confirm fixes, and each left a finding open")
         fix_rounds = sum(not r["after_clean"] for r in live)
         if fix_rounds >= lim["checkpoint_every"] and last["p0p1"]:
             reasons.append(f"long loop: {fix_rounds} rounds of review and fixes, and a P0/P1 is still open")
@@ -1129,25 +1187,19 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
         "rethink": {"due": bool(reasons)},
     }
     if reasons:
-        state["rethink"].update({"after_round": live[-1]["round"], "reasons": reasons,
-                                 "limit_reached": len(rethinks) >= lim["rethinks"]})
+        state["rethink"].update({"after_round": live[-1]["round"], "reasons": reasons})
     return state
 
 
 def rethink_text(state: dict) -> str:
     r = state["rethink"]
     text = f"a rethink is due after round {r['after_round']} ({'; '.join(r['reasons'])})"
-    if r["limit_reached"]:
-        return (text + f". Start no fix and no review. {len(state['rethinks'])} rethinks already ran on this"
-                " change: say so in the strategists' brief. They must end the loop (stop, or merge with"
-                " follow-ups) or show by a measurement why one more change ends it. Record their verdict with"
-                " `crossfire rethink`.")
     return (text + ". Start no fix and no review. Run the strategists (the skill's \"Rethink\"), then record"
-            " their verdict with `crossfire rethink`.")
+            " with `crossfire rethink` how the review goes on: their verdict (continue, change-approach), or"
+            " the user's decision if they advise to end the review.")
 
 
-def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: int, findings: list[Finding],
-                confirm_only: bool) -> None:
+def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: int, confirm_only: bool) -> None:
     """Refuse a round that breaks a loop rule. `earlier` holds the rounds posted before this one:
     lower round numbers, and round k itself on another head (so a new head does not skip a due rethink)."""
     state = loop_state(earlier, rethinks, limits)
@@ -1160,16 +1212,6 @@ def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: i
         raise CliError(f"not posted: round {last['round']} left a P0/P1 open, so round {k} is a fix round, and it"
                        " lists only confirmers. The reviewers of a fix round review the changed code: name them in"
                        " --reviewers.")
-    if last.get("score") != 5 and not last.get("open"):
-        return                              # the last card's findings cannot be read: no way to tell what is new
-    seen = {fid for c in earlier for fid in c.get("open") or {}}
-    # A new P0/P1 is never kept off the card: it makes the next round a fix round.
-    fresh = [f.id for f in findings if f.id not in seen and f.severity == "P2"]
-    if fresh:
-        raise CliError(f"not posted: {', '.join(fresh)} is a new P2, and round {k} lists only confirmers. A"
-                       " confirmation round checks named fixes. If a fix broke something, keep that fix's finding"
-                       " open with the reason. If the reviewer reviewed changed code, name it in --reviewers or"
-                       " --coverage. Anything else is a follow-up: put it under \"declined\".")
 
 
 # --------------------------------------------------------------------------- review coverage
@@ -1755,7 +1797,7 @@ def cmd_record(args: argparse.Namespace) -> dict:
         # Local mode has no PR cards: the record is where the loop rules read the earlier rounds.
         cards, rethinks = local_rounds(args, owner, repo, args.branch)
         check_round([c for c in cards if c["round"] <= args.round and (c["round"], c["sha"]) != (args.round, sha)],
-                    rethinks, limits, k=args.round, findings=inp.findings,
+                    rethinks, limits, k=args.round,
                     confirm_only=bool(args.confirmers) and not args.coverage and reviewers in ("", "unknown"))
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,
                         reviewers=reviewers, inp=inp, warnings=warnings, required=True, misses=misses)
@@ -1779,8 +1821,9 @@ def local_rounds(args: argparse.Namespace, owner: str, repo: str, branch: str) -
 
 
 def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
-    """Record the strategists' verdict on a review loop. It ends the wait that a due rethink puts on the
-    next round, and the counts that made it due start again."""
+    """Record how a review loop goes on after a rethink: the strategists' verdict, or the user's decision.
+    It ends the wait that a due rethink puts on the next round, and the counts that made it due start
+    again."""
     owner, repo = split_repo(args.repo)
     if (args.pr is None) == (args.branch is None):
         raise CliError("give exactly one of --pr and --branch")
@@ -1803,7 +1846,7 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         raise CliError(f"input 'verdict' must be one of {', '.join(RETHINK_VERDICTS)}")
     # The text goes on the PR as written, except that it cannot carry a marker of its own.
     clean = lambda v: str(v or "").strip().replace("<!--", "&lt;!--")
-    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "stop_rule", "narrows")}
+    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "narrows")}
     for key in ("diagnosis", "plan"):
         if not fields[key]:
             raise CliError(f"input '{key}' must say something: the card is how the user learns what was decided")
@@ -1830,12 +1873,22 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     res: dict[str, Any] = {"status": "recorded", "after_round": args.after_round, "verdict": data["verdict"],
                            "warnings": warnings}
 
+    def new_verdict() -> None:
+        """A verdict that is not recorded yet for this round. One that ends the review is the user's."""
+        if data["verdict"] in END_VERDICTS and by.lower() != THE_USER:
+            raise CliError(f"not recorded: only the user ends a review below 5/5. \"{data['verdict']}\" from the"
+                           " strategists is advice: start no fix, ask the user, and record the user's decision with"
+                           f" --by \"{THE_USER}\" (the strategists' sides go in 'positions').")
+
     if args.branch is not None:
         # A local review keeps its rounds and rethinks only in the review record.
         if not cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"].get("record_dir"):
             raise CliError("the config sets no record_dir, and a local review keeps its rethinks only there")
-        if not any(c["round"] == args.after_round for c in local_rounds(args, owner, repo, args.branch)[0]):
+        local_cards, local_rethinks = local_rounds(args, owner, repo, args.branch)
+        if not any(c["round"] == args.after_round for c in local_cards):
             raise CliError(f"round {args.after_round} is not in the review record of this branch")
+        if not any(r["after_round"] == args.after_round for r in local_rethinks):
+            new_verdict()
     else:
         auth = auth or resolve_auth(owner, repo)
         gh = auth.client
@@ -1866,6 +1919,7 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
                                 f" {done.get('verdict')}; this input differs from that card and was not recorded")
                 return res
         else:
+            new_verdict()
             comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
             res.update({"status": "posted", "auth": auth.mode, "comment_url": comment.get("html_url")})
             rethinks.append({"after_round": args.after_round})
@@ -1948,8 +2002,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     confirmers = getattr(args, "confirmers", "") or ""
     coverage = getattr(args, "coverage", "") or ""
 
-    # Loop rules: no round while a rethink is due, and a confirmation round reports nothing new.
-    check_round([c for c in cards if c["round"] <= k], rethinks, limits, k=k, findings=inp.findings,
+    # Loop rules: no round while a rethink is due, and no confirmation in place of a fix round.
+    check_round([c for c in cards if c["round"] <= k], rethinks, limits, k=k,
                 confirm_only=bool(confirmers) and not coverage and reviewers in ("", "unknown"))
 
     # The base of the change at this head: with it, a later rebase does not count as changed lines.
@@ -1981,6 +2035,25 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
                            " the user agrees to approve without it.")
         coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
                          + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
+    # A review for this round may exist from an interrupted earlier run. Any other pending review is
+    # left over, and so is this round's when the round is now clean (an approval has no comments):
+    # GitHub accepts no other review from the account while one is there. One that crossfire wrote is
+    # deleted, before the threads are read, so that no card links a deleted comment.
+    reviews = gh.paginate(f"{base}/pulls/{args.pr}/reviews")
+    existing_review = next((r for r in reviews if parse_review_marker(r.get("body")) == (k, sha)), None)
+    left: list[str] = []
+    for r in [r for r in reviews if r.get("state") == "PENDING"]:
+        if r is existing_review and event != "APPROVE":
+            continue
+        why = delete_draft(gh, base, args.pr, r, auth) if parse_review_marker(r.get("body")) else NOT_OWN
+        if why is None:
+            reviews.remove(r)
+            existing_review = None if r is existing_review else existing_review
+            continue
+        if why != NOT_OWN:
+            warnings.append(f"a pending review of an earlier round is still on the PR: {why}")
+        left.append(f"review {r.get('id')}: {why}")
+    review_url = existing_review.get("html_url") if existing_review else None
     threads = finding_threads(gh, owner, repo, args.pr)
     files = None
     if (pull.get("head") or {}).get("sha") not in (None, sha) and round_base:
@@ -1994,6 +2067,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     links: dict[str, str] = {}
     inline: set[str] = set()
     refused: set[str] = set()
+    unlisted: set[str] = set()
     new: list[Finding] = []
     for f in inp.findings:
         t = threads.get(f.id)
@@ -2008,10 +2082,6 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         elif in_diff(f, diff):
             new.append(f)
 
-    # A review for this round may exist from an interrupted earlier run.
-    reviews = gh.paginate(f"{base}/pulls/{args.pr}/reviews")
-    existing_review = next((r for r in reviews if parse_review_marker(r.get("body")) == (k, sha)), None)
-    review_url = existing_review.get("html_url") if existing_review else None
     if event == "APPROVE":
         # A clean round: the score comment IS the approval (one review, no separate comment).
         body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
@@ -2025,6 +2095,10 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         except ApiError as e:
             if e.status != 422:
                 raise
+            if left:
+                raise CliError(f"not posted: GitHub refused the review ({e.api_message}) while this account has"
+                               f" a pending review on the PR ({'; '.join(left)}). Run the round again when it"
+                               f" is gone: {DRAFT_HELP}.") from None
             # GitHub refuses approval of your own PR, e.g. in gh fallback mode.
             warnings.append(f"approval refused ({e.api_message}); posted as COMMENT")
             event = "COMMENT"
@@ -2043,54 +2117,115 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         # New inline findings: one review whose body is the full score card, so the score, the
         # open findings and the new threads show as one item. It is created pending first, so
         # the card can link the new threads, then submitted with the card as its body.
+        drafts = [{"path": f.file, "line": f.line, "side": "RIGHT",
+                   "body": render_inline(f, k, auth.line_prefix())} for f in new]
         try:
             pending = gh.request("POST", f"{base}/pulls/{args.pr}/reviews", {
-                "commit_id": sha, "body": review_marker(k, sha),
-                "comments": [{"path": f.file, "line": f.line, "side": "RIGHT",
-                              "body": render_inline(f, k, auth.line_prefix())} for f in new]})
+                "commit_id": sha, "comments": drafts,
+                "body": review_marker(k, sha) + "\n" + draft_marker(c["body"] for c in drafts)})
         except ApiError as e:
             if e.status != 422:
                 raise
             # GitHub will not anchor the comments (a line outside this commit's diff, or a pending review
             # of the same account). The round is still posted: the card carries these findings in full.
-            warnings.append(f"inline comments refused ({e.api_message}); the findings are on the card only")
+            warnings.append(f"inline comments refused ({e.api_message}); the findings are on the card only"
+                            + (f". This account has a pending review on the PR ({'; '.join(left)}): {DRAFT_HELP}"
+                               if left else ""))
             refused = {f.id for f in new}
             new = []
+    dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
+    card = dict(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers, findings=inp.findings,
+                links=links, inline=inline, resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
+                narrowed=inp.narrowed, confirmers=confirmers, coverage=coverage, coverage_note=coverage_note,
+                base=round_base, unlisted=unlisted)
     if pending is not None:
-        for c in gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments"):
+        comments = gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments")
+        # The findings of the pending review: the ones just put in it, and the ones its comments name.
+        drafted = {f.id for f in new} | {fid for fid in (parse_finding_marker(c.get("body")) for c in comments) if fid}
+        page = str(pending.get("html_url") or "").partition("#")[0]
+        for c in comments:
             fid = parse_finding_marker(c.get("body"))
-            if fid and c.get("html_url"):
-                links[fid] = c["html_url"]
+            # GitHub does not always give a comment's link: it is the PR's page with the comment's id.
+            url = c.get("html_url") or (f"{page}#discussion_r{c['id']}" if page and c.get("id") else None)
+            if fid and url:
+                links[fid] = url
                 inline.add(fid)
-        dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
-        body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
-                                    findings=inp.findings, links=links, inline=inline,
-                                    resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
-                                    confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base)
-        body += "\n" + review_marker(k, sha)
-        res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
-                         {"event": "COMMENT", "body": body})
-        url = (res or {}).get("html_url") or pending.get("html_url")
-        return {
-            "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
-            "comment_url": url, "review_url": url,
-            "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
-                          "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
-                         for f in inp.findings],
-            "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
-            "warnings": warnings,
-        }
+        # GitHub's list can leave a comment out, and the pending review of an interrupted run can lack a
+        # finding of this run. The card is written before the review is public, so it keeps the details
+        # of such a finding and does not say where its comment is.
+        unlisted |= drafted - set(links)
+        res, published = None, False
+        why = foreign_draft(gh, pending, comments, auth)
+        if why:
+            # Crossfire neither publishes nor deletes a pending review that is not certainly its own.
+            warnings.append(f"the pending review of this round stays as it is ({why}); the findings are"
+                            f" on the card only. {DRAFT_HELP[0].upper()}{DRAFT_HELP[1:]}.")
+        else:
+            try:
+                res = gh.request("POST", f"{base}/pulls/{args.pr}/reviews/{pending['id']}/events",
+                                 {"event": "COMMENT",
+                                  "body": card_text(card, warnings, "\n" + review_marker(k, sha))})
+                published = True
+            except ApiError as e:
+                if e.status != 422:
+                    raise
+                # GitHub will not publish this review. Left pending, it would be found by every later run and
+                # refused again, so it is deleted, and the round is posted as a card with its findings in full.
+                warnings.append(f"review refused ({e.api_message}); the findings are on the card only")
+                why = delete_draft(gh, base, args.pr, pending, auth)
+                if why:
+                    warnings.append(f"the pending review is still on the PR: {why}. {DRAFT_HELP[0].upper()}{DRAFT_HELP[1:]}.")
+        if not published:
+            ids = {c.get("id") for c in comments}
+            for fid in drafted:
+                earlier = threads.get(fid)
+                if earlier and earlier.get("comment_id") not in ids:
+                    links[fid] = earlier["url"]         # the thread of an earlier round stays
+                    inline.add(fid)
+                else:                                   # the comment went with the pending review
+                    links.pop(fid, None)
+                    inline.discard(fid)
+                    refused.add(fid)
+            new = []
+            existing_review = review_url = None
+        else:
+            if unlisted:
+                # The threads of the review are public now: the result gets the links that the list did
+                # not give. A finding that has no thread stays without one.
+                try:
+                    now = finding_threads(gh, owner, repo, args.pr)
+                except CliError as e:
+                    now = {}
+                    warnings.append(f"the threads of this review could not be read after it was published ({e}), so"
+                                    f" the result has no link for {', '.join(sorted(unlisted))}. Run `crossfire status`"
+                                    " to see if a finding has a thread before you treat it as one with no thread.")
+                for fid in unlisted & set(now):
+                    links[fid] = now[fid]["url"]
+                    inline.add(fid)
+            url = (res or {}).get("html_url") or pending.get("html_url")
+            return {
+                "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
+                "comment_url": url, "review_url": url,
+                "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id), "inline": f.id in inline,
+                              "new_thread": f.id in inline and f.id in {n.id for n in new}}
+                             for f in inp.findings],
+                "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
+                "warnings": warnings,
+            }
     if existing_review is not None:
         # A review from an older version of this script, whose round comment was never posted.
         event = {"APPROVED": "APPROVE", "COMMENTED": "COMMENT"}.get(existing_review.get("state"), event)
 
-    dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
-    body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
-                                findings=inp.findings, links=links, inline=inline,
-                                resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
-                                confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base,
-                                refused=refused)
-    comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
+    try:
+        comment = gh.request("POST", f"{base}/issues/{args.pr}/comments",
+                             {"body": card_text(card, warnings, refused=refused)})
+    except ApiError as e:
+        if e.status != 422 or "too long" not in e.api_message.lower():
+            raise
+        # GitHub measures the length in another way than the check before the request.
+        warnings.append(f"card refused ({e.api_message}); posted without the details of the findings")
+        comment = gh.request("POST", f"{base}/issues/{args.pr}/comments",
+                             {"body": render_round_comment(**card, refused=refused, room=0)})
     return {
         "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
         "event": event if (review_url or existing_review) else "NONE",
@@ -2101,6 +2236,73 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
         "warnings": warnings,
     }
+
+
+def same_text(text: str | None) -> str:
+    return (text or "").replace("\r\n", "\n").strip()
+
+
+def draft_marker(bodies: Any) -> str:
+    """A marker for the body of a pending review, made from the text of its comments. With it, a later
+    run sees whether the comments are still the ones that crossfire wrote."""
+    digest = hashlib.sha1("\0".join(sorted(same_text(b) for b in bodies)).encode("utf-8")).hexdigest()
+    return f"<!-- crossfire:draft:{digest} -->"
+
+
+DRAFT_QUERY = """
+query($id:ID!){node(id:$id){... on PullRequestReview{state body comments{totalCount}}}}"""
+
+
+def foreign_draft(gh: Client, review: dict, comments: list[dict], auth: Auth) -> str | None:
+    """Why crossfire may not publish or delete a pending review; None if it wrote all of it.
+
+    Only crossfire writes with the App's account. With the developer's own account (the gh fallback),
+    the developer can write in the same pending review: a summary, more comments, other text in a
+    comment. So the review is read again, in one request. It must still be pending, its text must be
+    crossfire's markers alone, `comments` must be all of its comments, and they must be the ones that
+    the text's marker was made from. A review that cannot be read, or whose comments are not all in
+    `comments`, is not taken as crossfire's own, and the reason says what was not read: nothing then
+    shows that the developer wrote in it."""
+    if auth.mode == "app":
+        return None
+    try:
+        now = gh.graphql(DRAFT_QUERY, {"id": review.get("node_id")}).get("node")
+    except CliError as e:
+        return f"{NOT_READ} ({e})"
+    if not now:
+        return NOT_READ
+    if now.get("state") != "PENDING":
+        return "it is no longer pending"
+    total = (now.get("comments") or {}).get("totalCount")
+    if total is None:
+        return NOT_READ
+    if total != len(comments):
+        return NOT_LISTED % (total, len(comments))
+    body = same_text(now.get("body"))
+    own = (not DRAFT_MARKER_RE.sub("", REVIEW_MARKER_RE.sub("", body, 1), 1).strip()
+           and draft_marker(c.get("body") for c in comments) in body)
+    return None if own else NOT_OWN
+
+
+def delete_draft(gh: Client, base: str, pr: int, review: dict, auth: Auth) -> str | None:
+    """Delete a pending review if crossfire wrote all of it, as it is now. Returns why it is still
+    there, or None if it is gone."""
+    try:
+        why = None if auth.mode == "app" else foreign_draft(
+            gh, review, gh.paginate(f"{base}/pulls/{pr}/reviews/{review['id']}/comments"), auth)
+        if why:
+            return why
+        gh.request("DELETE", f"{base}/pulls/{pr}/reviews/{review['id']}")
+    except CliError as e:
+        return f"GitHub did not delete it ({e})"
+    return None
+
+
+NOT_OWN = "it has text that crossfire did not write"
+NOT_READ = "GitHub did not show it again, so crossfire cannot tell who wrote it"
+NOT_LISTED = "it has %d comments and GitHub's list of them has %d, so crossfire cannot tell who wrote all of them"
+DRAFT_HELP = ("crossfire deletes its own pending review at the start of the next run; a review with text"
+              " that it did not write must be submitted or discarded on the PR page")
 
 
 def dismiss_approvals(gh: Client, base: str, pr: int, k: int, reviews: list[dict], auth: Auth) -> list[int]:
@@ -2328,7 +2530,8 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--confirmers", default="")
     rc.add_argument("--coverage", default="")
 
-    rt = sub.add_parser("rethink", help="record the strategists' verdict on a loop that stopped converging")
+    rt = sub.add_parser("rethink", help="record how a loop that stopped converging goes on: the strategists'"
+                                         " verdict, or the user's decision")
     rt.add_argument("--repo", required=True)
     rt.add_argument("--pr", type=int)
     rt.add_argument("--branch")
@@ -2336,7 +2539,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--head", required=True, help="the commit the strategists read")
     rt.add_argument("--by", required=True, help="the strategist models with their effort, or \"the user\"")
     rt.add_argument("--input", required=True,
-                    help="JSON: verdict, diagnosis, plan, stop_rule, narrows, agreement, positions")
+                    help="JSON: verdict, diagnosis, plan, narrows, agreement, positions")
     rt.add_argument("--repo-dir", default=".", help="folder inside the repo, for the config (default: .)")
 
     y = sub.add_parser("reply", help="reply in a finding thread from the user's account")

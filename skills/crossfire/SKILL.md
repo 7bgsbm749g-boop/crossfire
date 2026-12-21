@@ -21,9 +21,9 @@ is the folder two levels above this skill's real path (resolve symlinks). It
 prints JSON; check it. It can fail in two ways:
 - **A failure** (GitHub, the network, sign-in): report the error and continue
   the loop. The mirror never blocks review.
-- **A refusal** (the error is `crossfire: not posted: …` or `crossfire: not
-  approved: …`): the command enforces a rule of this skill. Do what the
-  message says. Never work around it: do not change the round number, the reviewer lists, the ids or
+- **A refusal** (the error is `crossfire: not posted: …`, `crossfire: not
+  approved: …` or `crossfire: not recorded: …`): the command enforces a rule
+  of this skill. Do what the message says. Never work around it: do not change the round number, the reviewer lists, the ids or
   the severities to get a round accepted, and do not skip the mirror.
 
 **Config.** At the start, run `crossfire config --repo-dir <repo under review>`.
@@ -59,12 +59,15 @@ the user's `~/.config/crossfire/config.json`, then the repo's
   no action, and that a reload or retry fixes (a stale list, a wrong count, a
   wrong heading, a wrong message after a failure the user can see); a **safe
   refusal** (the code declines, says so, and does nothing wrong), unless it
-  blocks the PR's main use case; an error or status text; a docs sentence; or a
-  missing test. Merge is not blocked, but approval waits for the P2
-  confirmation round (step 5).
+  blocks the PR's main use case; an error or status text; a docs sentence; a
+  missing test; or a real bug in code that the change did not add or touch,
+  when the changed code uses that code (a P0 there stays a P0, and a bug that
+  the change makes reachable is rated as the change's own). Merge is not
+  blocked, but approval waits for the P2 confirmation round (step 5).
 - **Not a finding**: style, theory, "what if", unsupported versions or setups,
-  out-of-scope paths, process rules applied to old code, and bugs in code the
-  change did not add or touch (those are follow-ups). Drop these.
+  out-of-scope paths, and process rules applied to old code. Drop these. A
+  real bug in code that the change does not use is not part of this review:
+  it gets an issue, and "Fix it" says who fixes it.
 
 **Reachable:** a user of any supported setup triggers it through documented,
 intended use, with nothing else going wrong first. An uncommon supported setup
@@ -77,7 +80,7 @@ finding less reachable.
 real service's output, a user report), **documented** (a spec, vendor docs,
 the project's docs), or one an in-scope **attacker** would send for a gain. An
 input the reviewer **invented** (a message wording, a file name, a format that
-no source shows) makes the finding P2 at most, as a follow-up. "Supported"
+no source shows) makes the finding P2 at most. "Supported"
 needs a named setup and the steps a user takes to reach it, not only "it is
 possible".
 
@@ -114,8 +117,10 @@ The score is computed from the open findings, never chosen by a model:
 5 = none · 4 = P2 only · 3 = one P1 · 2 = two or more P1 · 1 = any P0.
 
 - **Fix rounds** continue while a P0 or P1 is open (score 1-3).
-- When only P2s are left (score 4), run **one P2 confirmation round** (step 5).
-  It checks only that the P2 fixes work, and takes the score to 5.
+- When only P2s are left (score 4), fix them and run a **P2 confirmation
+  round**. It checks only that the P2 fixes work. When it confirms every fix
+  and finds nothing else, the score is 5. Step 5 ("P2 confirmation round")
+  says what follows a fix that it does not confirm and a new finding.
 - **Approval needs 5/5.** The bot approves only a round with no open findings,
   and the approval is that round's score comment.
 - **Approval also needs coverage.** Every round 1 reviewer must have reviewed
@@ -134,7 +139,9 @@ worked, or adding a cap on what users can do, only to end a finding.
 - **Requirements.** In step 1, write down the user's requirements: what the PR
   body and the user's messages ask for, decisions the user made in this
   conversation, and decisions from earlier PRs that this change touches. Every
-  brief carries them. They change only when the user changes them.
+  brief carries them. They change only when the user changes them. A finding,
+  a fix, a plan or a rethink adds no requirement: mark where each line of the
+  list comes from.
 - **A fix keeps every requirement.** Do not limit, remove, disable, gate or make
   optional a required behaviour to end a finding, and do not turn a case that
   worked into a refusal. Fix the fault itself:
@@ -148,24 +155,109 @@ worked, or adding a cap on what users can do, only to end a finding.
   - fix the code, not the prompt or the docs, when a small code fix exists.
 - **A reviewer's suggested fix is only a suggestion.** Check that it keeps every
   requirement before you use it.
-- **If every fix you can find narrows a requirement,** ask the user with the
-  question tool: show the requirement, the finding, the narrowing and what users
+- **If every fix you can find narrows a requirement,** first check if the
+  requirement is past a bound ("The bounds of the problem"): the data cannot
+  give it, or it cannot hold together with another requirement. If it is, that
+  section says what you do. If it is not, ask the user with the question tool: show the requirement, the finding, the narrowing and what users
   lose. Without a yes, keep the requirement: disagree with evidence, or move the
-  finding to a follow-up (a P0 goes to the user in any case). With a yes, give
+  finding to a follow-up that waits for the user's decision (a P0 goes to the
+  user in any case). With a yes, give
   the finding the outcome `narrowed` (step 4), so the PR card shows what users
   lose.
 - **Narrow only your own code.** "Simplify", "revert", "delete" and "narrow" in
   the rules below apply to code that review rounds added (guards, locks,
   caches, flags, special cases), never to behaviour the user asked for.
 
+## The bounds of the problem
+
+Some problems have no complete answer. A review loop on such a problem does
+not end: each fix is right for the case that was reported and wrong for a new
+one, and in each round the reviewers find that new one. More rounds, a
+cleverer rule, or one more rethink of the same design do not help. The way out
+is to see where the problem ends, to say so, and to work inside that line.
+
+This is the most important check in a loop, and it is yours. Do it before
+every fix from round 2 on. Do not wait for a rethink.
+
+**A problem is at its bound when one of these is true:**
+- **The data cannot decide it.** Two different situations give the code the
+  same input, so no rule is right for both. Example: after a rebase, the two
+  diffs of a change list the same lines in the same order when the author
+  moved a block and when nobody moved one.
+- **The requirements cannot all hold.** Two of them ask for opposite results
+  in one case ("never count too low" and "never ask for a review that is not
+  needed").
+- **A requirement is not the user's.** It came from a finding, a fix or a
+  plan, and the user's request is met without it. A finding can show that the
+  change fails at what the user asked for. It cannot add to what they asked
+  for.
+
+**Signs.** Two of these are enough:
+- one part of the change gets new findings round after round, and each fix
+  adds a rule or a special case to it;
+- the fix for one finding breaks the fix for an earlier one, or two findings
+  ask for opposite results;
+- the findings use inputs that someone constructed, and no real case failed;
+- you cannot say what that part does in two sentences;
+- the fixes have added more code to that part than the user's request needed.
+
+**What to do.** Do not write the next fix. Do this, in order:
+1. **Say the bound** in one or two plain sentences: what the code can decide
+   or do, what it cannot, and why (the two situations that give the same
+   data, the two requirements that cannot both hold, or where the requirement
+   that is not the user's came from).
+2. **Choose the side.** Everything past the bound gets one simple rule, on the
+   side where an error costs least: refuse, ask, count high, do one more
+   check, or do what the software did before the change. Draw the line far
+   from the edge. A line that needs a rule for each case is not a bound.
+3. **Cut back to it.** Remove the code and the tests that tried to go past the
+   bound.
+4. **Write it down** where users and reviewers read it: the project's docs,
+   a "Bounds" section in the PR body, and the `Known bounds` line of every
+   later brief.
+5. **Push back.** Answer each open finding of that part in its thread, with
+   the outcome that says what happened. A finding whose harm the cut ended is
+   `fixed`. A finding about a case that stays past the bound is `declined`:
+   "Past the bound: <the bound>. <what the software does there, and what that
+   costs>." It gets no fix, no issue and no follow-up, and nothing of it
+   stays open.
+
+A commit that sets or changes a bound is a design change: the whole round 1
+panel reviews it (step 5, "Who reviews it", item 4).
+
+A bound is a fact about the problem. It is not a way to end a review:
+- It has a reason that a reader can check: the two situations, the two
+  requirements, or the finding, fix or plan that a requirement came from.
+- Inside the bound the user's request is met, and every real finding is fixed
+  ("Fix it").
+- The side that you chose is the safe one, and you say what an error there
+  costs.
+- A reviewer may dispute a bound, one time, with evidence: a real input
+  ("Real input") that the software gets wrong on the side that costs most, or
+  data that decides the case with one simple rule. If the evidence is right,
+  move the bound. If you do not agree, a rethink decides it. More constructed
+  cases past the bound are not evidence.
+
+**When the user's request itself is past the bound** (the data cannot give
+what they asked for, or two things that they asked for cannot both hold): do
+not loop, and do not hide it. Build the part that can be done, on the safe
+side. Tell the user at once, in plain words (in T3 with `send_to_user`): what
+they asked for, what cannot be done and why, what the change does in its
+place, and what would make the rest possible (other data, or a requirement
+that they change). Then go on; do not wait for an answer. Ask ("Asking the
+user") only when no side is clearly the safe one, so that the choice between
+two of the user's own requirements is theirs.
+
 ## Rules that stop runaway loops
 
 A review loop goes wrong in a few known ways: each fix brings the next finding,
 confirmation rounds keep finding new things, or the fixes grow larger than the
-change. The implementer inside the loop is the last to see it, and the user
+change. The most common cause is a problem at its bound: check that first,
+yourself ("The bounds of the problem"). The implementer inside the loop is the last to see it, and the user
 cannot judge it from a question. So the command watches the loop, and a
-**rethink** by two strong models, each with a fresh context, decides what to
-do. The user is told, not asked.
+**rethink** by two strong models, each with a fresh context, decides how you
+go on. The user is told, not asked. A rethink does not decide when the review
+ends ("How a review ends" below).
 
 - **Stable findings.** A finding keeps its id and severity unless its code
   changed or the reviewer gives new evidence. Reviewers must not re-rate
@@ -176,7 +268,9 @@ do. The user is told, not asked.
   from round 1 to the end. Never narrow a brief, tell a reviewer to report
   less, drop a reviewer, lower a severity or rename a round to make a loop end.
   If the loop does not end, the fault is in the design or in the fixes. A
-  rethink looks at those.
+  rethink looks at those. A known bound does not change the method: it is a
+  fact about the problem, it has a reason that the reviewers check, and they
+  can dispute it.
 - **What the user says.** An answer from the user applies to the question that
   was asked, on that PR. "Continue" means: do the next step. It never turns off
   a limit, a refusal of the command or a rethink, on this PR or on another.
@@ -193,41 +287,88 @@ do. The user is told, not asked.
   - **Not converging:** 3 [`convergence_guard`] rounds in a row each left a
     P0/P1 open, and the third has as many as the first, or more.
   - **P2 loop:** 2 [`confirmation_rounds`] rounds that followed a round with no
-    P0/P1 each brought new findings.
+    P0/P1 each left a finding open: a new one, or one whose fix was not
+    confirmed.
   - **Long loop:** after 4 [`checkpoint_every`] rounds of review and fixes, a
     P0/P1 is still open.
   - **Same weakness:** 2 [`same_weakness`] fix rounds on one weakness (one
     finding and its variants) did not end it.
-  - **Common sense** (check before every fix round from round 3): no real input
-    and no real user failed in the last round, and the PR already does what it
-    is for; or the fixes have added more code than the change itself; or a
-    sensible engineer would not keep going.
+  - **A bound that you cannot settle** (check the signs before every fix from
+    round 2, "The bounds of the problem"): you see the signs but cannot say
+    the bound; a reviewer disputes a bound and you do not agree; or findings
+    come back to a part of the change where a bound is already set.
   - **The user** asks why the loop is long, or says that the approach is wrong.
 
   The command computes the first three from the posted rounds. The results of
   `crossfire round` and `crossfire status` have `loop.trend` and
   `loop.rethink` (`due`, `after_round`, `reasons`), and `crossfire round`
   refuses the next round until the rethink is recorded. The last three are
-  yours to see. All counts start again after a rethink. When a rethink is due
-  after 2 [`rethinks`] rethinks already ran, those did not end the loop: this
-  one must end it ("Rethink", the brief's rules).
+  yours to see. All counts start again after a rethink. A rethink that is due
+  after earlier rethinks runs in the same way.
+- **How a review ends.** A review is done when its last round is 5/5 and the
+  gate passes ("Score, gate and approval"). Until then it goes on: a fix round
+  while a P0 or P1 is open, a P2 confirmation round while only P2s are open.
+  There is no hard cap: no number of rounds or of rethinks ends a review. Only
+  the user ends a review below 5/5: they choose to merge with follow-ups, or
+  to stop. A rethink changes how you go on. It never ends the review, and it
+  sets no rule that ends it later. If a verdict, a plan or a debate reply has
+  such a rule (a last round, a number of rounds, "stop if the next round finds
+  a P1"), that part has no force: build the rest of the plan and go on.
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
-- **Fix now; a follow-up is the exception.** When a round runs anyway (a fix
-  round or the P2 confirmation round), fix in it
-  every open finding in this change's code that has a small, direct fix, P2s
-  included. Before you defer a finding, ask "why not fix it in this round?".
-  A follow-up is correct only when:
-  - the bug is in code that the change did not add or touch;
-  - the fix needs a new design, or so much new code that it needs its own full
-    review;
-  - it is a variant with no real input;
-  - a rethink's plan moves it;
-  - the user chose it.
+- **Fix it; do not leave it for the user.** A finding that is left as a
+  follow-up costs the user a new request later. The fix costs you little now.
+  So fix in this review every real finding, P2s included, that is in this
+  change's code or in code that the changed code uses:
+  - also when the fix is large or needs a new design. The coverage rule
+    (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
+    over the line limit, and the whole round 1 panel for a new design. The
+    size check (step 3) still applies: look for the smaller fix first;
+  - also when no source shows its input. For guessing code, "Best-effort
+    guesses" still applies: remove what the wrong guess exposes, or refuse
+    the unsure input. Do not add a rule.
+
+  A real finding leaves this change as a follow-up only when:
+  - the user chose it (in the request, or as the answer to a question);
+  - every fix narrows a requirement and the user has not agreed ("Keep what
+    the user asked for");
+  - the fix does not belong in this change: the bug is in code that the
+    change does not use, in vendored, generated or third-party code, or
+    outside this repository.
+
+  "The change did not touch that code", "the fix needs its own review" and
+  "no real case was seen" are not reasons.
+  A finding past a known bound is another matter ("The bounds of the
+  problem"): it is declined with the bound as its reason. It is not a
+  follow-up, and nothing of it is left for the user.
   In PR mode, file a GitHub issue for each follow-up before the merge: id,
   severity, what goes wrong for users, file:line, and a link to its review
-  thread. Link the issues in the PR body and the report. A follow-up with no
-  issue is lost after the merge.
+  thread. A finding that has no thread (the card marks it "outside the diff"
+  or "inline comment refused", or it marks it "inline comment not found" and
+  the result has no `url` for it) gets a link to the score card that lists it.
+  If the result warns that the threads could not be read, run
+  `crossfire status` first: a finding that it lists has a thread, and that
+  `url` is its link.
+  A finding that is on no card (you did not mirror it: a bug in code that the
+  change does not use) gets a link to the PR and the reviewed commit. In both
+  cases its details go in the issue. Link the issues in the PR body and the
+  report. A follow-up with no issue is lost after the merge.
+  **A follow-up is still your work.** What you do next depends on the flow:
+  - The shipping skill, ship: after the merge and the release, fix each
+    follow-up in its own change, without a new request (its step
+    "Follow-ups").
+  - The shipping skill, slip: nothing merges. Prepare each fix now, as its
+    own PR on top of this change's branch, and take it to ready to merge.
+  - Crossfire ran alone: you may not start new work unless the user allowed
+    it. Put the follow-ups first in the report. The user starts them.
+
+  That is also so when the user chose to merge with follow-ups: that choice
+  moves the fixes out of this change, and they stay yours. Three kinds wait
+  for the user in each flow: a finding that the user said to leave unfixed or
+  to fix later, one whose fix needs the user's decision on a requirement, and
+  one whose fix needs access that you do not have (another repository,
+  production, third-party code). Say which findings wait, and for what, in the
+  question and in the report.
 - Prefer deleting code that review rounds added over a new lock, cache, helper,
   option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
@@ -236,9 +377,12 @@ do. The user is told, not asked.
 
 A rethink is one study of the whole loop by two **strategists**: strong models
 from different companies, each with a fresh context, that made none of the
-fixes and none of the reviews. Each one answers: is the loop converging, is
-the approach right, and how does the review end. If they agree, you act on
-their verdict without asking the user. If they do not agree, they debate.
+fixes and none of the reviews. Its job is a view from outside the loop: where
+the problem ends ("The bounds of the problem"), and the smallest change that
+meets the user's request inside that bound. It is not a search for a better
+rule for the code that loops. If the strategists agree on how to go on, you act
+on their verdict without asking the user. If they do not agree, they debate. They do not decide when the review ends ("How a review ends"): if
+they think that it should end below 5/5, that is advice, and the user decides.
 
 **When.** As soon as a reason in "A rethink, not a question" holds: before the
 next fix, not after one more try. Reviews that already run may finish.
@@ -260,15 +404,22 @@ left, the model is not available) goes to:
 2. if no other model can run: a second, separate run of the other seat's model,
    in a fresh context.
 
-Say on the card (in `--by`) and to the user which strategist was replaced, by
-which, and why. If no strategist at all can run, do not decide alone: start no
-fix, leave the change as it is, and report (step 6).
+Say on the card and to the user which strategist was replaced, by which, and
+why. On the card that is in `--by`. When the user decided, `--by` is only
+`the user` ("Record it"): then it is in the `by` of that strategist's entry
+in `positions`, for example `"Model C (max), in place of Model B (xhigh): no
+usage left"`. If no strategist at all can run, do not decide alone: start no
+fix, and ask the user ("Asking the user"): the options are to go on with your
+plan, to merge with follow-ups, and to stop. Record the answer as the rethink
+("Record it", `--by "the user"`): say in `diagnosis` that no strategist could
+run, and leave out `agreement` and `positions`.
 
 **Material.** The strategists read the loop's evidence folder (step 3): every
 round's raw reviewer replies, briefs and ledgers, and every test or probe you
 ran on a finding. In PR mode, add the output of `crossfire status`. Do not
-summarise the rounds for them: a summary carries your view of the loop, and
-your view is what they check.
+summarise the rounds for them, and do not give them your plan or your view of
+the cause: a strategist that gets your plan tends to confirm it, and your view
+is what they check.
 
 **Brief.**
 ```
@@ -276,53 +427,64 @@ Rethink of a review loop. You judge the loop as a whole, not one finding.
 Read-only: do not create, edit or delete files, do not commit or push, do not comment on PRs, do not
 start subagents. You may run commands that change nothing (git, grep, the tests, a one-line script).
 Repo: <abs path>  Base: <sha>  Head: <sha>  PR: <link, or the branch>
-What the change is for: <the goal, one line>
-Requirements (the user's; a plan must keep them): <one per line>
-The user's own words: <each message about this change and about this loop, copied whole>
+The request, in the user's own words: <the task or issue, and each message about this change and about this loop, copied whole>
+Requirements that the implementer works to: <one per line, each marked: from the user / from a finding / from a plan or a fix>
 The loop: <loop.trend> · why the rethink is due: <loop.rethink.reasons, or your reason> · <the kind and score of each round>
-Rethinks so far: <"none", or for each one: after which round, by whom, the verdict, what was built after it>
+Known bounds: <each bound that is already set, in one line, or "none">
+Rethinks so far: <"none", or for each one: after which round, by whom, the verdict, what was built after it, and the lines that it added and removed>
 Evidence: <folder> holds each round's raw reviewer replies, briefs and ledgers, and the probes.
 Real data to test against: <path, or "none">
-What keeps coming back, as the implementer sees it: <2-4 lines>
-What the implementer wants to do next: <its plan, in its own words>
 
+The implementer is inside the loop and no longer sees it. You are not asked for a better rule for the
+code that loops. You are asked where the problem ends, and for the way out.
 Answer in this order:
-1. Is the loop converging? Give the counts per round: new real bugs, variants of an earlier finding,
-   bugs in an earlier fix, findings whose input no source shows. Give the code that the fixes added
-   against the size of the change. For each P0/P1 since round 2, name its cause: the change or a fix.
-2. Can this design end the loop? Say which cases the code can decide from the data it has, and which
-   it cannot decide at all. A case that cannot be decided is not a bug to fix: the code must ask the
-   software's user or refuse.
-3. Review the implementer's plan. Give 2 to 6 options; one of them is "keep the code as it is and
-   stop". Rate each out of 10 for: correct on real input, simple, effort for the software's user,
-   cost to build, cost to review. Mark each: keeps every requirement, yes or no.
-4. Recommend one option. Say how the review ends after it: what is built first (for guessing code,
-   a test from the real data that must pass before the code changes), which rounds run, and the rule
-   that ends them.
+1. The request. Say in one or two sentences what the user asked for. Which of the listed requirements
+   are the user's, and which came from findings, fixes or plans?
+2. The loop. Which part of the change do the findings come back to? Give the counts per round: new
+   real bugs, variants of an earlier finding, bugs in an earlier fix, findings with a constructed
+   input. How much code did the fixes add to that part, against what the request needed?
+3. The bound. For that part, say what the code can decide from the data that it has, and what it
+   cannot decide at all (name two situations that give the same data). Say which requirements cannot
+   all hold. A fix that costs much is not a bound. If the loop is at no bound (the findings are
+   separate real bugs, each with a real input), say so: the verdict is "continue", you say in "plan"
+   which round is due, and items 4 to 6 do not apply.
+4. The way out, at a bound. Start from the smallest thing: that part removed, or as it was before the change.
+   Add back only what a real input needs. Give one design that meets the user's request inside the
+   bound, with one simple rule for everything past it, on the side where an error costs least, and
+   say what such an error costs. Say what is deleted. A plan that adds rules for cases past the
+   bound is not an answer. If a real input shows that a bound is too narrow, the plan may add what
+   that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
+5. The open findings. Mark each one: inside the bound (fix it), past the bound (push back; give the
+   one-line reason), or evidence that a bound is wrong.
+6. If the request itself is past the bound: say which part of it can be done, and what would make
+   the rest possible (other data, or a requirement that the user changes). Say if one side is clearly
+   the safe one. If none is, the user must choose: that goes in "narrows".
 
 Rules: ground every claim in a file, a line or a command you ran, and cite it. Where two designs
 differ, measure them on the real data; do not argue. If you cannot run a measurement, give the exact
 command: the implementer runs it and sends you the output. Do not propose to weaken the review
-(fewer reviewers, a narrower brief, lower severities): the review is not the fault to fix. Prefer
-removing code that fix rounds added to adding code. If a P0 is open, say so first.
-If "Rethinks so far" lists <the `rethinks` limit> or more, they did not end the loop. Choose `stop` or
-`merge-with-follow-ups`, or show by a measurement on the real data why one more change ends it.
+(fewer reviewers, a narrower brief, lower severities): the review is not the fault to fix. A bound is
+not a weaker review: it is a fact about the problem, with a reason that a reviewer can check. If a
+P0 is open, say so first.
+You do not decide when the review ends, and you set no rule for that (no last round, no number of
+rounds, no "stop if the next round finds a P1"). The review goes on until its last round is 5/5,
+unless the user ends it. If you think that the change should merge with findings open, or should
+stop, give that verdict: it is advice to the user, who decides. Then "plan" still says what to do if
+the review goes on.
 
 Your reply is the report: nobody reads files you leave behind. Reply in plain English, at most
-about 1,200 words, with the ratings as one table and each measurement with its command, and end
-with only this JSON:
+about 1,200 words, with each measurement and its command, and end with only this JSON:
 {"verdict":"continue|change-approach|merge-with-follow-ups|stop",
- "diagnosis":"2-3 sentences: what the loop is, and why",
- "plan":"what to do next, in order",
- "stop_rule":"how the review ends",
- "narrows":"the requirement that the plan takes away from, and what users lose; empty if none"}
+ "diagnosis":"the bound, in 2-3 sentences: what can be decided or done, what cannot, and why",
+ "plan":"what to delete and what to build, in order, and the rule for everything past the bound",
+ "narrows":"a requirement that the plan takes away from and that needs the user's yes, and what users lose; empty if none (a part of the request that is past a bound, where the plan takes the safe side, is in diagnosis and plan, not here)"}
 ```
 
 Save each whole reply in the evidence folder. If a strategist gives a command
 that it could not run, run it and send the output, unchanged, to both.
 
 **Compare.** The strategists **agree** when they give the same verdict and
-their plans lead to the same code and the same end of the review. A difference
+their plans lead to the same code. A difference
 of wording or of detail is not a disagreement. If you are not sure, they do
 not agree. Do not pick a side, and do not mix the two plans yourself.
 
@@ -362,22 +524,32 @@ that holds applies:
    both:
    `<N> exchanges have not ended this debate. Name the new evidence that the last exchange brought. If it brought none, the debate is at its end: set "final": true.`
 
-**Act on the verdict.** An agreed verdict binds you. If you have evidence that
-a claim in it is wrong, send it to both strategists once; they decide.
+**Act on the verdict.** An agreed `continue` or `change-approach` binds you.
+If you have evidence that a claim in it is wrong, send it to both strategists
+once; they decide.
 - `continue`: the findings are real, separate bugs. Run the round that was
   due: a fix round if a P0/P1 is open, the next P2 confirmation round if only
   P2s are open (its count starts again).
-- `change-approach`: build the plan. Write its acceptance test first, if it
-  names one. Delete what the plan replaces (code that fix rounds added). The
+- `change-approach`: build the plan, in the order of "The bounds of the
+  problem": delete what is past the bound, write the bound down (the docs, the
+  PR body, the `Known bounds` line of the briefs), and push back on the
+  findings past it. Write the plan's acceptance test first, if it names one.
+  Before the next round, check that what the plan deletes is gone
+  (`git diff --stat <base>`). The
   next round has coverage reviews of the new code from the whole round 1 panel
   (step 5), together with what was due: the finders' re-check of a fix round
   if a P0/P1 was open, the confirmers of the P2 fixes if only P2s were open.
   A coverage review is a full review of the changed code, so this is never a
   fix round that P2s started.
-- `merge-with-follow-ups`: with only P2s open, decline them as follow-ups with
-  issues ("Fix now"), mirror, and finish at 5/5. With a P0/P1 open, the user
-  decides.
-- `stop`: leave the change unmerged and report (step 6).
+- `merge-with-follow-ups` or `stop`: the strategists advise to end the review
+  below 5/5. That is the user's decision, never theirs and never yours. Ask
+  ("Asking the user") with their advice and their reasons in two or three
+  lines. The options are to go on with the strategists' plan, to merge with
+  follow-ups (each open finding gets an issue; "Fix it" says what you do with
+  them next in this flow, and which ones wait for the user), and to stop. Do
+  not start a fix while you wait. Record the user's decision as the rethink
+  ("Record it"). With no answer, the change stays as it is, unmerged, and you
+  report (step 6).
 
 **No agreement.** The user decides. Ask ("Asking the user") with each
 strategist's final position in 2-3 lines and its strongest evidence, what both
@@ -385,31 +557,46 @@ agree on, and the evidence that would settle the rest. The options are each
 strategist's plan, and to stop. Do not start a fix while you wait.
 
 **Record it.** Write the verdict JSON to a file, with `"agreement"`: `agreed`,
-`agreed-after-debate` or `not-agreed`. For `not-agreed`, the verdict is the
-user's decision, and `"positions": [{"by": "<model (effort)>", "position":
-"<its final verdict and plan, one line>"}, ...]` gives each side. Then run
+`agreed-after-debate` or `not-agreed` (no `agreement` when no strategist could
+run). When the user decided (the strategists did not agree, they advised to
+end the review below 5/5, or none could run), the verdict is the user's
+decision, and `"positions": [{"by": "<model (effort)>", "position": "<its
+final verdict and plan, one line>"}, ...]` gives the side of each strategist
+that ran. The command records `merge-with-follow-ups` or `stop` only with
+`--by "the user"`: from the strategists it is advice, and the command refuses
+it. Then run
 `crossfire rethink --repo OWNER/REPO --pr N --after-round K --head <sha> --by
 "<the strategists with their effort>" --input <file>` (`--by "the user"` only
-for `not-agreed`; local mode: `--branch <branch>` in place of `--pr N`). It
+when the user decided; local mode: `--branch <branch>` in place of `--pr N`). It
 posts a rethink card on the PR, adds the rethink to the review record, and
 lets the next round through. The first verdict recorded for a round stays: a
 second run for the same round changes nothing and says so. Record every
 rethink, also one whose reason was yours to see.
 
 **Tell the user.** Send 5-10 plain lines (in T3 with `send_to_user`): why the
-rethink ran, whether the loop converges, whether the strategists agreed (at
-once, or after a debate, and what changed in it), the options with their
-ratings, the verdict, and what you do now. Do not wait for an answer.
+rethink ran, the bound that it found (what cannot be done, and why), what the
+change does past the bound and what that costs, what is deleted, whether the
+strategists agreed (at once, or after a debate, and what changed in it), and
+what you do now. No shorthand and no ids without their meaning: the user did
+not see the rounds. Do not wait for an answer.
 
 **Ask the user only when:**
 - the strategists did not agree after their debate;
+- the strategists advise to end the review below 5/5 (`merge-with-follow-ups`
+  or `stop`), or no strategist could run;
 - the plan narrows a requirement (`narrows` is not empty). Show what users
-  lose. Without a yes, use the best-rated option that keeps every requirement;
-- the verdict is `merge-with-follow-ups` and a P0/P1 is open;
-- a P0 is disputed, or a P1 stays disputed after two replies.
+  lose. Without a yes, keep the requirement. A part of the request that is
+  past a bound, where the plan takes the safe side, is not in `narrows` and
+  needs no yes: tell the user what they get in place of it, and go on ("The
+  bounds of the problem");
+- a P0 is disputed, or a P1 stays disputed after two replies. A dispute about
+  a bound goes to a rethink first ("The bounds of the problem").
 
-A loop that comes back after rethinks is not a reason to ask: the strategists
-end it (the brief's rule for "Rethinks so far").
+A loop that comes back after rethinks is not a reason to ask, and not a reason
+to stop: run the next rethink when it is due, and go on. When the findings
+come back to a part of the change that a rethink already rebuilt, the bound
+was set too near the edge. Add this line to the brief of the next rethink:
+`A rethink already set a bound in this part, and the loop came back to it. Move the bound back: the answer is that part removed, or as it was before the change, unless a real input needs more.`
 
 ## Status card (every round)
 
@@ -425,7 +612,8 @@ Done means: <the realistic boundary from step 1, one line>
 This round: <n> new real bugs · <n> variants of earlier findings · <n> in an earlier
   round's fix · <n> with invented inputs (P0/P1 open: <n>)
 Trend: <loop.trend from the round's result: P0/P1 per round: r1 <n>, r2 <n>, ...>
-Requirements: all kept / narrowed with the user's yes: <ids and what users lose>
+Requirements: all kept / narrowed with the user's yes: <ids and what users lose> / past a bound: <what is not done; the Bounds line says why>
+Bounds: none / <each known bound in one line: what cannot be done, and what the change does there>
 Converging on: <what the fixes are moving toward, one line>
 Rethink: not due / due, because <reason> / done after round <K> by <models>: <verdict>,
   agreed / agreed after a debate / not agreed, the user decided
@@ -433,7 +621,8 @@ Next: <what you do now, one line>
 ```
 
 The card informs; it does not ask. If "Converging on" is "handling more
-invented inputs", a rethink is due (common sense). Where the command computes
+invented inputs", the problem is at a bound: do that check now ("The bounds of
+the problem"). Where the command computes
 the loop (`loop` in its results), it decides from the trend: do not read a
 rethink into the trend yourself. In local mode with no `record_dir`, apply the
 three counted rules of "A rethink, not a question" yourself.
@@ -442,8 +631,8 @@ three counted rules of "A rethink, not a question" yourself.
 
 Crossfire asks rarely: a loop that does not end goes to a rethink, never to a
 question. The questions that remain (a disputed finding, strategists that did
-not agree, a fix or a plan that narrows a requirement, a merge with a P0/P1
-open, a coverage gap) use this format. The user often sees only the question dialog, much
+not agree, strategists that advise to end the review below 5/5, a fix or a
+plan that narrows a requirement, a coverage gap) use this format. The user often sees only the question dialog, much
 later, without the conversation. The dialog alone must let them decide. Use
 the question tool (`AskUserQuestion` in Claude Code, `request_user_input` in
 Codex).
@@ -465,8 +654,18 @@ Each option:
 - The description says, in this order: what you will change; what review runs
   and what it checks; the score and approval the merge will have (5/5 with the
   bot's approval, or a lower score with findings open); which findings stay
-  open and why (each one needs a reason from "Fix now", and gets an issue);
-  and the release, if shipping.
+  open and why (each one needs a reason from "Fix it", and gets an issue);
+  what you do with them next; and the release, if shipping.
+- What you do next with the findings that stay open depends on the flow
+  ("Fix it"). Promise only what this flow does:
+  - ship: you fix each one after the merge and the release, in its own
+    change, with no new request;
+  - slip: nothing merges, and you prepare each fix now as a PR on top of this
+    branch;
+  - crossfire alone: each issue waits for the user's request, unless the user
+    allowed you to start new work.
+
+  Name each finding that waits for the user in every flow, and say for what.
 - Put your recommendation first and mark it. Say why in the question, in one
   line.
 
@@ -490,13 +689,13 @@ Before you send it, read it as the user: with only this dialog open, do they
 know the state, the risk of each option and what happens after they choose? If
 not, rewrite it.
 
-Example:
+Example (the ship flow):
 ```
-akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because a merge with a P1
-open needs your yes. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
+akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because only you end a
+review below 5/5. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
 Astra, both xhigh) found that the real Windows test passes and that rounds 4-6
-only found edge cases of earlier fixes. They agreed at once: merge with
-follow-ups.
+only found edge cases of earlier fixes. They agreed at once, and they advise:
+merge with follow-ups.
 - F52 (P1): when a user reruns setup with the same path in other letter case,
   the broker restarts and the user must unlock the vault again.
 - F53 (P2): docs/windows.md gives a relay command that fails in Windows
@@ -510,12 +709,13 @@ Which way do you want to finish?
 > Merge now at 3/5, all three as issues (Recommended)
   No more changes. I file an issue for each. The PR merges without the bot's
   approval, with F52 (P1) open: users who rerun setup with other letter case
-  must unlock again.
+  must unlock again. After the merge I fix each issue in its own PR, without
+  a new request from you.
 > Fix all three in fix round 7, merge if it ends at 5/5
   Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
   reviews the changed code; it can report new findings. If the round ends at
   5/5, the bot approves, I merge when CI is green and release v0.82.0. If it
-  finds a new P0/P1, the next rethink decides.
+  finds a new P0/P1, the review goes on with the next fix round.
 > Stop here
   The PR stays open and unmerged at 3/5.
 ```
@@ -646,6 +846,7 @@ Crossfire run: <run id>
 Review only. Do not edit, commit, push, comment on PRs, or start subagents.
 Repo: <abs path>  Base: <sha>  Intent: <intent>  Out of scope: <scope>  Checks: <results>
 Requirements (every fix must keep them): <the user's requirements, one per line>
+Known bounds: <"none", or each bound in one line: what the change cannot decide or do, why, and what it does there>
 Request (the task as given): <the task, issue or messages that asked for the change; whole when short>
 Who it is for: <one line from the README/SECURITY.md: users, supported setups, documented security model; and who or what acts on each output of the change, and what it does with it>
 See: git diff <base> [-- <paths>]; git status --short (read untracked files).
@@ -666,15 +867,20 @@ P1 = reachable path this change adds or touches where the user gets a wrong resu
      success after a failed write); or user-data loss that needs an earlier failure; or the worst
      result in developer-only code. Also P1: a fix in this change that limits, removes, gates or
      refuses a behaviour in Requirements, or turns a case that worked into a refusal, unless the
-     ledger says the user approved it.
+     ledger says the user approved it or a known bound covers it.
 P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
-     an error or status text; a docs sentence; a missing test.
+     an error or status text; a docs sentence; a missing test; a real bug in code that the changed
+     code uses but that the change did not add or touch (a P0 there stays P0, and a bug there that
+     this change makes reachable is rated as the change's own bug).
 Real input: a P0/P1 needs an input that is observed (logs, a real service's output), documented (spec,
 vendor docs), or one an in-scope attacker would send for a gain. An input you invented is P2 at most.
 For guessing code (free-text parsers, matchers, heuristics), refusing when unsure is correct; a finding
 is P1 only if the guess acts wrongly on a real input.
+A case past a known bound is not a finding: the change does there what the bound says. If you think that
+a bound is wrong, report that as one finding, one time: give a real input that the change gets wrong on
+the side that costs most, or the data that decides the case with one simple rule.
 Report every bug, doubt and open question you think of, also the ones that seem small, rare, unlikely,
 old or already handled somewhere. Hold nothing back: each finding is checked before anyone acts on it,
 and one you leave out cannot be. Rate each one by the definitions above. Style alone is not a finding.
@@ -714,8 +920,12 @@ with every test or probe you ran on a finding. A rethink reads them.
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
-- **Not a finding / out of scope:** decline in one line; a real bug out of
-  scope is a follow-up with an issue ("Fix now").
+- **Past a bound:** decline with the bound as the reason ("The bounds of the
+  problem"). From round 2, check the signs of a bound before you fix: a part
+  of the change that gets a finding in each round is not fixed by one more
+  rule.
+- **Not a finding:** decline in one line, with the reason. A real bug that
+  does not belong in this change is a follow-up with an issue ("Fix it").
 
 Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
 `narrowed` with the user's yes / `open`), evidence, and the finders with the
@@ -791,6 +1001,13 @@ to the reviewed commit.
    card marks "outside the diff" or "inline comment refused" has no thread and
    gets no reply. The next card shows only its id as resolved, so write its
    outcome in that round's `"note"`: "S5: fixed in `<sha7>`, <one line>".
+   The mark "inline comment not found" says that GitHub did not list the
+   comment when the card was written: if the result of the round has a `url`
+   for that finding, it has a thread, and you reply there. If the result
+   warns that the threads could not be read after the review was published,
+   run `crossfire status` before you decide: a finding in its `findings` has
+   a thread, and you reply there. A finding that is not there has no thread:
+   write its outcome in the next round's `"note"`.
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an
@@ -802,7 +1019,7 @@ to the reviewed commit.
 ## 5. Next round
 
 **Fix round.** Start one only if the last round had a P0/P1, you answered it (a
-fix, or a disagreement with evidence), and no rethink is due. After a round
+fix, a bound, or a disagreement with evidence), and no rethink is due. After a round
 that left a P0/P1 open, `crossfire round` refuses a round that lists only
 confirmers: the reviewers of a fix round go in `--reviewers`.
 
@@ -821,7 +1038,9 @@ finders:
    only as one of its `--reviewers` or with a coverage review: a confirmer
    reviews no code, and a later fix review does not clear an earlier miss.
    Count with `git show --numstat <sha>` for each commit, without lockfiles
-   (the command does not count them). Keep this sum per reviewer in the
+   (the command does not count them). After a rebase or an amended commit the
+   command compares the two diffs of the change (the README has the bound
+   of that count). Keep this sum per reviewer in the
    ledger: `coverage_gaps` in a round's result lists only the reviewers that
    are already over the limit.
    Never count `<last round head>..HEAD` across a rebase: that also counts
@@ -829,10 +1048,15 @@ finders:
    over about 200 [`new_change_lines`] lines gets a coverage review in this
    round. A fix that
    adds a new design (a new protocol, crypto, auth flow or storage format) gets
-   coverage reviews from the whole round 1 panel, whatever its size.
+   coverage reviews from the whole round 1 panel, whatever its size. So does a
+   commit that sets or changes a bound, in code or in docs, together with the
+   round that is due: a new limit of the software is a design change. An
+   answer that cites a bound that is already written changes nothing.
 
-Use the same model and options each reviewer had in round 1. A P2 fix never
-adds a reviewer to a fix round.
+Use the same model and options each reviewer had in round 1. A P2 never
+starts a fix round, and a P2 fix adds no finder to this list (rules 1-3).
+Rule 4 applies to every fix, also to a P2 fix: a large one, or one with a new
+design, gets its coverage reviews.
 
 Start each reviewer fresh (same runner as in round 1), with the round 1 brief, the
 ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
@@ -843,7 +1067,7 @@ ids and the changed code only; mark each old id `resolved` or `still open:
 with a new input) or `fix` (a bug in an earlier round's fix), and `"of"`: that
 earlier id. Also check that each fix keeps
 every requirement: a fix that narrows one is a new P1 finding, unless the ledger
-says the user approved it.
+says the user approved it or a known bound covers it.
 
 **Coverage review.** One review by a round 1 reviewer of all the code that
 changed since it last reviewed, so that the final code is reviewed by the whole
@@ -870,12 +1094,16 @@ Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
 `--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
 after you showed the gap, or the reviewer cannot run at all (no runner works,
 or its model is not available). Then pass `--accept-stale "<reason>"`: the
-card says who did not review how many lines, and why.
+card says who did not review how many lines, and why. The command lists a gap
+only above the line limit. For a smaller change that needs coverage reviews
+(a new design, a bound), write in the round's `note` who did not review it,
+and why: the card shows the note.
 
 **P2 confirmation round.** When the last round has no P0/P1 but open P2s
 (score 4):
 1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
-   wrong, or as a follow-up that "Fix now" allows (with its issue); say why in
+   wrong, because it is past a known bound, or as a follow-up that "Fix it"
+   allows (with its issue); say why in
    its thread and resolve the thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
    ("Who reviews it" above), applied to the fixed P2s: every model that is the
@@ -901,20 +1129,22 @@ card says who did not review how many lines, and why.
    (and any coverage reviewers of this round in `--coverage`): `resolved` lists
    the confirmed and the declined ids; open findings are the `still_open` ones.
    No open findings means 5/5 and the approval, if coverage is complete.
-   A confirmation round reports no new P2: `crossfire round` refuses a round
-   that lists only confirmers and has a P2 that no earlier round had. If a P2
-   fix broke something, that is `still_open` for the id of that fix, with the
-   severity it has now. If a confirmer reports something else, check it. A
-   real P0/P1 in changed code goes on this round's card as a new finding, with
-   that confirmer as its finder, and the next round is a fix round. Anything
-   else is a follow-up under `"declined"`. Do not change this brief, and do
-   not add a wider review to a confirmation round.
+   If a P2 fix broke something, that is `still_open` for the id of that fix,
+   with the severity it has now. If a confirmer reports something else, check
+   it. A real finding goes on this round's card as a new finding, with that
+   confirmer as its finder: after a P0/P1 the next round is a fix round, and a
+   P2 is fixed and confirmed in the next confirmation round. What is not a
+   finding goes under `"declined"` with the reason. Do not change this brief,
+   and do not add a wider review to a confirmation round.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
-   with a reason. At most 2 [`confirmation_rounds`] confirmation rounds; then decline what is left as a
-   follow-up (with its issue), mirror, and report it.
-5. If you declined every remaining P2 and fixed none, no reviewer is needed:
-   mirror a round on the same head with those ids under `resolved` and a note
-   that names them as follow-ups.
+   with evidence that it is wrong. Do not decline a real finding to end the
+   loop. After 2 [`confirmation_rounds`] confirmation rounds that each left a
+   finding open, a rethink is due ("Rules that stop runaway loops"): the
+   command says so and refuses the next round.
+5. If you declined every remaining P2 and the head is still the one that
+   the last round reviewed, no reviewer is needed: mirror a round on that
+   head with those ids under `resolved` and a note that gives the reason for
+   each.
 
 ## 6. Stop and report
 
@@ -926,21 +1156,24 @@ item 4).
 
 Stuck: a P1 stays disputed after two replies, a P0 is disputed, or the
 strategists did not agree. Show both sides in 2-3 lines each and let the user
-decide. Stopped: a rethink's verdict
-was `stop`, or no strategist could run. The change stays unmerged; report the
-state, each rethink and the options. Merge with follow-ups: a rethink's verdict
-with only P2s open, or the user's choice with a P0/P1 open. File an issue for
-each open finding and link the issues in the report and in the PR body.
+decide. Stopped: the user chose to stop, or a question about the end of the
+review got no answer. The change stays unmerged; report the state, each
+rethink and the options. Merge with follow-ups: the user chose it. File an
+issue for each open finding and link the issues in the report and in the PR
+body. They stay your work: "Fix it" says what you do next in each flow, and
+which ones wait for the user. Nothing else ends a review below 5/5
+("How a review ends").
 
 In local mode, do not push unless the user or the shipping skill asked.
 
 Report: rounds (fix, coverage and confirmation), reviewer models with their
 reasoning levels, each reviewer that could not run and what replaced it, each
 rethink (after which round, the strategists, whether they agreed, the verdict
-and what changed),
+and what changed), each bound (what cannot be decided or done, the side that
+the change takes there, and what that costs),
 final score, any coverage gap approved with `--accept-stale`
 and its reason, every P0, fixed and declined findings with reasons
-(each follow-up with its issue link), every `narrowed` finding with what users lose,
+(each follow-up with its issue link, why it left the change, and who fixes it), every `narrowed` finding with what users lose,
 diff size before and after, and whether the PR mirror posted.
 
 **Review records (only when the config sets `record_dir`).** They let the

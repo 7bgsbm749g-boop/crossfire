@@ -64,6 +64,11 @@ class FakeGitHub(ppr.Client):
         self.next_id = 100
         self.refuse_approve = False
         self.refuse_inline = False
+        self.refuse_submit = False
+        self.refuse_delete = False
+        self.comment_limit: int | None = None           # longest issue comment that is accepted
+        self.refuse_comment: str | None = None          # GitHub's reason to refuse every issue comment
+        self.hidden: set[int] = set()                   # review comments that the list of a review leaves out
         self.base_sha: str | None = None
         # (from sha, to sha) -> changed lines in src/app.py, or a whole compare response
         self.compare: dict[tuple[str, str], int | dict] = {}
@@ -87,6 +92,10 @@ class FakeGitHub(ppr.Client):
         if method == "GET" and clean == f"{self.base}/issues/{self.pr}/comments":
             return list(self.issue_comments) if page == 1 else []
         if method == "POST" and clean == f"{self.base}/issues/{self.pr}/comments":
+            if self.refuse_comment:
+                raise ppr.ApiError(422, self.refuse_comment)
+            if self.comment_limit is not None and len(body["body"]) > self.comment_limit:
+                raise ppr.ApiError(422, "Validation Failed (body is too long)")
             c = {"id": self._id(), "body": body["body"], "created_at": f"t{self.next_id}"}
             c["html_url"] = f"https://gh/pr/1#issuecomment-{c['id']}"
             self.issue_comments.append(c)
@@ -114,7 +123,7 @@ class FakeGitHub(ppr.Client):
                 raise ppr.ApiError(422, "Unprocessable Entity (Line could not be resolved)")
             rid = self._id()
             state = {"APPROVE": "APPROVED", "COMMENT": "COMMENTED", None: "PENDING"}[event]
-            r = {"id": rid, "state": state, "body": body["body"], "commit_id": body["commit_id"],
+            r = {"id": rid, "node_id": f"R{rid}", "state": state, "body": body["body"], "commit_id": body["commit_id"],
                  "html_url": f"https://gh/pr/1#pullrequestreview-{rid}", "user": {"login": "bot[bot]"},
                  "comments": []}
             self.reviews.append(r)
@@ -122,19 +131,30 @@ class FakeGitHub(ppr.Client):
                 cid = self._id()
                 url = f"https://gh/pr/1#discussion_r{cid}"
                 self.threads.append({"id": f"T{cid}", "resolved": False, "path": c["path"], "line": c["line"],
-                                     "comments": [{"id": cid, "body": c["body"], "url": url}]})
+                                     "review": rid, "comments": [{"id": cid, "body": c["body"], "url": url}]})
                 r["comments"].append({"id": cid, "body": c["body"], "html_url": url})
             return r
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/comments", clean)
         if method == "GET" and m:
             r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
-            return list(r["comments"]) if page == 1 else []
+            return [c for c in r["comments"] if c["id"] not in self.hidden] if page == 1 else []
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/events", clean)
         if method == "POST" and m:
             r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
             assert r["state"] == "PENDING"
+            if self.refuse_submit:
+                raise ppr.ApiError(422, "Unprocessable Entity")
             r["state"] = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED"}[body["event"]]
             r["body"] = body["body"]
+            return r
+        m = re.fullmatch(rf"{pr}/reviews/(\d+)", clean)
+        if method == "DELETE" and m:
+            r = next(r for r in self.reviews if r["id"] == int(m.group(1)))
+            assert r["state"] == "PENDING"              # GitHub deletes only a review that is not submitted
+            if self.refuse_delete:
+                raise ppr.ApiError(403, "Resource not accessible by integration")
+            self.threads = [t for t in self.threads if t.get("review") != r["id"]]
+            self.reviews.remove(r)
             return r
         m = re.fullmatch(rf"{pr}/reviews/(\d+)/dismissals", clean)
         if method == "PUT" and m:
@@ -164,11 +184,16 @@ class FakeGitHub(ppr.Client):
                     key = "resolveReviewThread" if want else "unresolveReviewThread"
                     return {"data": {key: {"thread": {"id": t["id"], "isResolved": want}}}}
             return {"errors": [{"message": "not found"}]}
+        if "PullRequestReview" in q:
+            r = next((r for r in self.reviews if r["node_id"] == v["id"]), None)
+            return {"data": {"node": r and {"state": r["state"], "body": r["body"],
+                                            "comments": {"totalCount": len(r["comments"])}}}}
+        pending = {r["id"] for r in self.reviews if r["state"] == "PENDING"}    # only their author sees them
         nodes = [{"id": t["id"], "isResolved": t["resolved"], "isOutdated": False, "path": t["path"],
-                  "line": t["line"], "comments": {"nodes": [{"databaseId": t["comments"][0]["id"],
-                                                             "url": t["comments"][0]["url"],
-                                                             "body": t["comments"][0]["body"],
-                                                             "author": {"login": "bot[bot]"}}]}}
+                  "line": t["line"], "comments": {"nodes": [{
+                      "databaseId": t["comments"][0]["id"], "url": t["comments"][0]["url"],
+                      "body": t["comments"][0]["body"], "author": {"login": "bot[bot]"},
+                      "state": "PENDING" if t.get("review") in pending else "SUBMITTED"}]}}
                  for t in self.threads]
         return {"data": {"repository": {"pullRequest": {"reviewThreads": {
             "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
@@ -271,6 +296,14 @@ class TestMarkers(unittest.TestCase):
 
 
 class TestRendering(unittest.TestCase):
+    def test_a_long_paragraph_keeps_what_fits(self):
+        frame = len(ppr.DETAILS_OPEN) + len(ppr.DETAILS_CLOSE)
+        cut = ppr.fit_details({"S1": "  A heading\n\n  " + "word " * 4000}, 5000)["S1"]
+        self.assertTrue(4500 < len(cut) <= 5000 - frame, len(cut))
+        self.assertTrue(cut.endswith("word" + ppr.DETAILS_CUT))            # cut at a word, not at the heading
+        # Too little room for a useful text: left out.
+        self.assertEqual(ppr.fit_details({"S1": "word " * 4000}, 150 + frame), {"S1": ""})
+
     def test_inline(self):
         f = ppr.Finding("S1", "P0", "a.py", 3, "Use *after* free [x]", "Explain.\n\nFix.")
         body = ppr.render_inline(f, 2)
@@ -429,6 +462,345 @@ class TestRound(Base):
         self.assertIn("Confidence Score: 3/5", gh.reviews[0]["body"])
         self.assertEqual(len(gh.threads), 1)
         self.assertEqual(len(gh.issue_comments), 0)
+
+    def test_a_refused_submit_posts_the_round_as_a_card(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": []})                            # an approval, which round 2 dismisses
+        gh.refuse_submit = True
+        data = {"findings": [F(body="Why it breaks.")]}
+        res = self.run_round(gh, data, k=2)
+        self.assertEqual((res["status"], res["event"], res["review_url"]), ("posted", "NONE", None))
+        self.assertEqual(res["findings"], [{"id": "S1", "severity": "P1", "url": None, "inline": False,
+                                            "new_thread": False}])
+        self.assertTrue(any("review refused" in w for w in res["warnings"]))
+        self.assertEqual([r["state"] for r in gh.reviews], ["DISMISSED"])       # no pending review is left
+        self.assertEqual((len(gh.threads), len(gh.dismissals)), (0, 1))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn("· S1 · inline comment refused", body)
+        self.assertIn("Why it breaks.", body)
+        self.assertEqual((ppr.parse_round_marker(body), ppr.parse_open(body)), ((2, SHA), {"S1": "P1"}))
+        self.assertEqual(self.run_round(gh, data, k=2)["status"], "exists")
+        self.assertEqual(len(gh.issue_comments), 1)
+
+    def interrupted(self, gh, data, **kw):
+        """A run that stops after it created the pending review."""
+        real = gh._send
+
+        def fail_submit(method, path, body):
+            if method == "POST" and path.endswith("/events"):
+                raise ppr.ApiError(502, "Bad Gateway")
+            return real(method, path, body)
+
+        with mock.patch.object(gh, "_send", side_effect=fail_submit):
+            with self.assertRaises(ppr.ApiError):
+                self.run_round(gh, data, **kw)
+        self.assertEqual(gh.reviews[-1]["state"], "PENDING")
+
+    def test_a_pending_review_that_is_refused_again_is_removed(self):
+        gh = FakeGitHub()
+        data = {"findings": [F(), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}                # GitHub's list of the comments is not complete,
+        del gh.reviews[0]["comments"][1]["html_url"]                    # and does not always give the link
+        gh.refuse_submit = True
+        res = self.run_round(gh, data)                                  # finds the pending review; GitHub refuses it
+        self.assertEqual((res["status"], len(gh.reviews), len(gh.threads), len(gh.issue_comments)),
+                         ("posted", 0, 0, 1))
+        self.assertEqual([(f["url"], f["inline"]) for f in res["findings"]], [(None, False)] * 2)
+        self.assertEqual(gh.issue_comments[0]["body"].count("inline comment refused"), 2)
+        self.assertEqual(self.run_round(gh, data)["status"], "exists")
+        self.assertEqual(len(gh.issue_comments), 1)
+
+    def test_a_refused_submit_keeps_the_threads_of_earlier_rounds(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]})
+        gh.refuse_submit = True
+        res = self.run_round(gh, {"findings": [F(), F("N1", "P2", line=22)]}, k=2)
+        self.assertEqual({f["id"]: (f["inline"], bool(f["url"])) for f in res["findings"]},
+                         {"S1": (True, True), "N1": (False, False)})
+        self.assertEqual((len(gh.threads), len(gh.reviews)), (1, 1))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn(f"]({gh.threads[0]['comments'][0]['url']}) — `src/app.py:2` · S1", body)
+        self.assertIn("· N1 · inline comment refused", body)
+
+    def test_a_pending_review_that_cannot_be_deleted_is_a_warning(self):
+        gh = FakeGitHub()
+        gh.refuse_submit = gh.refuse_delete = True
+        res = self.run_round(gh, {"findings": [F()]})
+        self.assertEqual((res["status"], len(gh.issue_comments)), ("posted", 1))
+        self.assertTrue(any("the pending review is still on the PR: GitHub did not delete it" in w
+                            for w in res["warnings"]))
+
+    def test_a_pending_review_that_stayed_is_deleted_before_the_next_round(self):
+        gh = FakeGitHub()
+        gh.refuse_submit = gh.refuse_delete = True
+        self.run_round(gh, {"findings": [F()]})
+        self.assertEqual([r["state"] for r in gh.reviews], ["PENDING"])
+        clean = {"findings": [], "resolved": ["S1"]}
+        # While it cannot be deleted, GitHub accepts no approval: the error names the pending review.
+        with self.assertRaisesRegex(ppr.CliError, "has a pending review on the PR .*GitHub did not delete it"):
+            self.run_round(gh, clean, k=2)
+        gh.refuse_submit = gh.refuse_delete = False
+        res = self.run_round(gh, clean, k=2)
+        self.assertEqual((res["event"], [r["state"] for r in gh.reviews]), ("APPROVE", ["APPROVED"]))
+        self.assertNotIn("discussion_r", gh.reviews[0]["body"])         # no link to the deleted comment
+        # The same for the pending review of this round, when the round is now clean.
+        gh = FakeGitHub()
+        self.interrupted(gh, {"findings": [F()]})
+        res = self.run_round(gh, {"findings": []})
+        self.assertEqual((res["event"], [r["state"] for r in gh.reviews], gh.threads), ("APPROVE", ["APPROVED"], []))
+
+    def test_a_pending_review_that_the_developer_wrote_in_is_kept(self):
+        # With the developer's own account, the pending review is also where the developer drafts comments.
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        for change in ("added a comment", "changed a comment", "nothing"):
+            gh = FakeGitHub()
+            self.interrupted(gh, data, **own)
+            draft = gh.reviews[0]
+            if change == "added a comment":
+                draft["comments"].append({"id": 7, "body": "My own note.", "html_url": "https://gh/pr/1#discussion_r7"})
+            elif change == "changed a comment":
+                draft["comments"][0]["body"] = draft["comments"][0]["body"].replace("Why it breaks.", "My words.")
+            gh.refuse_submit = change != "nothing"
+            res = self.run_round(gh, data, **own)
+            if change == "nothing":                                     # all of it is crossfire's: published
+                self.assertEqual((res["event"], draft["state"]), ("COMMENT", "COMMENTED"))
+                continue
+            self.assertEqual((res["status"], res["event"], draft["state"]), ("posted", "NONE", "PENDING"), change)
+            self.assertEqual(len(draft["comments"]), 2 if change == "added a comment" else 1)
+            self.assertFalse([c for c in gh.calls if c[0] == "DELETE" or c[1].endswith("/events")], change)
+            self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), change)
+            body = gh.issue_comments[-1]["body"]
+            self.assertIn("· S1 · inline comment refused", body)
+            self.assertIn("Why it breaks.", body)
+            self.assertEqual(res["findings"][0]["url"], None)
+            again = self.run_round(gh, data, **own)
+            self.assertEqual((again["status"], again["findings"][0]["url"]), ("exists", None))
+            # The next round has the finding open. Its comment is still pending, so nobody else can read
+            # it: the card has no link to it and keeps the details.
+            res = self.run_round(gh, data, k=2, **own)
+            body = gh.issue_comments[-1]["body"]
+            self.assertEqual((res["findings"][0]["url"], res["findings"][0]["inline"]), (None, False), change)
+            self.assertIn("Why it breaks.", body)
+            self.assertNotIn("discussion_r", body)
+            self.assertTrue(any("pending review on the PR" in w for w in res["warnings"]), change)
+            # A later round cannot delete it either, and says what blocks the review.
+            with self.assertRaisesRegex(ppr.CliError, "pending review on the PR .*crossfire did not write"):
+                self.run_round(gh, {"findings": [], "resolved": ["S1"]}, k=3, **own)
+            self.assertEqual(draft["state"], "PENDING")
+
+    def test_a_comment_that_the_developer_adds_during_the_run_is_kept(self):
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        note = {"id": 7, "body": "My own note.", "html_url": "https://gh/pr/1#discussion_r7"}
+        for when in ("after the pending review is made", "after GitHub refused to publish it"):
+            gh = FakeGitHub()
+            gh.refuse_submit = when.startswith("after GitHub")
+            real = gh._send
+
+            def add_note(method, path, body):
+                if method == "POST" and path.endswith("/events") and gh.refuse_submit:
+                    gh.reviews[0]["comments"].append(note)
+                res = real(method, path, body)
+                if method == "POST" and path.endswith("/pulls/1/reviews") and not gh.refuse_submit:
+                    res["comments"].append(note)
+                return res
+
+            with mock.patch.object(gh, "_send", side_effect=add_note):
+                res = self.run_round(gh, data, **own)
+            self.assertEqual((res["status"], res["event"]), ("posted", "NONE"), when)
+            self.assertEqual((gh.reviews[0]["state"], len(gh.reviews[0]["comments"])), ("PENDING", 2), when)
+            self.assertFalse([c for c in gh.calls if c[0] == "DELETE"], when)
+            self.assertEqual(len(gh.posts("/events")), 1 if gh.refuse_submit else 0, when)
+            self.assertTrue(any("crossfire did not write" in w for w in res["warnings"]), when)
+            self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
+
+    def test_a_pending_review_is_read_again_before_it_is_published(self):
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        note = {"id": 7, "body": "My own note.", "html_url": "https://gh/pr/1#discussion_r7"}
+        for what in ("the developer wrote a summary", "GitHub's list leaves out the developer's comment"):
+            gh = FakeGitHub()
+            real = gh._send
+
+            def write(method, path, body):
+                res = real(method, path, body)
+                if method == "POST" and path.endswith("/pulls/1/reviews"):
+                    res = dict(res)                                     # what the command got
+                    if what.startswith("the developer"):
+                        gh.reviews[0]["body"] += "\nMy summary."
+                    else:
+                        gh.reviews[0]["comments"].append(note)
+                        gh.hidden = {7}
+                return res
+
+            with mock.patch.object(gh, "_send", side_effect=write):
+                res = self.run_round(gh, data, **own)
+            self.assertEqual((res["status"], res["event"]), ("posted", "NONE"), what)
+            self.assertEqual(gh.reviews[0]["state"], "PENDING", what)
+            self.assertFalse([c for c in gh.calls if c[0] == "DELETE"], what)
+            self.assertFalse(gh.posts("/events"), what)
+            # Text of the developer is named as such. A list that is not complete is not: nothing shows
+            # who wrote the comment that it leaves out.
+            kept = next(w for w in res["warnings"] if "stays as it is" in w)
+            if what.startswith("the developer"):
+                self.assertIn(ppr.NOT_OWN, kept)
+            else:
+                self.assertIn("it has 2 comments and GitHub's list of them has 1", kept)
+                self.assertNotIn(ppr.NOT_OWN, kept)
+            self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
+
+    def test_a_pending_review_that_cannot_be_read_again_is_kept_and_says_why(self):
+        own = dict(auth_mode="gh", login="octo")
+        data = {"findings": [F(body="Why it breaks.")]}
+        for what, said in (("GitHub refuses the read", "GitHub did not show it again"),
+                           ("GitHub gives no review", "GitHub did not show it again"),
+                           ("the review is no longer pending", "it is no longer pending")):
+            gh = FakeGitHub()
+            real = gh._graphql
+
+            def read(q, v):
+                if "PullRequestReview" not in q:
+                    return real(q, v)
+                if what == "GitHub refuses the read":
+                    return {"errors": [{"message": "Something went wrong"}]}
+                node = real(q, v)["data"]["node"]
+                return {"data": {"node": None if what == "GitHub gives no review" else {**node, "state": "COMMENTED"}}}
+
+            with mock.patch.object(gh, "_graphql", side_effect=read):
+                res = self.run_round(gh, data, **own)
+                self.assertEqual((res["status"], res["event"], gh.reviews[0]["state"]), ("posted", "NONE", "PENDING"),
+                                 what)
+                self.assertFalse([c for c in gh.calls if c[0] == "DELETE" or c[1].endswith("/events")], what)
+                # Nothing shows that the developer wrote in it, so the message does not say so.
+                kept = next(w for w in res["warnings"] if "stays as it is" in w)
+                self.assertIn(said, kept, what)
+                self.assertNotIn(ppr.NOT_OWN, kept, what)
+                self.assertIn("Why it breaks.", gh.issue_comments[-1]["body"])
+                # The next round cannot delete it either, and gives the same reason.
+                res = self.run_round(gh, data, k=2, **own)
+                self.assertTrue(any("still on the PR" in w and said in w for w in res["warnings"]), what)
+            # When GitHub shows the review again, the next run deletes it: all of it is crossfire's.
+            self.run_round(gh, data, k=3, **own)
+            self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED"], what)
+
+    def test_a_comment_that_the_list_leaves_out_is_not_called_outside_the_diff(self):
+        gh = FakeGitHub()
+        data = {"findings": [F(body="Why it breaks."), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}                # GitHub's list of the comments is not complete
+        res = self.run_round(gh, data)
+        self.assertEqual((res["event"], gh.reviews[0]["state"]), ("COMMENT", "COMMENTED"))
+        # The card is written before the review is public: it has the details and says what is known.
+        body = gh.reviews[0]["body"]
+        self.assertIn("· S1 · inline comment not found", body)
+        self.assertIn("Why it breaks.", body)
+        self.assertNotIn("outside the diff", body)
+        # The thread is read after that, for the result.
+        self.assertEqual([(f["url"], f["inline"], f["new_thread"]) for f in res["findings"]],
+                         [(t["comments"][0]["url"], True, True) for t in gh.threads])
+        # A finding that the pending review of the earlier run does not have gets no thread.
+        gh = FakeGitHub()
+        self.interrupted(gh, {"findings": [F()]})
+        res = self.run_round(gh, {"findings": [F(), F("S2", "P2", line=22, body="Other words.")]})
+        self.assertEqual([(f["inline"], f["new_thread"]) for f in res["findings"]], [(True, True), (False, False)])
+        self.assertEqual(res["findings"][1]["url"], None)
+        self.assertIn("· S2 · inline comment not found", gh.reviews[0]["body"])
+        self.assertIn("Other words.", gh.reviews[0]["body"])
+
+    def test_a_list_that_leaves_out_crossfires_own_comment_does_not_blame_the_developer(self):
+        own = dict(auth_mode="gh", login="octo")
+        gh = FakeGitHub()
+        data = {"findings": [F(body="Why it breaks."), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data, **own)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}                # every comment is crossfire's own
+        res = self.run_round(gh, data, **own)
+        self.assertEqual((res["status"], res["event"], gh.reviews[0]["state"]), ("posted", "NONE", "PENDING"))
+        self.assertFalse([c for c in gh.calls if c[0] == "DELETE"])
+        kept = next(w for w in res["warnings"] if "stays as it is" in w)
+        self.assertIn("it has 2 comments and GitHub's list of them has 1", kept)
+        self.assertNotIn(ppr.NOT_OWN, kept)
+        # The next round cannot delete it either, and gives the same reason.
+        res = self.run_round(gh, data, k=2, **own)
+        self.assertTrue(any("still on the PR" in w and "GitHub's list of them has 1" in w for w in res["warnings"]))
+        gh.hidden = set()
+        self.run_round(gh, data, k=3, **own)                            # the whole list: all of it is crossfire's
+        self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED"])
+
+    def test_threads_that_cannot_be_read_after_the_publish_give_a_warning(self):
+        gh = FakeGitHub()
+        data = {"findings": [F(body="Why it breaks."), F("S2", "P2", line=22)]}
+        self.interrupted(gh, data)
+        gh.hidden = {gh.reviews[0]["comments"][0]["id"]}
+        real, state = gh._graphql, {"published": False}
+
+        def read(q, v):
+            if "reviewThreads" in q and gh.reviews[0]["state"] != "PENDING":
+                return {"errors": [{"message": "Something went wrong"}]}
+            return real(q, v)
+
+        with mock.patch.object(gh, "_graphql", side_effect=read):
+            res = self.run_round(gh, data)
+        self.assertEqual((res["event"], gh.reviews[0]["state"]), ("COMMENT", "COMMENTED"))
+        # The comment is public, but the result cannot show its thread: it says so and says what to do.
+        self.assertEqual([(f["url"] is None, f["inline"]) for f in res["findings"]], [(True, False), (False, True)])
+        said = [w for w in res["warnings"] if "could not be read after it was published" in w]
+        self.assertEqual(len(said), 1)
+        self.assertIn("no link for S1", said[0])
+        self.assertIn("crossfire status", said[0])
+        # With no finding in doubt there is no such request and no warning.
+        gh = FakeGitHub()
+        res = self.run_round(gh, data)
+        self.assertFalse([w for w in res["warnings"] if "could not be read" in w])
+
+    def test_a_comment_without_a_link_gets_one_from_its_id(self):
+        gh = FakeGitHub()
+        data = {"findings": [F()]}
+        self.interrupted(gh, data)
+        comment = gh.reviews[0]["comments"][0]
+        del comment["html_url"]
+        res = self.run_round(gh, data)
+        found = res["findings"][0]
+        self.assertEqual((res["event"], found["inline"]), ("COMMENT", True))
+        self.assertEqual(found["url"], f"https://gh/pr/1#discussion_r{comment['id']}")
+        self.assertNotIn("outside the diff", gh.reviews[0]["body"])
+
+    def test_a_card_that_is_too_long_keeps_what_fits_of_the_details(self):
+        gh = FakeGitHub()
+        gh.refuse_inline = True
+        gh.comment_limit = 65536
+        long = "\n".join(["```"] + [f"line {i} of a long text" for i in range(4000)] + ["```"])
+        res = self.run_round(gh, {"findings": [F(body="A short one."), F("S2", "P2", line=22, body=long)]})
+        self.assertTrue(any("too long for one comment" in w for w in res["warnings"]))
+        body = gh.issue_comments[-1]["body"]
+        self.assertTrue(60_000 < len(body) <= ppr.COMMENT_LIMIT, len(body))
+        self.assertIn("A short one.", body)                             # the short text stays whole
+        self.assertIn("line 2000 of a long text", body)
+        self.assertNotIn("line 3999 of a long text", body)
+        self.assertIn("  ```\n\n  … (cut here: the card was too long)\n\n  </details>", body)
+        self.assertEqual(ppr.parse_open(body), {"S1": "P1", "S2": "P2"})
+
+    def test_a_card_that_github_calls_too_long_is_posted_without_details(self):
+        gh = FakeGitHub()
+        gh.refuse_inline = True
+        gh.comment_limit = 1200
+        res = self.run_round(gh, {"findings": [F(body="long " * 400)]})
+        self.assertEqual(res["status"], "posted")
+        self.assertTrue(any("card refused" in w for w in res["warnings"]))
+        body = gh.issue_comments[-1]["body"]
+        self.assertIn("· S1 · inline comment refused · details left out (the card was too long)", body)
+        self.assertNotIn("long long", body)
+        self.assertEqual(ppr.parse_open(body), {"S1": "P1"})
+        gh.comment_limit = 10                                           # no shorter card exists: the error stays
+        with self.assertRaises(ppr.ApiError):
+            self.run_round(gh, {"findings": [F(body="long " * 400)]}, k=2)
+        # Another refusal is not a matter of length: the card is not posted in a shorter form.
+        gh.comment_limit, gh.refuse_comment = None, "Validation Failed (was submitted too quickly)"
+        tries = len(gh.posts("/issues/1/comments"))
+        with self.assertRaisesRegex(ppr.ApiError, "too quickly"):
+            self.run_round(gh, {"findings": [F(body="long " * 400)]}, k=2)
+        self.assertEqual((len(gh.posts("/issues/1/comments")) - tries, len(gh.issue_comments)), (1, 1))
 
     def test_approve_only_at_5(self):
         for sevs, event in ((["P2"], "COMMENT"), ([], "APPROVE"), (["P1"], "COMMENT"),
@@ -1356,7 +1728,11 @@ class TestLoop(Base):
         self.assertFalse(self.due(cards[:4])["due"])
         r = self.due(cards[:5])
         self.assertEqual((r["due"], r["after_round"]), (True, 5))
-        self.assertIn("P2 loop: rounds 4, 5 were due to confirm fixes", r["reasons"][0])
+        self.assertIn("P2 loop: rounds 4, 5 were due to confirm fixes, and each left a finding open", r["reasons"][0])
+        # A fix that two confirmations in a row did not confirm brings nothing new, and it counts the same.
+        stuck = trail((1, 1, 3, 4), (2, 0, 2, 0), (3, 0, 1, 0), (4, 0, 1, 0))
+        self.assertFalse(self.due(stuck[:3])["due"])
+        self.assertEqual(self.due(stuck)["after_round"], 4)
         # A round number that was refused (round 3 here) leaves no card: the count does not need it.
         cards = trail((1, 4, 12, 16), (2, 0, 8, 7), (4, 0, 4, 4), (5, 0, 2, 1))
         self.assertEqual(self.due(cards)["after_round"], 5)
@@ -1366,7 +1742,7 @@ class TestLoop(Base):
         cards = trail((1, 1, 10, 11), (2, 2, 6, 6), (3, 1, 5, 4), (4, 3, 1, 4), (5, 4, 2, 5))
         self.assertFalse(self.due(cards[:2])["due"])
         r = self.due(cards[:3])
-        self.assertEqual((r["due"], r["after_round"], r["limit_reached"]), (True, 3, False))
+        self.assertEqual((r["due"], r["after_round"]), (True, 3))
         self.assertIn("not converging: 1 P0/P1 open after round 3, 1 after round 1", r["reasons"])
         self.assertEqual(ppr.loop_state(cards, [], self.LIMITS)["trend"],
                          "P0/P1 per round: r1 1, r2 2, r3 1, r4 3, r5 4")
@@ -1379,29 +1755,38 @@ class TestLoop(Base):
         # A P0/P1 found after a round without one is a new start, not three rounds without progress.
         self.assertFalse(self.due(trail((1, 1, 0, 1), (2, 0, 2, 2), (3, 1, 0, 1)))["due"])
 
-    def test_a_rethink_starts_the_counts_again_and_the_third_stops(self):
+    def test_a_rethink_starts_the_counts_again_and_no_number_of_rethinks_ends_the_loop(self):
         cards = trail((1, 1, 0, 1), (2, 1, 0, 1), (3, 1, 0, 1), (4, 1, 0, 1), (5, 1, 0, 1), (6, 1, 0, 1))
         self.assertFalse(self.due(cards[:3], rethinks=[3])["due"])
         self.assertFalse(self.due(cards[:5], rethinks=[3])["due"])      # rounds 4 and 5: two rounds only
         r = self.due(cards, rethinks=[3])
-        self.assertEqual((r["due"], r["after_round"], r["limit_reached"]), (True, 6, False))
-        more = cards + trail((7, 1, 0, 1), (8, 1, 0, 1), (9, 1, 0, 1))[0:3]
-        r = self.due(more, rethinks=[3, 6])
-        self.assertEqual((r["due"], r["limit_reached"]), (True, True))
-        text = ppr.rethink_text(ppr.loop_state(more, [{"after_round": 3}, {"after_round": 6}], self.LIMITS))
-        self.assertIn("2 rethinks already ran on this change: say so in the strategists' brief. They must end", text)
-        self.assertNotIn("user", text)
+        self.assertEqual((r["due"], r["after_round"]), (True, 6))
+        first = ppr.rethink_text(ppr.loop_state(cards, [{"after_round": 3}], self.LIMITS))
+        # A rethink that is due after earlier ones is due in the same way. Nothing asks for an end of the
+        # review, also when the config still has the limit that did so.
+        more = cards + trail((7, 1, 0, 1), (8, 1, 0, 1), (9, 1, 0, 1))
+        for limits in (self.LIMITS, {**self.LIMITS, "rethinks": 1}):
+            state = ppr.loop_state(more, [{"after_round": 3}, {"after_round": 6}], limits)
+            self.assertEqual(sorted(state["rethink"]), ["after_round", "due", "reasons"])
+            self.assertEqual((state["rethink"]["due"], state["rethink"]["after_round"]), (True, 9))
+            text = ppr.rethink_text(state)
+            self.assertEqual(text.replace("round 9", "round 6").replace("round 7", "round 4"), first)
+            # The text says who decides what: the strategists how the review goes on, the user its end.
+            self.assertIn("their verdict (continue, change-approach), or the user's decision if they advise to end"
+                          " the review", text)
+            self.assertNotIn("must end", text)
+            self.assertNotIn("already ran", text)
 
     def test_unreadable_old_card_uses_its_score(self):
         old = {"round": 1, "sha": SHA, "score": 2, "open": {}, "created_at": "t1"}
         self.assertEqual(ppr.loop_state([old], [], self.LIMITS)["rounds"][0]["p0p1"], 2)
 
-    def rethink(self, gh, after=3, verdict="change-approach", **kw):
+    def rethink(self, gh, after=3, verdict="change-approach", by="Model S (xhigh)", **kw):
         inp = self.write("rethink.json", {"verdict": verdict, "diagnosis": "One weakness keeps coming back.",
                                           "plan": "Ask on a tie; delete the stacked rules.",
                                           "stop_rule": "One review, one fix round, one confirmation.", **kw})
         args = argparse.Namespace(repo="o/r", pr=1, branch=None, after_round=after, head=SHA,
-                                  by="Model S (xhigh)", input=inp, repo_dir=".")
+                                  by=by, input=inp, repo_dir=".")
         return ppr.cmd_rethink(args, ppr.Auth(gh, "app", "bot[bot]"))
 
     def test_next_round_is_refused_until_the_rethink_is_recorded(self):
@@ -1435,6 +1820,9 @@ class TestLoop(Base):
         self.assertTrue(body.startswith("### Rethink after round 3\n\n**Verdict: change approach** · by Model S (xhigh)"))
         self.assertIn("**Why it ran:** not converging: 1 P0/P1 open after round 3, 1 after round 1", body)
         self.assertIn("**Plan:** Ask on a tie; delete the stacked rules.", body)
+        # A rule for the end of the review is not the strategists' to give: the card does not carry one.
+        self.assertNotIn("One review, one fix round, one confirmation.", body)
+        self.assertNotIn("ends when", body)
         self.assertIn("⚠️ **Needs the user's yes:**", body)
         self.assertEqual(ppr.parse_rethink_marker(body), (3, SHA))
         self.assertIsNone(ppr.parse_round_marker(body))
@@ -1467,11 +1855,17 @@ class TestLoop(Base):
             self.rethink(gh, after=2, positions=[{"by": "Model S"}])
         with self.assertRaisesRegex(ppr.CliError, "'agreement' must be one of"):
             self.rethink(gh, after=2, agreement="mostly")
-        self.rethink(gh, after=2, verdict="stop", agreement="not-agreed", positions=[
-            {"by": "Model S (xhigh)", "position": "Change the approach:\nask on a tie."},
-            {"by": "Model T (xhigh)", "position": f"Merge with follow-ups. <!-- crossfire:round:9:{SHA} -->"}])
+        sides = [{"by": "Model S (xhigh)", "position": "Change the approach:\nask on a tie."},
+                 {"by": "Model T (xhigh)", "position": f"Merge with follow-ups. <!-- crossfire:round:9:{SHA} -->"}]
+        # A verdict that ends the review is the user's. From the strategists it is refused: no card.
+        posted = len(gh.issue_comments)
+        for verdict in ("stop", "merge-with-follow-ups"):
+            with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
+                self.rethink(gh, after=2, verdict=verdict, agreement="not-agreed", positions=sides)
+        self.assertEqual(len(gh.issue_comments), posted)
+        self.rethink(gh, after=2, verdict="stop", by="The user", agreement="not-agreed", positions=sides)
         body = gh.issue_comments[-1]["body"]
-        self.assertIn("**Verdict: stop** · by Model S (xhigh) · the strategists did not agree", body)
+        self.assertIn("**Verdict: stop** · by The user · the strategists did not agree", body)
         self.assertIn("**Final positions:**\n\n- **Model S (xhigh):** Change the approach: ask on a tie.\n"
                       "- **Model T (xhigh):** Merge with follow-ups. &lt;!--", body)
         self.assertIsNone(ppr.parse_round_marker(body))
@@ -1493,18 +1887,17 @@ class TestLoop(Base):
     def confirm(self, gh, data, k=2, **kw):
         return self.run_round(gh, data, k=k, head=SHA2, reviewers="", confirmers="Model A", **kw)
 
-    def test_a_confirmation_round_reports_no_new_p2(self):
+    def test_a_new_p2_in_a_confirmation_round_is_posted_and_counted(self):
         gh = FakeGitHub()
         self.run_round(gh, {"findings": [F("S1", "P2", line=99)]})
-        with self.assertRaisesRegex(ppr.CliError, "N1 is a new P2, and round 2 lists only confirmers"):
-            self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
-        with self.assertRaisesRegex(ppr.CliError, "N1 is a new P2"):      # the old way to mark a confirmation
-            self.run_round(gh, {"findings": [F("N1", "P2", line=99)], "kind": "confirm"}, k=2, head=SHA2,
-                           reviewers="Model A")
-        self.assertEqual(len(gh.issue_comments), 1)
-        # A coverage review in the same round reviewed code: it may report new findings.
-        res = self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]}, coverage="Model B")
-        self.assertEqual(res["status"], "posted")
+        res = self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
+        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("posted", False))
+        # The next confirmation leaves a finding open too: the strategists decide, not a third confirmation.
+        res = self.confirm(gh, {"findings": [F("N1", "P2", line=99)], "resolved": ["S1"]}, k=3)
+        self.assertEqual(res["loop"]["rethink"]["reasons"],
+                         ["P2 loop: rounds 2, 3 were due to confirm fixes, and each left a finding open"])
+        with self.assertRaisesRegex(ppr.CliError, "not posted: a rethink is due after round 3"):
+            self.confirm(gh, {"findings": [], "resolved": ["N1"]}, k=4)
 
     def test_a_blocker_found_in_a_confirmation_round_is_posted(self):
         gh = FakeGitHub()
@@ -1517,15 +1910,6 @@ class TestLoop(Base):
             self.confirm(gh, {"findings": [], "resolved": ["S1", "N1"]}, k=3)
         res = self.run_round(gh, {"findings": [], "resolved": ["S1", "N1"]}, k=3, head=SHA2)
         self.assertEqual(res["event"], "APPROVE")
-
-    def test_only_an_unreadable_last_card_switches_the_new_p2_check_off(self):
-        readable = {"round": 1, "sha": SHA, "score": 4, "open": {"S1": "P2"}, "created_at": "t1"}
-        blank = {"round": 2, "sha": SHA2, "score": 4, "open": {}, "created_at": "t2"}
-        new = [ppr.Finding("N1", "P2", "f", 1, "t", "")]
-        ppr.check_round([readable, blank], [], self.LIMITS, k=3, findings=new, confirm_only=True)
-        with self.assertRaisesRegex(ppr.CliError, "N1 is a new P2"):
-            ppr.check_round([{**blank, "round": 1}, {**readable, "round": 2}], [], self.LIMITS, k=3,
-                            findings=new, confirm_only=True)
 
     def test_a_quoted_rethink_marker_is_not_a_rethink(self):
         gh = FakeGitHub()
@@ -1666,13 +2050,14 @@ class TestLocalLoop(Base):
         with self.assertRaisesRegex(ppr.CliError, "a rethink is due after round 3"):
             self.record(4, [F("S4")])
         inp = self.write("rethink.json", {"verdict": "continue", "diagnosis": "Three real bugs.", "plan": "Go on.",
-                                          "agreement": "agreed"})
+                                          "stop_rule": "Stop after one more round.", "agreement": "agreed"})
         res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
                                                  by="Model S (xhigh), Model T (xhigh)", input=inp, repo_dir="."))
         self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
         rec = json.loads((self.records / "r-feat-x.json").read_text(encoding="utf-8"))
         self.assertEqual([(r["after_round"], r["verdict"], r["by"], r["agreement"]) for r in rec["rethinks"]],
                          [(3, "continue", "Model S (xhigh), Model T (xhigh)", "agreed")])
+        self.assertNotIn("stop_rule", rec["rethinks"][0])               # no rule for the end of the review is kept
         again = ppr.cmd_rethink(argparse.Namespace(
             repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA, by="Model S (xhigh)", repo_dir=".",
             input=self.write("other.json", {"verdict": "stop", "diagnosis": "No.", "plan": "Stop."})))
@@ -1681,6 +2066,19 @@ class TestLocalLoop(Base):
         same = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
                                                   by="Model S (xhigh), Model T (xhigh)", input=inp, repo_dir="."))
         self.assertEqual((same["status"], same["warnings"]), ("exists", []))             # the same input again
+        # A verdict that ends the review is recorded only as the user's decision. With no strategist,
+        # the input has no agreement and no positions.
+        ends = self.write("ends.json", {"verdict": "merge-with-follow-ups", "diagnosis": "No strategist could run.",
+                                        "plan": "Merge; one issue for each open finding."})
+        with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
+            ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
+                                               by="Model S (xhigh)", input=ends, repo_dir="."))
+        res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
+                                                 by="the user", input=ends, repo_dir="."))
+        self.assertEqual((res["status"], res["verdict"]), ("recorded", "merge-with-follow-ups"))
+        rec = json.loads((self.records / "r-feat-x.json").read_text(encoding="utf-8"))
+        kept = next(r for r in rec["rethinks"] if r["after_round"] == 2)
+        self.assertEqual((kept["by"], "agreement" in kept, "positions" in kept), ("the user", False, False))
         with self.assertRaisesRegex(ppr.CliError, "round 9 is not in the review record of this branch"):
             ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=9, head=SHA,
                                                by="Model S (xhigh)", input=inp, repo_dir="."))
@@ -1688,8 +2086,11 @@ class TestLocalLoop(Base):
         with self.assertRaisesRegex(ppr.CliError, "round 4 left a P0/P1 open, so round 5 is a fix round"):
             self.record(5, [F("S9", "P2")], reviewers="", confirmers="Model A")
         self.record(5, [F("S4", "P2")])
-        with self.assertRaisesRegex(ppr.CliError, "S9 is a new P2"):
-            self.record(6, [F("S4", "P2"), F("S9", "P2")], reviewers="", confirmers="Model A")
+        res = self.record(6, [F("S4", "P2"), F("S9", "P2")], reviewers="", confirmers="Model A")
+        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
+        res = self.record(7, [F("S9", "P2")], reviewers="", confirmers="Model A")
+        self.assertEqual(res["loop"]["rethink"]["reasons"],
+                         ["P2 loop: rounds 6, 7 were due to confirm fixes, and each left a finding open"])
 
     def test_each_round_keeps_the_severities_it_had(self):
         self.record(1, [F("S1", "P1")])
@@ -1732,8 +2133,9 @@ class TestLocalLoop(Base):
 
     def test_strategist_config(self):
         cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]
-        self.assertEqual(([s["name"] for s in cfg["strategists"]], cfg["limits"]["rethinks"],
-                          cfg["limits"]["debate_rounds"]), (["Model S", "Model T"], 2, 3))
+        self.assertEqual(([s["name"] for s in cfg["strategists"]], cfg["limits"]["debate_rounds"]),
+                         (["Model S", "Model T"], 3))
+        self.assertNotIn("rethinks", cfg["limits"])
         ok = {"name": "S", "native": {}}
         for bad, msg in (([{"name": "S"}], "strategists.0. needs at least one runner"),
                          ([{"t3": {}}], "strategists.0. needs a \"name\""),

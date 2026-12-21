@@ -40,8 +40,9 @@ approval you can trust. And the review behind it is stronger:
   chosen by a model.
 - **Loops that end.** Rules stop runaway review loops: fixes of fixes, chasing
   invented inputs, and variants of one weakness. When a loop stops
-  converging, two strong models study it and decide how it ends. You get a
-  plain status card after every round, not a question.
+  converging, two strong models study it and decide how it goes on. A review
+  ends at 5/5, and only you end one below that. You get a plain status card
+  after every round, not a question.
 - **Configurable.** Choose the reviewers, their models, reasoning levels and
   when each one runs, per user or per repo (see [Configure](#configure)).
 - **Open source** (MIT) and **no per-review fee.** It runs on the model
@@ -65,39 +66,71 @@ next step (see [Roadmap](#roadmap)).
    real ones with the most direct change that keeps your requirements, and
    disputes the rest with evidence. A fix may not limit, remove or refuse
    something you asked for unless you agree; reviewers report such a fix as a
-   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark.
+   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A real
+   finding is fixed in this review, also when it is in older code that the
+   change uses, when the fix is large, or when it is only a P2. It becomes a
+   follow-up issue only when you decide so, or when the
+   fix does not belong in the change. With the shipping skill the agent then
+   fixes each follow-up in its own PR, without a new request from you.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
-5. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
-   on the code that changed. When only P2s are left, one confirmation round
-   checks the P2 fixes.
-6. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
+5. **Bounds.** Some problems have no complete answer: the data cannot decide
+   a case, or two requirements cannot both hold. A loop on such a problem
+   never ends, because each fix is wrong for a new case. From round 2 the
+   implementer checks for this before every fix. At a bound it does not write
+   the next rule. It says the bound in plain words, gives everything past it
+   one simple rule on the safe side, removes the code that tried to go past
+   it, writes the bound in the docs and the PR body, and declines the findings
+   past it, with the bound as the reason. A fix that costs much is not a bound.
+   A commit that sets or changes a bound is a design change: every round 1
+   reviewer reviews it in the next round, whatever its size.
+   Reviewers get the known bounds in their brief. They can dispute a bound
+   one time, with a real input. If what you asked for is itself past a
+   bound, the agent builds the part that can be done and tells you at once
+   what cannot be done, and why.
+6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
+   on the code that changed. When only P2s are left, a confirmation round
+   checks the P2 fixes. A finding that is open after it is fixed too: the
+   [`round` command](#round) says which round follows.
+7. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
    refuses to approve until then, so a 5/5 means the whole panel reviewed the
    code that merges.
-7. **Rethink.** The command watches the loop. It can stop converging: three
+8. **Rethink.** The command watches the loop. It can stop converging: three
    rounds in a row do not bring the open P0/P1 count down, confirmation rounds
-   keep finding new things, or a P0/P1 is still open after four rounds. Then
+   keep leaving findings open, or a P0/P1 is still open after four rounds. Then
    the next round is refused until two **strategists** have studied every
-   round and decided: continue, change the approach, merge with follow-ups, or
-   stop. The strategists are your strongest models, from different companies,
+   round and decided how to go on: continue, or change the approach. Their job
+   is a view from outside the loop: where the problem ends, and the smallest
+   change that does what you asked for inside that bound. They do not look
+   for a better rule for the code that loops: at a bound their plan removes the
+   code that tried to go past it. They do not get the implementer's plan. If
+   the loop comes back to a part that a rethink rebuilt, the next rethink
+   moves the bound back: that part is removed, or goes back to what it was,
+   unless a real input needs more.
+   The strategists are your strongest models, from different companies,
    each with a fresh context. There are always two: if one cannot run,
-   another model takes its seat. If they do not agree, each one gets the
+   another model takes its seat. If no model at all can run as a strategist,
+   the agent asks you how to go on. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
    say that they cannot agree. Only the strategists end a debate; no limit
    on exchanges does. The agent
    acts on an agreed verdict and tells you. It asks you only when the
-   strategists cannot agree, when the plan takes away something you asked for,
-   or when a merge would leave a P0/P1 open. If rethinks did not end a loop,
-   the next one must end it: stop, merge with follow-ups, or a change that a
-   measurement shows will end it.
-8. **Done** at 5/5 (the bot approves), or at a rethink's verdict.
+   strategists cannot agree, when the plan takes away something you asked for
+   (at a bound: only when it must choose between two things that you asked
+   for and neither is the safe one),
+   or when the strategists advise to end the review below 5/5. The strategists
+   do not decide when a review ends, and they set no rule for that. No number
+   of rounds or of rethinks ends a review: it goes on until 5/5.
+9. **Done** at 5/5 (the bot approves). Only you end a review below 5/5: you
+   choose to merge with follow-ups, or to stop.
 
 After every round the agent shows you a status card: the goal, the state before
 review, what "done" means, what this round found (new bugs, variants, fixes of
-fixes, invented inputs), the P0/P1 trend, any rethink, and what happens next.
+fixes, invented inputs), the P0/P1 trend, the known bounds, any rethink, and
+what happens next.
 
 ### Severity and score
 
@@ -105,7 +138,7 @@ fixes, invented inputs), the P0/P1 trend, any rethink, and what happens next.
 | --- | --- | --- |
 | <img src="assets/badges/p0.svg" height="18" alt="P0"> | A reachable security hole (a named attacker gains something past a defence the project has), a secret leak, loss or corruption of user data, or a crash. | yes |
 | <img src="assets/badges/p1.svg" height="18" alt="P1"> | A reachable path the change adds or touches where users get a wrong result they rely on. | yes |
-| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test. | no, but approval waits for its fix or a reason |
+| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses (a bug there that the change makes reachable is rated as the change's own). | no, but approval waits for its fix or a reason |
 
 A P0 or P1 needs a real input: one seen in real use, documented, or one an
 attacker would send. A reviewer's invented input caps a finding at P2. The full
@@ -222,7 +255,8 @@ work alone first, and their verdict counts when they agree. If they do not,
 they debate. A rethink always has two strategists: the first two entries that
 can run, with further entries as reserves. If fewer than two can run (also
 with one entry or none), the agent fills the empty seat with the strongest
-other model it can reach, or with a second, separate run of the same model. A
+other model it can reach, or with a second, separate run of the same model.
+If no strategist at all can run, the agent asks you how to go on. A
 strategist is read-only, like a reviewer: its reply is its report, and the
 agent runs any measurement that it cannot run itself.
 
@@ -235,8 +269,7 @@ agent runs any measurement that it cannot run itself.
 | `checkpoint_every` | 4 | Rounds of review and fixes after which a rethink is due if a P0/P1 is still open. There is no hard cap. |
 | `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
-| `confirmation_rounds` | 2 | P2 confirmation rounds before the rest become follow-ups. Also: rounds that may bring new findings after a round with no P0/P1 before a rethink is due. |
-| `rethinks` | 2 | Rethinks on one change after which the next one must end the loop: stop, merge with follow-ups, or a change that a measurement shows will end it. |
+| `confirmation_rounds` | 2 | Rounds after a round with no P0/P1 (P2 confirmation rounds) that may each leave a finding open, a new one or a fix that was not confirmed, before a rethink is due. |
 | `debate_rounds` | 3 | Exchanges in a debate after which the strategists are asked what new evidence the last one brought. No number of exchanges ends a debate: only the strategists do. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
@@ -298,7 +331,10 @@ without asking, except when it truly needs you:
    follow-ups"), green checks, up to date (ship only);
 6. release through the repo's own automation, or propose
    [`templates/release-on-merge.yml`](templates/release-on-merge.yml), which
-   sets the version from the PR title and uses the PR body as release notes.
+   sets the version from the PR title and uses the PR body as release notes;
+7. take each follow-up issue that the review left through the same steps as
+   its own PR, without a new request. The ones that wait for your decision
+   are named in the report.
 
 ## Command reference
 
@@ -369,29 +405,71 @@ base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
 an amended commit), the two versions of the change are compared, so a rebase
 alone counts as zero changed lines. A changed line that moved among the other
-changed lines counts. A block that moved as a whole to another place in the
-file, with no other change, is not seen. When GitHub gives no patch for a
-file, both of its versions count in full. When any comparison lists 300 files
-or more, the list can be cut off and the count is unknown: an unknown count
-is a gap.
+changed lines counts. When GitHub gives no patch for a file, both of its
+versions count in full. When any comparison lists 300 files or more, the list
+can be cut off and the count is unknown: an unknown count is a gap.
+
+**The bound of this count.** After rewritten history the command has only
+GitHub's two diffs, and it compares their added and removed lines in order. A
+block that moved as a whole to another place in its file, with no other change
+in that file, is not seen: the two diffs then have the same lines in the same
+order. The diffs do not say where a block is in a way that stays the same
+across a rebase or a fix: the lines around a block and its line number also
+change when the base branch or a fix changes code near it, so a count that
+uses them is hundreds of lines too high on real rebases. The command does not
+read the versions of the files. For a file that the base branch changed too,
+that needs a replay of the rebase, and after renames and copies GitHub's data
+does not say which file of one version is which file of the other. The lines of
+a block that only moved were reviewed, at another place, and no real case is
+known. The command does not follow a renamed file either: a file that has
+another name in one of the two versions counts every changed line of both
+diffs.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
 `rethink` with `due`, `after_round` and `reasons`. The command refuses a round
-(`crossfire: not posted: …`, nothing is posted) in three cases:
+(`crossfire: not posted: …`, nothing is posted) in two cases:
 
 - a rethink is due after the last round, and no [`rethink`](#rethink) is
   recorded for it;
 - the round lists only `--confirmers`, and the round before it left a P0/P1
-  open. That makes it a fix round, and its reviewers go in `--reviewers`;
-- the round lists only `--confirmers`, and it has a P2 that no earlier round
-  had. A confirmation round checks named fixes. A new P0/P1 is accepted: it
-  goes on the card, and the next round is a fix round.
+  open. That makes it a fix round, and its reviewers go in `--reviewers`.
+
+A confirmation round checks named fixes. A fix that it does not confirm
+stays open, and a new finding that it has all the same goes on the card.
+After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
+the next confirmation round. Each confirmation round that leaves a finding
+open counts toward the rethink: after `confirmation_rounds` such rounds (2
+unless [the config](#configure) says otherwise) the strategists step in.
 
 If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
 with those findings in full on the card, marked "inline comment refused", and
-a warning.
+a warning. The same happens when GitHub refuses to publish the review that
+holds the inline comments: the command deletes that pending review, because
+GitHub accepts no other review from the account while it is there. If the
+deletion fails, the next run deletes it before it posts a review. With your
+own account (the `gh` fallback) a pending review is also where you draft your
+own comments. So there the command publishes or deletes a pending review only
+when all of its text is the command's own, and leaves it as it is otherwise,
+with a warning that says what to do. It reads the review again just before it
+publishes or deletes it: its text, its comments and their number. If GitHub
+does not show the review at that moment, the command leaves it too, and the
+warning says that it was not read. It also leaves a review when GitHub's
+list does not have all of its comments: the warning then gives the two
+numbers, and does not say that you wrote in it. GitHub has
+no request that changes a review only if nobody wrote in it, so what you
+write in the moment after that read is deleted or published with the review. A comment of a pending review is never
+linked from a card, because only its author can read it: the card carries
+that finding in full. GitHub's list of the comments of a pending review can
+leave one out. The card then carries that finding in full too, marked
+"inline comment not found", and does not call it outside the diff. When the
+review is public, the command reads the threads again, and its result has
+the link of each one that GitHub then shows. If that read fails, the result
+has a warning and no such link: `crossfire status` then shows which findings
+have a thread. A card that is too long for one GitHub
+comment (65,536 characters) keeps as much of each finding's details as fits,
+and marks each cut.
 
 The command is idempotent: hidden
 `<!-- crossfire:... -->` markers let it find its own threads and rounds, so a run
@@ -428,26 +506,31 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
   "verdict": "change-approach",
   "diagnosis": "Each fix made the matcher guess more; four of the last five P1s are in fix code.",
   "plan": "Match one clear candidate or ask the user. Delete the tie-break rules added in rounds 2-4.",
-  "stop_rule": "One fix round with the whole panel, then one confirmation round.",
   "narrows": "",
   "agreement": "agreed-after-debate"
 }
 ```
 
-Records the strategists' verdict on a loop: `continue`, `change-approach`,
-`merge-with-follow-ups` or `stop`. `diagnosis` and `plan` are required.
-`agreement` (optional) says how they came to it: `agreed`,
-`agreed-after-debate` or `not-agreed`. With `not-agreed` the verdict is your
-decision, and `"positions": [{"by": "…", "position": "…"}, …]` must give the
-final position of each strategist; the card lists them. It
+Records the verdict of a rethink: `continue`, `change-approach`,
+`merge-with-follow-ups` or `stop`. The strategists decide between the first
+two. The last two end the review below 5/5, so they are your decision: the
+strategists can only advise them, and the command records one of them only
+with `--by "the user"`. With another value it refuses the verdict
+(`crossfire: not recorded: …`) and posts nothing. `diagnosis` and `plan` are
+required.
+`agreement` (optional) says how the strategists came to their position:
+`agreed`, `agreed-after-debate` or `not-agreed`; leave it out when no
+strategist could run. With `not-agreed` the verdict
+is your decision, and `"positions": [{"by": "…", "position": "…"}, …]` must
+give the final position of each strategist; the card lists them. It
 posts a rethink card on the PR (why the rethink ran, the verdict, the
-diagnosis, the plan, how the review ends), adds the rethink to the review
-record, and lets the next round through. The counts that made the rethink due
+diagnosis, the plan), adds the rethink to the review
+record, and lets the next round through. The input has no rule for the end of
+the review: a `stop_rule` in it is not used. The counts that made the rethink due
 start again. A non-empty `narrows` puts a ⚠️ line on the card: the plan takes
-away part of what the user asked for and needs their yes. After `rethinks`
-rethinks on one change, the message for the next due rethink tells the agent
-that the strategists must now end the loop. `--by "the user"` is for a
-`not-agreed` verdict that you decided. The first verdict for a round stays:
+away part of what the user asked for and needs their yes. The number of
+rethinks that already ran on a change changes nothing. `--by "the user"` is
+for a verdict that you decided. The first verdict for a round stays:
 running it again for the same round gives `"status": "exists"` with that
 verdict. If the input is not the one on the card, it is not written to the
 review record either, and the result has a warning. With `--branch` it needs

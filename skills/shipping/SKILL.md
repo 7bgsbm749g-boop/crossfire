@@ -27,6 +27,8 @@ The request grants:
   `--force-with-lease` on this task's branch only.
 - File the PR.
 - Ship only: merge once the gate passes, then release.
+- The same for each follow-up of this task (step 10): its own branch and PR,
+  and for ship its merge and release.
 - The test methods that proof needs, without asking first, including computer
   use, browser automation, simulators, devices, running the app or a dev server,
   and screenshots. This replaces project rules that say to ask before a test
@@ -73,15 +75,45 @@ bypassing a harness approval prompt.
 8. **Ship: merge.** Use the method the repo uses (check allowed methods and
    recent merges). Respect branch protection; never `--admin`. If the repo uses
    a merge queue or auto-merge, stay until GitHub reports the PR merged.
-   **Slip: stop here.** Leave the PR open and unmerged.
+   **Slip: do not merge.** Leave the PR open and unmerged, skip step 9 and
+   go on with step 10.
 9. **Ship: release.** See "Releasing".
-10. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
+10. **Follow-ups.** A follow-up issue that this flow filed is part of the task,
+   not a new request (crossfire, "Fix it"). Keep a list of these issues and
+   take each one through this same flow, from step 2, as its own PR: one PR
+   for each issue, one after the other.
+   - Ship: after the release, from the updated default branch. Merge and
+     release it like this one.
+   - Slip: a PR whose base is this task's branch, or the PR of the follow-up
+     before it when both change the same code. Take it to "ready to merge".
+     Merge and release nothing.
+
+   Start its brief with the issue, the finding's id and its review thread (if
+   it has no thread: the score card that lists it, or else the PR and the
+   reviewed commit that the issue names). In that PR the finding is fixed:
+   the same finding is not moved to a follow-up a second time. If its review
+   cannot end (the user chose to stop, or every fix narrows a requirement),
+   leave that PR open and say so in the report.
+   The review of a follow-up PR can find other real bugs. They are fixed in
+   that PR, like every finding. If that review moves a different finding out
+   (the same three cases, crossfire "Fix it"), file its issue, put it on the
+   list and take it through this flow too. The work ends when the list is
+   empty; crossfire's loop rules limit each PR.
+   Do not start a follow-up that the user said to leave unfixed or to fix
+   later, one whose fix needs the user's decision on a requirement, or one
+   whose fix is outside the permissions above (another repository,
+   production, third-party code). The user's choice to merge with follow-ups
+   is not such a decision: those follow-ups are fixed here.
+11. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
    head, merge commit and release (ship), the proof, crossfire rounds and
    reviewers, **every P0 found** (even if fixed, and any action it still needs
-   outside the code), decisions you made, and the follow-up issues. For slip, state that
-   the PR is open, unmerged and ready, or what blocks it.
+   outside the code), decisions you made, each bound that the review set
+   (what cannot be decided or done, what the change does there, and what that
+   costs), and the follow-ups: each issue with
+   its PR and state, and each one that is still open with what it waits for.
+   For slip, state that each PR is open, unmerged and ready, or what blocks it.
 
-Stay active from step 1 to step 10. If you end a turn while checks are pending,
+Stay active from step 1 to step 11. If you end a turn while checks are pending,
 keep the PR watch on so something wakes you.
 
 ## Deciding on crossfire
@@ -169,10 +201,14 @@ Ask only when:
 - you cannot prove the change;
 - the gate cannot pass and you cannot fix that yourself;
 - crossfire asks: a disputed P0, a disputed P1 after two replies, strategists
-  that did not agree after their debate, a fix or a rethink plan that narrows
-  a requirement, or a merge with a P0/P1 open. A loop that
-  does not converge is not a reason to ask: crossfire runs a rethink and acts
-  on its verdict;
+  that did not agree after their debate, strategists that advise to end the
+  review below 5/5, or a fix or a rethink plan that narrows a requirement. A
+  loop that does not converge is not a reason to ask, and not a reason to
+  stop: crossfire checks the bounds of the problem, runs a rethink, and the
+  review goes on. When the user's request is past a bound and one side is
+  clearly the safe one, crossfire builds the part that can be done and tells
+  the user. It asks about a bound only when the user must choose between two
+  of their own requirements;
 - the user said "no crossfire" but the change needs review and they gave no
   compelling reason (see "Deciding on crossfire");
 - the next step is outside the permissions above;
