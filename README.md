@@ -104,10 +104,13 @@ next step (see [Roadmap](#roadmap)).
    the next round is refused until two **strategists** have studied every
    round and decided how to go on: continue, or change the approach. Their job
    is a view from outside the loop: where the problem ends, and the smallest
-   change that does what you asked for inside that bound. They do not look
-   for a better rule for the code that loops: at a bound their plan removes the
+   change that does what you asked for inside that bound. If reviewers only
+   prefer a different design, the strategists can keep the code as it is.
+   The agent records why the current choice works and runs the next required
+   round. Reopening that choice needs new evidence of a bug or an unmet
+   requirement. At a bound the strategists' plan removes the
    code that tried to go past it. They do not get the implementer's plan. If
-   the loop comes back to a part that a rethink rebuilt, the next rethink
+   the same problem at a bound returns after a rethink, the next rethink
    moves the bound back: that part is removed, or goes back to what it was,
    unless a real input needs more.
    The strategists are your strongest models, from different companies,
@@ -116,8 +119,10 @@ next step (see [Roadmap](#roadmap)).
    the agent asks you how to go on. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
    say that they cannot agree. Only the strategists end a debate; no limit
-   on exchanges does. The agent
-   acts on an agreed verdict and tells you. It asks you only when the
+   on exchanges does. Even if the strategists agree, the agent asks you
+   before acting if a P0 is disputed or a P1 stays disputed after two
+   replies. A dispute about a bound goes to a rethink first.
+   Otherwise the agent acts on an agreed verdict and tells you. It asks you when the
    strategists cannot agree, when the plan takes away something you asked for
    (at a bound: only when it must choose between two things that you asked
    for and neither is the safe one),
