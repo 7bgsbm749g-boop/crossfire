@@ -503,6 +503,9 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
 
 RETHINK_VERDICTS = {"continue": "continue", "change-approach": "change approach",
                     "merge-with-follow-ups": "merge with follow-ups", "stop": "stop"}
+# The verdicts that end a review below 5/5. Only the user gives one.
+END_VERDICTS = ("merge-with-follow-ups", "stop")
+THE_USER = "the user"
 # How the strategists of one rethink came to its verdict.
 AGREEMENTS = {"agreed": "the strategists agreed", "agreed-after-debate": "the strategists agreed after a debate",
               "not-agreed": "the strategists did not agree"}
@@ -1194,7 +1197,8 @@ def rethink_text(state: dict) -> str:
     r = state["rethink"]
     text = f"a rethink is due after round {r['after_round']} ({'; '.join(r['reasons'])})"
     return (text + ". Start no fix and no review. Run the strategists (the skill's \"Rethink\"), then record"
-            " their verdict with `crossfire rethink`.")
+            " with `crossfire rethink` how the review goes on: their verdict (continue, change-approach), or"
+            " the user's decision if they advise to end the review.")
 
 
 def check_round(earlier: list[dict], rethinks: list[dict], limits: dict, *, k: int, confirm_only: bool) -> None:
@@ -1360,8 +1364,8 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     author added, removed, changed or moved. A line that only one of the trees has counts, whatever
     the pairs are, so files are paired in more than one way and the lowest count is used. A line that
     only changed place counts or not with the pairs, so one pair is made before all others: a file
-    that the lists know as one file and that is almost the same in both trees (see there). A file
-    with the same content under another name counts no line. A file that cannot be read or compared
+    that is almost the same in both trees, at the same path or as the lists know it (see there). A
+    file with the same content under another name counts no line. A file that cannot be read or compared
     within the limits counts every line of both diffs. None: a file cannot be followed from the old
     base to the new one. `texts` keeps the file versions that were read, by blob id."""
     texts = {} if texts is None else texts
@@ -1460,7 +1464,13 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     # keep both: the old version's file is there, and the other one is `displaced`. `now`: the new
     # head. A file that the new version does not list is as the new base has it. A file that the old
     # version removed is gone after a rebase alone, but not the lines that the base branch added to it:
-    # the replay keeps them, so they count when the new version does not have them.
+    # the replay keeps them (`gone`), so they count when the new version does not have them in that file.
+    # When the old version renames a file and also adds a file with the same content, GitHub's list
+    # names one of the two as the renamed file, and a rebase can give the changes of the base branch
+    # to either of them: these files are `twin`.
+    head_ids = {key: blob(a, head_path(o)).get("oid") for key, o in olds.items()}
+    twins = ({head_ids[key] for key, o in olds.items() if key[0] == "=" and head_path(o) not in (None, base_path(o))}
+             & {head_ids[key] for key in olds if key[0] == "+"}) - {None}
     was: list[dict] = []
     now: list[dict] = []
     displaced: set[tuple[str, str]] = set()
@@ -1473,6 +1483,7 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
             plain = (base_a.get("oid") == onto.get("oid") if key[0] == "=" else
                      not onto or onto["oid"] == head_a.get("oid"))
             was.append({"path": p, "key": key, "blob": head_a if plain else None, "parts": [base_a, head_a, onto],
+                        "twin": head_a.get("oid") in twins and (key[0] == "+" or head_path(o) != base_path(o)),
                         "ok": bool(head_a) and o.get("sha") == head_a["oid"] and (key[0] == "+" or bool(base_a))})
             if there and key[1] != p and ("=", p) not in olds:
                 displaced.add(("=", p))
@@ -1514,16 +1525,23 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
                 ns[:] = [f for f in ns if f is not n]
                 out.append((r, n))
 
+    def itself(rule):
+        """`rule` for the files that can be held as one pair with themselves (see below): not the lines
+        that stay from a removed file, and not a twin."""
+        return lambda f: None if f.get("gone") or f.get("twin") else rule(f)
+
     # The same file at the same path is no change. If the rest is the same files at other paths, the
-    # author only renamed files: no line, and no file is read. That is not so while a file that the
-    # lists know as one file differs in the two trees: the author can have changed that file (see below).
+    # author only renamed files: no line, and no file is read. That is not so while a path has another
+    # file in the two trees, or a file that the lists know as one file differs in them: the author can
+    # have changed that file (see below).
     same: list[tuple[dict, dict]] = []
     pair_up(was, now, lambda f: same_blob(f) and (f["path"], same_blob(f)), same)
     rs, ns = list(was), list(now)
     pair_up(rs, ns, same_blob, [])
-    listed: list[tuple[dict, dict]] = []
-    pair_up(list(was), list(now), known_as, listed)
-    if not rs and not ns and all(same_blob(r) and same_blob(r) == same_blob(n) for r, n in listed):
+    firm: list[tuple[dict, dict]] = []
+    for rule in (lambda f: f["path"], known_as):
+        pair_up(list(was), list(now), itself(rule), firm)
+    if not rs and not ns and all(same_blob(r) and same_blob(r) == same_blob(n) for r, n in firm):
         return 0
 
     # The other files are read, within the limits: first those that have no file with the same content
@@ -1610,8 +1628,13 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     # Each order of the four gives a way to pair the files, one to one. Each way is a set of changes
     # that makes the new head from the rebase alone, so the author did not change more than the
     # smallest of them.
-    rules = {"content": [same_blob, lambda f: f.get("text")],
-             "path": [lambda f: f["path"]],
+    def a_file(rule):
+        return lambda f: None if f.get("gone") else rule(f)
+
+    # The lines that stay from a removed file pair only by their key: with the file that the lists
+    # know as that file, when the new version has it again. In any other file they are added lines.
+    rules = {"content": [a_file(same_blob), a_file(lambda f: f.get("text"))],
+             "path": [a_file(lambda f: f["path"])],
              "key": [known_as]}
 
     bags: dict[int, collections.Counter] = {}
@@ -1628,7 +1651,7 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     def by_shared_lines(rs: list[dict], ns: list[dict], out: list[tuple[dict, dict]]) -> None:
         """Pairs files that have at least half of the lines of the larger one in common: first the two
         with the fewest lines that are not in both."""
-        rs_, ns_ = ([f for f in fs if f["lines"]] for fs in (rs, ns))
+        rs_, ns_ = ([f for f in fs if f["lines"] and not f.get("gone")] for fs in (rs, ns))
         if len(rs_) * len(ns_) > SIMILAR_PAIR_LIMIT:
             return
         close = []
@@ -1644,23 +1667,24 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
                 ns[:] = [f for f in ns if f is not n]
                 out.append((r, n))
 
-    # A file that the lists know as one file in both trees stays one pair when its two versions have
-    # at least half of the lines of the smaller one in common, or when one of them was not read: at
-    # the same path or under a new name. Another file can have the same text as one of the two:
-    # files exchanged their paths or their names. With files that are almost the same, that gives the
-    # same two trees as a block that moved in each of them. The data cannot say which it was, and a
-    # count that is too low lets a reviewer miss a review. So the file is compared with itself: the
-    # higher count. The lines that stay from a file that the old version removed are no file of the
-    # old version: they have no such pair.
-    held: list[tuple[dict, dict]] = []
-    pair_up(was, now, lambda f: None if f.get("gone") else known_as(f), held)
-    for r, n in held:
-        if (r["lines"] is None or n["lines"] is None
-                or 2 * in_common(r, n) >= min(len(r["lines"]), len(n["lines"]))):
-            same.append((r, n))
-        else:
-            was.append(r)
-            now.append(n)
+    # A file stays one pair with itself when its two versions have at least half of the lines of the
+    # smaller one in common, or when one of them was not read. Itself is the file at the same path in
+    # both trees, as for Git, and then the file that the lists know as one file under a new name.
+    # Another file can have the same text as one of the two: files exchanged their paths or their
+    # names. With files that are almost the same, that gives the same two trees as a block that moved
+    # in each of them. The data cannot say which it was, and a count that is too low lets a reviewer
+    # miss a review. So the file is compared with itself: the higher count. That is not so for twins:
+    # which of them has the changes of the base branch after a rebase alone is not known.
+    for rule in (lambda f: f["path"], known_as):
+        held: list[tuple[dict, dict]] = []
+        pair_up(was, now, itself(rule), held)
+        for r, n in held:
+            if (r["lines"] is None or n["lines"] is None
+                    or 2 * in_common(r, n) >= min(len(r["lines"]), len(n["lines"]))):
+                same.append((r, n))
+            else:
+                was.append(r)
+                now.append(n)
 
     best: int | None = None
     for order in itertools.permutations(["content", "path", "key", "lines"]):
@@ -2240,8 +2264,9 @@ def local_rounds(args: argparse.Namespace, owner: str, repo: str, branch: str) -
 
 
 def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
-    """Record the strategists' verdict on a review loop. It ends the wait that a due rethink puts on the
-    next round, and the counts that made it due start again."""
+    """Record how a review loop goes on after a rethink: the strategists' verdict, or the user's decision.
+    It ends the wait that a due rethink puts on the next round, and the counts that made it due start
+    again."""
     owner, repo = split_repo(args.repo)
     if (args.pr is None) == (args.branch is None):
         raise CliError("give exactly one of --pr and --branch")
@@ -2291,12 +2316,22 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     res: dict[str, Any] = {"status": "recorded", "after_round": args.after_round, "verdict": data["verdict"],
                            "warnings": warnings}
 
+    def new_verdict() -> None:
+        """A verdict that is not recorded yet for this round. One that ends the review is the user's."""
+        if data["verdict"] in END_VERDICTS and by.lower() != THE_USER:
+            raise CliError(f"not recorded: only the user ends a review below 5/5. \"{data['verdict']}\" from the"
+                           " strategists is advice: start no fix, ask the user, and record the user's decision with"
+                           f" --by \"{THE_USER}\" (the strategists' sides go in 'positions').")
+
     if args.branch is not None:
         # A local review keeps its rounds and rethinks only in the review record.
         if not cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"].get("record_dir"):
             raise CliError("the config sets no record_dir, and a local review keeps its rethinks only there")
-        if not any(c["round"] == args.after_round for c in local_rounds(args, owner, repo, args.branch)[0]):
+        local_cards, local_rethinks = local_rounds(args, owner, repo, args.branch)
+        if not any(c["round"] == args.after_round for c in local_cards):
             raise CliError(f"round {args.after_round} is not in the review record of this branch")
+        if not any(r["after_round"] == args.after_round for r in local_rethinks):
+            new_verdict()
     else:
         auth = auth or resolve_auth(owner, repo)
         gh = auth.client
@@ -2327,6 +2362,7 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
                                 f" {done.get('verdict')}; this input differs from that card and was not recorded")
                 return res
         else:
+            new_verdict()
             comment = gh.request("POST", f"{base}/issues/{args.pr}/comments", {"body": body})
             res.update({"status": "posted", "auth": auth.mode, "comment_url": comment.get("html_url")})
             rethinks.append({"after_round": args.after_round})
@@ -2937,7 +2973,8 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--confirmers", default="")
     rc.add_argument("--coverage", default="")
 
-    rt = sub.add_parser("rethink", help="record the strategists' verdict on a loop that stopped converging")
+    rt = sub.add_parser("rethink", help="record how a loop that stopped converging goes on: the strategists'"
+                                         " verdict, or the user's decision")
     rt.add_argument("--repo", required=True)
     rt.add_argument("--pr", type=int)
     rt.add_argument("--branch")

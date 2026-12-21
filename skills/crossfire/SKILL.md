@@ -265,10 +265,12 @@ ends ("How a review ends" below).
   report. A follow-up with no issue is lost after the merge.
   **A follow-up is still your work.** When this change is done, fix each
   follow-up yourself in its own change, without a new request, if you have
-  the permission (the shipping skill gives it, and the steps). Two kinds wait
-  for the user: a follow-up that the user chose, and one whose fix needs the
-  user's decision on a requirement. If you may not start new work (crossfire
-  ran alone), put the follow-ups first in the report.
+  the permission (the shipping skill gives it, and the steps). That is also so
+  when the user chose to merge with follow-ups: that choice moves the fixes
+  after the merge, and they stay yours. Two kinds wait for the user: a finding
+  that the user said to leave unfixed or to fix later, and one whose fix needs
+  the user's decision on a requirement. If you may not start new work
+  (crossfire ran alone), put the follow-ups first in the report.
 - Prefer deleting code that review rounds added over a new lock, cache, helper,
   option or flag. Never delete or narrow a requirement to end a finding. Do not
   agree just to end the loop. If review grew the diff, cut first.
@@ -307,7 +309,8 @@ Say on the card (in `--by`) and to the user which strategist was replaced, by
 which, and why. If no strategist at all can run, do not decide alone: start no
 fix, and ask the user ("Asking the user"): the options are to go on with your
 plan, to merge with follow-ups, and to stop. Record the answer as the rethink
-("Record it", `--by "the user"`).
+("Record it", `--by "the user"`): say in `diagnosis` that no strategist could
+run, and leave out `agreement` and `positions`.
 
 **Material.** The strategists read the loop's evidence folder (step 3): every
 round's raw reviewer replies, briefs and ledgers, and every test or probe you
@@ -425,7 +428,8 @@ once; they decide.
   below 5/5. That is the user's decision, never theirs and never yours. Ask
   ("Asking the user") with their advice and their reasons in two or three
   lines. The options are to go on with the strategists' plan, to merge with
-  follow-ups (each open finding gets an issue, "Fix it"), and to stop. Do not
+  follow-ups (each open finding gets an issue, and you fix each one after the
+  merge in its own change, with no new request: "Fix it"), and to stop. Do not
   start a fix while you wait. Record the user's decision as the rethink
   ("Record it"). With no answer, the change stays as it is, unmerged, and you
   report (step 6).
@@ -436,11 +440,14 @@ agree on, and the evidence that would settle the rest. The options are each
 strategist's plan, and to stop. Do not start a fix while you wait.
 
 **Record it.** Write the verdict JSON to a file, with `"agreement"`: `agreed`,
-`agreed-after-debate` or `not-agreed`. When the user decided (the strategists
-did not agree, they advised to end the review below 5/5, or none could run),
-the verdict is the user's decision, and `"positions": [{"by": "<model
-(effort)>", "position": "<its final verdict and plan, one line>"}, ...]` gives
-each strategist's side. Then run
+`agreed-after-debate` or `not-agreed` (no `agreement` when no strategist could
+run). When the user decided (the strategists did not agree, they advised to
+end the review below 5/5, or none could run), the verdict is the user's
+decision, and `"positions": [{"by": "<model (effort)>", "position": "<its
+final verdict and plan, one line>"}, ...]` gives the side of each strategist
+that ran. The command records `merge-with-follow-ups` or `stop` only with
+`--by "the user"`: from the strategists it is advice, and the command refuses
+it. Then run
 `crossfire rethink --repo OWNER/REPO --pr N --after-round K --head <sha> --by
 "<the strategists with their effort>" --input <file>` (`--by "the user"` only
 when the user decided; local mode: `--branch <branch>` in place of `--pr N`). It
@@ -519,8 +526,9 @@ Each option:
 - The description says, in this order: what you will change; what review runs
   and what it checks; the score and approval the merge will have (5/5 with the
   bot's approval, or a lower score with findings open); which findings stay
-  open and why (each one needs a reason from "Fix it", and gets an issue);
-  and the release, if shipping.
+  open and why (each one needs a reason from "Fix it", and gets an issue), and
+  that you fix each of them after the merge in its own change, with no new
+  request; and the release, if shipping.
 - Put your recommendation first and mark it. Say why in the question, in one
   line.
 
@@ -564,7 +572,8 @@ Which way do you want to finish?
 > Merge now at 3/5, all three as issues (Recommended)
   No more changes. I file an issue for each. The PR merges without the bot's
   approval, with F52 (P1) open: users who rerun setup with other letter case
-  must unlock again.
+  must unlock again. After the merge I fix each issue in its own PR, without
+  a new request from you.
 > Fix all three in fix round 7, merge if it ends at 5/5
   Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
   reviews the changed code; it can report new findings. If the round ends at
@@ -1004,7 +1013,8 @@ decide. Stopped: the user chose to stop, or a question about the end of the
 review got no answer. The change stays unmerged; report the state, each
 rethink and the options. Merge with follow-ups: the user chose it. File an
 issue for each open finding and link the issues in the report and in the PR
-body. They stay your work ("Fix it"). Nothing else ends a review below 5/5
+body. They stay your work: after the merge you fix each one in its own change,
+with no new request ("Fix it"). Nothing else ends a review below 5/5
 ("How a review ends").
 
 In local mode, do not push unless the user or the shipping skill asked.

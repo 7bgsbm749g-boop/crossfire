@@ -99,9 +99,11 @@ bypassing a harness approval prompt.
    (the same three cases, crossfire "Fix it"), file its issue, put it on the
    list and take it through this flow too. The work ends when the list is
    empty; crossfire's loop rules limit each PR.
-   Do not start a follow-up that the user chose to leave, one whose fix needs
-   the user's decision on a requirement, or one whose fix is outside the
-   permissions above (another repository, production, third-party code).
+   Do not start a follow-up that the user said to leave unfixed or to fix
+   later, one whose fix needs the user's decision on a requirement, or one
+   whose fix is outside the permissions above (another repository,
+   production, third-party code). The user's choice to merge with follow-ups
+   is not such a decision: those follow-ups are fixed here.
 11. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
    head, merge commit and release (ship), the proof, crossfire rounds and
    reviewers, **every P0 found** (even if fixed, and any action it still needs

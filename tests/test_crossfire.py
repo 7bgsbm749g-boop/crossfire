@@ -1833,19 +1833,22 @@ class TestLoop(Base):
             self.assertEqual((state["rethink"]["due"], state["rethink"]["after_round"]), (True, 9))
             text = ppr.rethink_text(state)
             self.assertEqual(text.replace("round 9", "round 6").replace("round 7", "round 4"), first)
-            for word in ("end", "stop", "merge", "user"):
-                self.assertNotIn(word, text)
+            # The text says who decides what: the strategists how the review goes on, the user its end.
+            self.assertIn("their verdict (continue, change-approach), or the user's decision if they advise to end"
+                          " the review", text)
+            self.assertNotIn("must end", text)
+            self.assertNotIn("already ran", text)
 
     def test_unreadable_old_card_uses_its_score(self):
         old = {"round": 1, "sha": SHA, "score": 2, "open": {}, "created_at": "t1"}
         self.assertEqual(ppr.loop_state([old], [], self.LIMITS)["rounds"][0]["p0p1"], 2)
 
-    def rethink(self, gh, after=3, verdict="change-approach", **kw):
+    def rethink(self, gh, after=3, verdict="change-approach", by="Model S (xhigh)", **kw):
         inp = self.write("rethink.json", {"verdict": verdict, "diagnosis": "One weakness keeps coming back.",
                                           "plan": "Ask on a tie; delete the stacked rules.",
                                           "stop_rule": "One review, one fix round, one confirmation.", **kw})
         args = argparse.Namespace(repo="o/r", pr=1, branch=None, after_round=after, head=SHA,
-                                  by="Model S (xhigh)", input=inp, repo_dir=".")
+                                  by=by, input=inp, repo_dir=".")
         return ppr.cmd_rethink(args, ppr.Auth(gh, "app", "bot[bot]"))
 
     def test_next_round_is_refused_until_the_rethink_is_recorded(self):
@@ -1914,11 +1917,17 @@ class TestLoop(Base):
             self.rethink(gh, after=2, positions=[{"by": "Model S"}])
         with self.assertRaisesRegex(ppr.CliError, "'agreement' must be one of"):
             self.rethink(gh, after=2, agreement="mostly")
-        self.rethink(gh, after=2, verdict="stop", agreement="not-agreed", positions=[
-            {"by": "Model S (xhigh)", "position": "Change the approach:\nask on a tie."},
-            {"by": "Model T (xhigh)", "position": f"Merge with follow-ups. <!-- crossfire:round:9:{SHA} -->"}])
+        sides = [{"by": "Model S (xhigh)", "position": "Change the approach:\nask on a tie."},
+                 {"by": "Model T (xhigh)", "position": f"Merge with follow-ups. <!-- crossfire:round:9:{SHA} -->"}]
+        # A verdict that ends the review is the user's. From the strategists it is refused: no card.
+        posted = len(gh.issue_comments)
+        for verdict in ("stop", "merge-with-follow-ups"):
+            with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
+                self.rethink(gh, after=2, verdict=verdict, agreement="not-agreed", positions=sides)
+        self.assertEqual(len(gh.issue_comments), posted)
+        self.rethink(gh, after=2, verdict="stop", by="The user", agreement="not-agreed", positions=sides)
         body = gh.issue_comments[-1]["body"]
-        self.assertIn("**Verdict: stop** · by Model S (xhigh) · the strategists did not agree", body)
+        self.assertIn("**Verdict: stop** · by The user · the strategists did not agree", body)
         self.assertIn("**Final positions:**\n\n- **Model S (xhigh):** Change the approach: ask on a tie.\n"
                       "- **Model T (xhigh):** Merge with follow-ups. &lt;!--", body)
         self.assertIsNone(ppr.parse_round_marker(body))
@@ -2511,6 +2520,41 @@ class TestRewrittenHistory(Base):
             self.assertEqual(self.count((*old, new_base, {"t": new_base["g"], "g": new_base["g"], "s": "s\n"}), kind),
                              100, kind)
 
+    def test_a_renamed_file_and_its_copy_are_compared_at_their_paths(self):
+        block, one = self.BLOCK, self.BELOW
+
+        def with_block(at):
+            return self.text(one[:at] + block + one[at:])
+
+        # The change renames `source` to `a` and adds `b`: the same file with the block at another place.
+        # The new version has the text of `b` in `a` and the text of `a` in `b`, so GitHub lists `b` as
+        # the renamed file there. A block moved in each file, or the two exchanged their names: the two
+        # paths are in both versions, so each file is compared with the file at its path.
+        a, b = with_block(50), with_block(350)
+        old = ({"source": a, "s": "s\n"}, {"a": a, "b": b, "s": "s\n"}, {"source": a, "s": "s\n"})
+        for kind in self.BASES:
+            listed = ([("source", "a")], [("source", "b")], ())
+            self.assertEqual(self.count((*old, {"a": b, "b": a, "s": "s\n"}), kind, renames=listed), 1000, kind)
+            self.assertEqual(self.count((*old, {"a": b + "one more\n", "b": a, "s": "s\n"}), kind, renames=listed),
+                             1001, kind)
+            # No change by the author.
+            self.assertEqual(self.count((*old, {"a": a, "b": b, "s": "s\n"}), kind,
+                                        renames=([("source", "a")], [("source", "a")], ())), 0, kind)
+
+    def test_the_lines_of_a_removed_file_in_a_new_file_are_added_lines(self):
+        f = [f"l {i}" for i in range(100)]
+        added = [f"new {i}" for i in range(30)]
+        gone = ({"t": self.text(f), "s": "s\n"}, {"s": "s\n"}, {"t": self.text(f[:50] + added + f[50:]), "s": "s\n"})
+        for kind in self.BASES:
+            # The change removes a file, and the base branch adds 30 lines to it. The author keeps the
+            # removal and puts those 30 lines in a new file: 30 lines go with the removed file, and the
+            # new file has 30 lines that no version of the change had.
+            self.assertEqual(self.count((*gone, {"s": "s\n", "u": self.text(added)}), kind), 60, kind)
+            self.assertEqual(self.count((*gone, {"s": "s\n", "u": self.text(added[:29] + ["other"])}), kind), 60, kind)
+            # The author keeps the file with only the lines of the base branch: the removed file is
+            # back, and no line of it is new.
+            self.assertEqual(self.count((*gone, {"s": "s\n", "t": self.text(added)}), kind), 0, kind)
+
     def test_a_file_with_the_name_none_is_not_the_file_of_a_missing_path(self):
         doc = self.text([f"row {i}" for i in range(300)])
         # The base branch took the file that the change adds, with one more line: a rebase alone.
@@ -2705,9 +2749,10 @@ class TestRewrittenHistory(Base):
 
 
 def renames_as_git_finds_them(old, new):
-    """The renames between two trees (path to text) as Git reports them: a removed file and an added
-    file with the same content first, then the two that have most lines in common, if that is at least
-    half of the lines of the larger one."""
+    """The renames between two trees (path to text), close to what Git reports: a removed file and an
+    added file with the same content first, then the two that have most lines in common, if that is at
+    least half of the lines of the larger one. Git measures what two files share in bytes; lines stand
+    in for that here, so the lists of the random checks are like Git's and not always the same."""
     gone, came = [p for p in sorted(old) if p not in new], [p for p in sorted(new) if p not in old]
     close = []
     for s in gone:
@@ -2904,10 +2949,11 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                                                for i in range(ppr.COMPARE_FILE_LIMIT)]
         return count, ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
 
-    def test_the_renames_of_these_tests_are_found_by_the_lines_of_git(self):
+    def test_the_rename_helper_of_these_tests_counts_lines_as_the_command_does(self):
         # The line end of the last line is no line: two files with no line in common are no renamed file.
         self.assertEqual(renames_as_git_finds_them({"f": "one\n"}, {"g": "two\n"}), [])
-        self.assertEqual(renames_as_git_finds_them({"f": "one\ntwo\n"}, {"g": "one\nthree\n"}), [("f", "g")])
+        # Git gives these two as a renamed file (66% the same), and not the two files before them.
+        self.assertEqual(renames_as_git_finds_them({"f": "one\ntwo\nsix\n"}, {"g": "one\ntwo\nten\n"}), [("f", "g")])
         self.assertEqual(renames_as_git_finds_them({"f": "one\n", "h": "x\n"}, {"g": "one\n", "h": "x\n"}), [("f", "g")])
 
     def test_the_count_is_never_below_what_the_author_changed(self):
@@ -2947,7 +2993,7 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                     self.assertLessEqual(n, alone + near, f"case {i}: {len(done)} moves")
         self.assertGreater(strict, 1000)
 
-    def test_a_copy_next_to_a_renamed_file_counts_by_path_when_another_file_moves(self):
+    def test_a_copy_next_to_a_renamed_file_counts_what_the_author_changed(self):
         # The change renames a file and adds a copy of it, and the base branch changes 120 of its 300
         # lines. GitHub lists one of the two as the renamed file.
         was = [f"x {i}" for i in range(300)]
@@ -2971,11 +3017,11 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
         # It lists the file that the change renamed. The replay has the lines of the base branch there.
         self.assertEqual(counts("r_f5.py"), [(0, 0), (0, 0), (2, 2)])
         # It lists the copy. The replay then has the lines of the base branch in the copy, and the new
-        # head has them in the renamed file: two files that are almost the same, exchanged. After a
-        # rebase alone the content says which file is which. When the other file moves, GitHub lists
-        # the renamed file as an added file in both versions: the same file at the same path, which is
-        # compared with itself. The data does not say that the two files only exchanged.
-        self.assertEqual(counts("new0.py"), [(0, 0), (480, 480), (482, 482)])
+        # head has them in the renamed file: two files that are almost the same, exchanged. The two
+        # have the same content in the old version, so the list could name either of them, and a rebase
+        # can give the lines of the base branch to either of them. Neither is held at its path: the
+        # content says which file is which.
+        self.assertEqual(counts("new0.py"), [(0, 0), (0, 0), (2, 2)])
 
     def test_two_files_that_are_almost_the_same_and_exchange_paths_count_by_path(self):
         # The same two trees come from 120 changed lines in each of the two files, each at its own path.
@@ -3043,6 +3089,19 @@ class TestLocalLoop(Base):
         same = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
                                                   by="Model S (xhigh), Model T (xhigh)", input=inp, repo_dir="."))
         self.assertEqual((same["status"], same["warnings"]), ("exists", []))             # the same input again
+        # A verdict that ends the review is recorded only as the user's decision. With no strategist,
+        # the input has no agreement and no positions.
+        ends = self.write("ends.json", {"verdict": "merge-with-follow-ups", "diagnosis": "No strategist could run.",
+                                        "plan": "Merge; one issue for each open finding."})
+        with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
+            ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
+                                               by="Model S (xhigh)", input=ends, repo_dir="."))
+        res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
+                                                 by="the user", input=ends, repo_dir="."))
+        self.assertEqual((res["status"], res["verdict"]), ("recorded", "merge-with-follow-ups"))
+        rec = json.loads((self.records / "r-feat-x.json").read_text(encoding="utf-8"))
+        kept = next(r for r in rec["rethinks"] if r["after_round"] == 2)
+        self.assertEqual((kept["by"], "agreement" in kept, "positions" in kept), ("the user", False, False))
         with self.assertRaisesRegex(ppr.CliError, "round 9 is not in the review record of this branch"):
             ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=9, head=SHA,
                                                by="Model S (xhigh)", input=inp, repo_dir="."))

@@ -40,8 +40,9 @@ approval you can trust. And the review behind it is stronger:
   chosen by a model.
 - **Loops that end.** Rules stop runaway review loops: fixes of fixes, chasing
   invented inputs, and variants of one weakness. When a loop stops
-  converging, two strong models study it and decide how it ends. You get a
-  plain status card after every round, not a question.
+  converging, two strong models study it and decide how it goes on. A review
+  ends at 5/5, and only you end one below that. You get a plain status card
+  after every round, not a question.
 - **Configurable.** Choose the reviewers, their models, reasoning levels and
   when each one runs, per user or per repo (see [Configure](#configure)).
 - **Open source** (MIT) and **no per-review fee.** It runs on the model
@@ -90,7 +91,8 @@ next step (see [Roadmap](#roadmap)).
    round and decided how to go on: continue, or change the approach. The
    strategists are your strongest models, from different companies,
    each with a fresh context. There are always two: if one cannot run,
-   another model takes its seat. If they do not agree, each one gets the
+   another model takes its seat. If no model at all can run as a strategist,
+   the agent asks you how to go on. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
    say that they cannot agree. Only the strategists end a debate; no limit
    on exchanges does. The agent
@@ -229,7 +231,8 @@ work alone first, and their verdict counts when they agree. If they do not,
 they debate. A rethink always has two strategists: the first two entries that
 can run, with further entries as reserves. If fewer than two can run (also
 with one entry or none), the agent fills the empty seat with the strongest
-other model it can reach, or with a second, separate run of the same model. A
+other model it can reach, or with a second, separate run of the same model.
+If no strategist at all can run, the agent asks you how to go on. A
 strategist is read-only, like a reviewer: its reply is its report, and the
 agent runs any measurement that it cannot run itself.
 
@@ -400,19 +403,23 @@ two sets has counts, whatever the pairs are. That is not so for lines that
 only changed place, because the lines that two files have in common do not
 say where the lines are.
 
-One pair is made before all others. A file that GitHub's lists know as one
-file in both sets stays one pair when its two versions have at least half of
-the lines of the shorter one in common, or when one of them cannot be read.
-That is so at the same path and under a new name, and also for a file that
-the old version adds and that the new base has, because the base branch
-took it. The reason: the same two sets of files can come from two histories.
-Two files that are almost the same exchanged their paths or their names, or
-a block moved to another place in each of them. GitHub's data does not say
-which one it was, and a count that is too low lets a reviewer miss a review.
-So the command compares such a file with itself, which gives the higher
-count. Files that are almost the same and that exchanged their paths then
-count the lines by which they differ, and so does a file that moved to the
-path that a file like it left.
+One pair is made before all others. A file stays one pair with itself when
+its two versions have at least half of the lines of the shorter one in
+common, or when one of them cannot be read. Itself is the file at the same
+path in both sets, as it is for Git, and then the file that GitHub's lists
+know as one file under a new name. The reason: the same two sets of files
+can come from two histories. Two files that are almost the same exchanged
+their paths or their names, or a block moved to another place in each of
+them. GitHub's data does not say which one it was, and a count that is too
+low lets a reviewer miss a review. So the command compares such a file with
+itself, which gives the higher count. Files that are almost the same and
+that exchanged their paths then count the lines by which they differ, and so
+does a file that moved to the path that a file like it left.
+
+One case is not held this way. When the change renames a file and also adds
+a file with the same content, GitHub names one of the two as the renamed
+file, and a rebase can give the changes of the base branch to either of
+them. So the content says which of these two is which.
 
 GitHub's lists know no such file when only the change adds a file and the
 new version has it under another name. Its content then says which file it
@@ -430,11 +437,12 @@ or gives no count:
   resolved conflict counts a few lines, and so does a line of the base
   branch that the new version dropped. The same applies to a file that the
   change removes: the lines that the base branch added to it go with the
-  file, so they count while the new version does not have them, also after
-  a rebase alone. A file that the change and the base branch both added is
-  replayed in the same way: the lines that the two share stay once. So when
-  the base branch took the first commits of the change, only the lines that
-  the later commits replaced count.
+  file, so they count while the new version does not have them in that
+  file, also after a rebase alone. In another file of the new version they
+  are added lines, and count as such. A file that the change and the base
+  branch both added is replayed in the same way: the lines that the two
+  share stay once. So when the base branch took the first commits of the
+  change, only the lines that the later commits replaced count.
 - **Two files at one path.** When the change moves a file to a path where
   the new base has another file, a rebase alone has no result. The command
   takes the change's file at that path. So the base's file counts in full
@@ -449,21 +457,20 @@ or gives no count:
   renamed a file this way, and only the old version lists it, the count is
   unknown if the base branch added a file with the same content. If the
   content changed too, the two are different files.
-- **Files that are almost the same.** A file that GitHub's lists know in
-  both sets is compared with itself when its two versions are almost the
-  same (see above). So files that only moved can count lines: two 300-line
-  files that differ in 120 lines and that exchanged their paths count 480
-  lines. The cost is one coverage review that was not necessary.
+- **Files that are almost the same.** A file at the same path in both sets,
+  or one that GitHub's lists know in both, is compared with itself when its
+  two versions are almost the same (see above). So files that only moved
+  can count lines: two 300-line files that differ in 120 lines and that
+  exchanged their paths count 480 lines. The cost is one coverage review
+  that was not necessary.
 - **A copy next to a renamed file.** When the change renames a file and also
   adds a copy of it, GitHub can give the copy as the renamed file in one
   list and not in the other. A rebase alone can then count a few lines of
-  an edited file. When the base branch changed that file, the replay puts
-  the lines of the base branch in the copy, and the new version has them in
-  the renamed file: two files that are almost the same, exchanged. If
-  another file of the new version moved, GitHub's lists can then give the
-  renamed file as the same added file in both versions, and the two files
-  count the lines of the base branch, though the author changed none of
-  them: 480 lines when the base branch changed 120 lines of 300.
+  an edited file. When the base branch changed that file, the replay can
+  put the lines of the base branch in the copy, while the new version has
+  them in the renamed file. The two files had the same content in the old
+  version, so the command lets the content say which is which, and these
+  lines do not count.
 - **The lines of a changed block.** The count can differ from
   `git diff --numstat` by a few lines, because the two can pair the lines of
   a changed block in different ways.
@@ -581,9 +588,11 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
 Records the verdict of a rethink: `continue`, `change-approach`,
 `merge-with-follow-ups` or `stop`. The strategists decide between the first
 two. The last two end the review below 5/5, so they are your decision: the
-strategists can only advise them. `diagnosis` and `plan` are required.
+strategists can only advise them, and the command records one of them only
+with `--by "the user"`. `diagnosis` and `plan` are required.
 `agreement` (optional) says how the strategists came to their position:
-`agreed`, `agreed-after-debate` or `not-agreed`. With `not-agreed` the verdict
+`agreed`, `agreed-after-debate` or `not-agreed`; leave it out when no
+strategist could run. With `not-agreed` the verdict
 is your decision, and `"positions": [{"by": "…", "position": "…"}, …]` must
 give the final position of each strategist; the card lists them. It
 posts a rethink card on the PR (why the rethink ran, the verdict, the
