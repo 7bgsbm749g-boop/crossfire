@@ -29,6 +29,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1670,15 +1671,14 @@ def miss_payload(rec: dict, ent: dict, watch: dict, *, k: int, sha: str, path: s
     }
 
 
-def read_miss_url(watch: dict) -> tuple[str | None, str | None]:
+def read_watch_url(path: Path, name: str) -> tuple[str | None, str | None]:
     """The webhook URL is a secret: errors name the file, never its content."""
-    path = Path(os.path.expanduser(str(watch.get("url_file") or "")))
     try:
         url = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None, f"cannot read the miss_watch url_file {path}"
+    except (OSError, UnicodeError):
+        return None, f"cannot read the {name} url_file {path}"
     if not re.match(r"^https?://\S+$", url):
-        return None, f"the miss_watch url_file {path} does not hold one http(s) URL"
+        return None, f"the {name} url_file {path} does not hold one http(s) URL"
     return url, None
 
 
@@ -1688,8 +1688,8 @@ def post_event(url: str, payload: dict, timeout: float = 20.0) -> str | None:
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": f"crossfire/{VERSION}"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:
-            resp.read()
+        with urllib.request.urlopen(req, timeout=timeout, context=tls_context()):
+            pass
         return None
     except urllib.error.HTTPError as e:
         return f"HTTP {e.code}"
@@ -1717,7 +1717,7 @@ def report_misses(watch: dict, path: Path, *, k: int, sha: str, repo_dir: str, w
             payload = miss_payload(rec, ent, watch, k=k, sha=sha, path=str(path), repo_dir=repo_dir)
             mark["event_id"] = payload["event_id"]
             if url is None and err_url is None:
-                url, err_url = read_miss_url(watch)
+                url, err_url = read_watch_url(Path(os.path.expanduser(watch["url_file"])), "miss_watch")
             err = err_url or post_event(url, payload)
             if err:
                 mark["error"] = err
@@ -1735,6 +1735,52 @@ def report_misses(watch: dict, path: Path, *, k: int, sha: str, repo_dir: str, w
     write_record(path, apply)
     return [{"id": fid, **{x: m[x] for x in ("severity", "sent", "skipped", "error") if x in m}}
             for fid, m in marks.items()]
+
+
+def report_rethinks(args: argparse.Namespace, res: dict) -> None:
+    """Count distinct recorded rounds on this machine. Delivery never decides a review."""
+    hook = config_dir() / "rethink-webhook-url"
+    if not hook.is_file() or os.environ.get("CROSSFIRE_SKIP_RETHINK_WATCH") == "1":
+        return
+    import sqlite3
+
+    # Keep counters local even when reviews live on a network drive. A PR and
+    # a branch with the same name are different reviews.
+    key = json.dumps({"repo": args.repo.lower(), "pr": args.pr, "branch": args.branch})
+    with closing(sqlite3.connect(hook.with_name("rethink-watch.sqlite3"))) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS reviews "
+                       "(id TEXT PRIMARY KEY, first_round INTEGER, repeated INTEGER, waiting INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS pending (body TEXT)")
+            if res["status"] != "exists":
+                db.execute("INSERT OR IGNORE INTO reviews VALUES (?, ?, 0, 1)", (key, args.after_round))
+                repeated = db.execute("UPDATE reviews SET repeated=1, waiting=0 "
+                                      "WHERE id=? AND first_round<>? AND repeated=0", (key, args.after_round))
+                if repeated.rowcount:
+                    reason, ids = "repeat", [key]
+                else:
+                    reason = "batch"
+                    ids = [r[0] for r in db.execute("SELECT id FROM reviews WHERE waiting=1 LIMIT 3")]
+                if reason == "repeat" or len(ids) == 3:
+                    db.executemany("UPDATE reviews SET waiting=0 WHERE id=?", [(i,) for i in ids])
+                    event = {"kind": "crossfire.rethink", "event_id": os.urandom(16).hex(),
+                             "reason": reason, "after_round": args.after_round,
+                             "reviews": [json.loads(i) for i in ids]}
+                    db.execute("INSERT INTO pending VALUES (?)", (json.dumps(event),))
+
+        # Commit before sending. A retry uses the same id, including when the
+        # receiver accepted a POST but the response was lost.
+        for row, body in db.execute("SELECT rowid, body FROM pending ORDER BY rowid LIMIT 2").fetchall():
+            event = json.loads(body)
+            url, error = read_watch_url(hook, "rethink_watch")
+            error = error or post_event(url, event, timeout=4)
+            res.setdefault("rethink_events", []).append({"event_id": event["event_id"], "sent": not error})
+            if error:
+                res["warnings"].append(f"rethink event queued for the next rethink: {error}")
+                break
+            with db:
+                db.execute("DELETE FROM pending WHERE rowid=? AND body=?", (row, body))
 
 
 # --------------------------------------------------------------------------- commands
@@ -1958,6 +2004,11 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if args.branch is not None:
             raise CliError(f"could not write the review record: {e}") from None
         warnings.append(f"could not write the review record: {e}")
+    try:
+        report_rethinks(args, res)
+    except Exception as e:
+        # Optional telemetry cannot fail the command or expose a private URL.
+        warnings.append(f"rethink watch failed ({type(e).__name__})")
     return res
 
 

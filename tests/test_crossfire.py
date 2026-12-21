@@ -2043,6 +2043,57 @@ class TestLocalLoop(Base):
             "repo": "o/r", "pr": None, "branch": "feat/x", "head": SHA, "round": k, "reviewers": "Model A",
             "input": inp, "run": [], "repo_dir": ".", "confirmers": "", "coverage": "", **kw}))
 
+    @mock.patch.dict(os.environ, {"CROSSFIRE_SKIP_RETHINK_WATCH": "0"})
+    @mock.patch.object(ppr, "post_event", return_value=None)
+    def test_rethink_alerts(self, post):
+        hook = self.user / "rethink-webhook-url"
+        url = "https://example.invalid/private"
+        data = self.write("plan.json", {"verdict": "continue", "diagnosis": "Independent bugs.", "plan": "Fix."})
+
+        def rethink(branch, k, gh=None):
+            args = argparse.Namespace(repo="o/r", pr=1 if gh else None, branch=branch, after_round=k,
+                                      head=SHA, by="Model S", input=data, repo_dir=".")
+            return ppr.cmd_rethink(args, ppr.Auth(gh, "app", "bot[bot]") if gh else None)
+
+        self.record(1, [F()], branch="off")
+        rethink("off", 1)
+        self.assertFalse((self.user / "rethink-watch.sqlite3").exists())
+        hook.write_text(url, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CROSSFIRE_SKIP_RETHINK_WATCH": "1"}):
+            self.record(1, [F()], branch="maintenance")
+            rethink("maintenance", 1)
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]})
+        rethink(None, 1, gh)
+        self.assertEqual(rethink(None, 1, gh)["status"], "exists")
+        post.assert_not_called()
+        self.run_round(gh, {"findings": [F()]}, k=2)
+        post.return_value = "HTTP 503"
+        failed = rethink(None, 2, gh)
+        self.assertEqual(failed["status"], "posted")
+        self.assertTrue(failed["warnings"])
+        self.assertNotIn(url, json.dumps(failed))
+        alert = post.call_args.args[1]
+        self.assertEqual((alert["kind"], alert["reason"], alert["after_round"]), ("crossfire.rethink", "repeat", 2))
+        self.assertEqual(alert["reviews"], [{"repo": "o/r", "pr": 1, "branch": None}])
+        post.return_value = None
+        retry = rethink(None, 2, gh)
+        self.assertEqual(retry["rethink_events"], [{"event_id": alert["event_id"], "sent": True}])
+        self.assertEqual(post.call_args.args, (url, alert))
+        self.run_round(gh, {"findings": [F()]}, k=3)
+        rethink(None, 3, gh)
+        self.assertEqual(post.call_count, 2)
+        for group in ("abc", "def"):
+            post.reset_mock()
+            for branch in group:
+                self.record(1, [F()], branch=branch)
+                rethink(branch, 1)
+                rethink(branch, 1)
+            post.assert_called_once()
+            batch = post.call_args.args[1]
+            self.assertEqual(batch["reason"], "batch")
+            self.assertEqual({r["branch"] for r in batch["reviews"]}, set(group))
+
     def test_record_refuses_the_round_after_a_due_rethink(self):
         for k in (1, 2, 3):
             res = self.record(k, [F(f"S{k}")])

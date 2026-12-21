@@ -296,6 +296,32 @@ send is a warning and is tried again in the next round. Keep the URL file
 private (mode 600): the URL is the webhook's secret. `tools/replay-review`
 reruns one reviewer on the found-at commit to test a method change.
 
+### Rethink alerts
+
+To watch for repeated rethinks, put one private webhook URL in
+`~/.config/crossfire/rethink-webhook-url` (mode 600, or the equivalent
+Windows permissions). Use the same folder as the user config if you set
+`CROSSFIRE_CONFIG`. Remove the URL file to disable alerts. Repository
+settings cannot choose the destination.
+
+On each machine, `crossfire rethink` counts new verdicts from the time you
+enable the watch. It sends a JSON POST with `kind` set to `crossfire.rethink`,
+an `event_id`, the triggering `after_round`, a list of `reviews` (repo and PR
+number or local branch), and one of two reasons:
+
+- `repeat` fires once on the second distinct rethink for a review. That
+  review leaves any unfinished batch.
+- `batch` fires for every three distinct reviews with a first rethink.
+  A review in a completed batch can still trigger its own repeat alert.
+
+Counts and pending alerts live in `rethink-watch.sqlite3` beside the URL
+file. Keep this folder on local disk. Replaying a verdict does not count
+again. A failed POST gives a warning. The next rethink command retries
+pending alerts, up to two per call. Deduplicate deliveries by `event_id`.
+Alerts do not change the score or stop a review. For reviews of changes
+made in response to an alert, set `CROSSFIRE_SKIP_RETHINK_WATCH=1` on the
+rethink command to prevent the alert from triggering itself.
+
 ## GitHub App (optional, recommended)
 
 Without an App, the bot's comments are posted from your own `gh` account with a
