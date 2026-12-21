@@ -119,8 +119,10 @@ next step (see [Roadmap](#roadmap)).
    the agent asks you how to go on. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
    say that they cannot agree. Only the strategists end a debate; no limit
-   on exchanges does. The agent
-   acts on an agreed verdict and tells you. It asks you only when the
+   on exchanges does. Even if the strategists agree, the agent asks you
+   before acting if a P0 is disputed or a P1 stays disputed after two
+   replies. A dispute about a bound goes to a rethink first.
+   Otherwise the agent acts on an agreed verdict and tells you. It asks you when the
    strategists cannot agree, when the plan takes away something you asked for
    (at a bound: only when it must choose between two things that you asked
    for and neither is the safe one),
