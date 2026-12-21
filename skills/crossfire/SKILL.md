@@ -186,7 +186,7 @@ every fix from round 2 on. Do not wait for a rethink.
   moved a block and when nobody moved one.
 - **The requirements cannot all hold.** Two of them ask for opposite results
   in one case ("never count too low" and "never ask for a review that is not
-  needed"), or one of them costs far more than the problem that it solves.
+  needed").
 - **A requirement is not the user's.** It came from a finding, a fix or a
   plan, and the user's request is met without it. A finding can show that the
   change fails at what the user asked for. It cannot add to what they asked
@@ -204,7 +204,8 @@ every fix from round 2 on. Do not wait for a rethink.
 **What to do.** Do not write the next fix. Do this, in order:
 1. **Say the bound** in one or two plain sentences: what the code can decide
    or do, what it cannot, and why (the two situations that give the same
-   data, or the two requirements that cannot both hold).
+   data, the two requirements that cannot both hold, or where the requirement
+   that is not the user's came from).
 2. **Choose the side.** Everything past the bound gets one simple rule, on the
    side where an error costs least: refuse, ask, count high, do one more
    check, or do what the software did before the change. Draw the line far
@@ -220,9 +221,14 @@ every fix from round 2 on. Do not wait for a rethink.
    what that costs>." Its outcome is `declined`. It gets no fix, no issue and
    no follow-up, and nothing of it stays open.
 
+A bound that changes code is reviewed as a fix is. Push it. In the next round
+the finders of the findings that it declines check the bound, its reason and
+what you removed (step 5, "Who reviews it"), and the coverage rule applies.
+No review ends at 5/5 on code that a bound changed and no reviewer saw.
+
 A bound is a fact about the problem. It is not a way to end a review:
-- It has a reason that a reader can check: the two situations, or the two
-  requirements.
+- It has a reason that a reader can check: the two situations, the two
+  requirements, or the finding, fix or plan that a requirement came from.
 - Inside the bound the user's request is met, and every real finding is fixed
   ("Fix it").
 - The side that you chose is the safe one, and you say what an error there
@@ -375,9 +381,8 @@ from different companies, each with a fresh context, that made none of the
 fixes and none of the reviews. Its job is a view from outside the loop: where
 the problem ends ("The bounds of the problem"), and the smallest change that
 meets the user's request inside that bound. It is not a search for a better
-rule for the code that loops: a rethink that adds rules to that code has
-failed. If the strategists agree on how to go on, you act on their verdict
-without asking the user. If they do not agree, they debate. They do not decide when the review ends ("How a review ends"): if
+rule for the code that loops. If the strategists agree on how to go on, you act
+on their verdict without asking the user. If they do not agree, they debate. They do not decide when the review ends ("How a review ends"): if
 they think that it should end below 5/5, that is advice, and the user decides.
 
 **When.** As soon as a reason in "A rethink, not a question" holds: before the
@@ -441,18 +446,20 @@ Answer in this order:
    input. How much code did the fixes add to that part, against what the request needed?
 3. The bound. For that part, say what the code can decide from the data that it has, and what it
    cannot decide at all (name two situations that give the same data). Say which requirements cannot
-   all hold, and which one costs more than the problem that it solves. If the loop is at no bound
-   (the findings are separate real bugs, each with a real input), say so: the verdict is "continue".
-4. The way out. Start from the smallest thing: that part removed, or as it was before the change.
+   all hold. A fix that costs much is not a bound. If the loop is at no bound (the findings are
+   separate real bugs, each with a real input), say so: the verdict is "continue", you say in "plan"
+   which round is due, and items 4 to 6 do not apply.
+4. The way out, at a bound. Start from the smallest thing: that part removed, or as it was before the change.
    Add back only what a real input needs. Give one design that meets the user's request inside the
    bound, with one simple rule for everything past it, on the side where an error costs least, and
-   say what such an error costs. Say what is deleted. After your plan, that part must be smaller
-   than it is now: a plan that adds rules to it is not an answer. If an earlier rethink added to
-   it, say what that rethink got wrong.
+   say what such an error costs. Say what is deleted. A plan that adds rules for cases past the
+   bound is not an answer. If a real input shows that a bound is too narrow, the plan may add what
+   that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
 5. The open findings. Mark each one: inside the bound (fix it), past the bound (push back; give the
    one-line reason), or evidence that a bound is wrong.
 6. If the request itself is past the bound: say which part of it can be done, and what would make
-   the rest possible (other data, or a requirement that the user changes).
+   the rest possible (other data, or a requirement that the user changes). Say if one side is clearly
+   the safe one. If none is, the user must choose: that goes in "narrows".
 
 Rules: ground every claim in a file, a line or a command you ran, and cite it. Where two designs
 differ, measure them on the real data; do not argue. If you cannot run a measurement, give the exact
@@ -471,7 +478,7 @@ about 1,200 words, with each measurement and its command, and end with only this
 {"verdict":"continue|change-approach|merge-with-follow-ups|stop",
  "diagnosis":"the bound, in 2-3 sentences: what can be decided or done, what cannot, and why",
  "plan":"what to delete and what to build, in order, and the rule for everything past the bound",
- "narrows":"the part of the user's request that is past the bound, and what users get in its place; empty if none"}
+ "narrows":"a requirement that the plan takes away from and that needs the user's yes, and what users lose; empty if none (a part of the request that is past a bound, where the plan takes the safe side, is in diagnosis and plan, not here)"}
 ```
 
 Save each whole reply in the evidence folder. If a strategist gives a command
@@ -528,9 +535,8 @@ once; they decide.
   problem": delete what is past the bound, write the bound down (the docs, the
   PR body, the `Known bounds` line of the briefs), and push back on the
   findings past it. Write the plan's acceptance test first, if it names one.
-  Before the next round, check that the part of the change that looped is
-  smaller than before the rethink (`git diff --stat <base>`). If it grew, you
-  did not build the plan. The
+  Before the next round, check that what the plan deletes is gone
+  (`git diff --stat <base>`). The
   next round has coverage reviews of the new code from the whole round 1 panel
   (step 5), together with what was due: the finders' re-check of a fix round
   if a P0/P1 was open, the confirmers of the P2 fixes if only P2s were open.
@@ -579,11 +585,11 @@ not see the rounds. Do not wait for an answer.
 - the strategists did not agree after their debate;
 - the strategists advise to end the review below 5/5 (`merge-with-follow-ups`
   or `stop`), or no strategist could run;
-- the plan gives up part of the user's request (`narrows` is not empty) and
-  no side is clearly the safe one, so that the choice is between two of the
-  user's own requirements. When the plan stays on the safe side of a bound,
-  tell the user what they get in place of the rest, and go on ("The bounds of
-  the problem");
+- the plan narrows a requirement (`narrows` is not empty). Show what users
+  lose. Without a yes, keep the requirement. A part of the request that is
+  past a bound, where the plan takes the safe side, is not in `narrows` and
+  needs no yes: tell the user what they get in place of it, and go on ("The
+  bounds of the problem");
 - a P0 is disputed, or a P1 stays disputed after two replies. A dispute about
   a bound goes to a rethink first ("The bounds of the problem").
 
@@ -592,7 +598,6 @@ to stop: run the next rethink when it is due, and go on. When the findings
 come back to a part of the change that a rethink already rebuilt, the bound
 was set too near the edge. Add this line to the brief of the next rethink:
 `A rethink already set a bound in this part, and the loop came back to it. Move the bound back: the answer is that part removed, or as it was before the change, unless a real input needs more.`
-A rethink never adds to a part that an earlier rethink rebuilt.
 
 ## Status card (every round)
 
@@ -608,7 +613,7 @@ Done means: <the realistic boundary from step 1, one line>
 This round: <n> new real bugs · <n> variants of earlier findings · <n> in an earlier
   round's fix · <n> with invented inputs (P0/P1 open: <n>)
 Trend: <loop.trend from the round's result: P0/P1 per round: r1 <n>, r2 <n>, ...>
-Requirements: all kept / narrowed with the user's yes: <ids and what users lose>
+Requirements: all kept / narrowed with the user's yes: <ids and what users lose> / past a bound: <what is not done; the Bounds line says why>
 Bounds: none / <each known bound in one line: what cannot be done, and what the change does there>
 Converging on: <what the fixes are moving toward, one line>
 Rethink: not due / due, because <reason> / done after round <K> by <models>: <verdict>,
@@ -1015,12 +1020,13 @@ to the reviewed commit.
 ## 5. Next round
 
 **Fix round.** Start one only if the last round had a P0/P1, you answered it (a
-fix, or a disagreement with evidence), and no rethink is due. After a round
+fix, a bound, or a disagreement with evidence), and no rethink is due. After a round
 that left a P0/P1 open, `crossfire round` refuses a round that lists only
 confirmers: the reviewers of a fix round go in `--reviewers`.
 
 Who reviews it. Each P0/P1 you fixed is re-checked by at least one of its
-finders:
+finders. A finding that you declined with a bound that changed code counts as
+fixed in this list, a P2 too:
 1. Include every model that is the **only** finder of a fixed P0/P1.
 2. For each fixed P0/P1 not yet covered, add the cheapest of its finders: the
    first in the config's `reviewers` order, or, with no configured reviewers,
@@ -1095,8 +1101,9 @@ card says who did not review how many lines, and why.
    wrong, because it is past a known bound, or as a follow-up that "Fix it"
    allows (with its issue); say why in
    its thread and resolve the thread. Push the fixes.
-2. If you fixed any P2, pick the reviewers the same way as for a fix round
-   ("Who reviews it" above), applied to the fixed P2s: every model that is the
+2. If you fixed any P2, or declined one with a bound that changed code, pick
+   the reviewers the same way as for a fix round
+   ("Who reviews it" above), applied to those P2s: every model that is the
    only finder of a fixed P2 is included, and each remaining P2 goes to the
    cheapest of its finders, preferring a reviewer already included. Each
    reviewer confirms only the P2s assigned to it. So if one model found all the
@@ -1131,8 +1138,8 @@ card says who did not review how many lines, and why.
    loop. After 2 [`confirmation_rounds`] confirmation rounds that each left a
    finding open, a rethink is due ("Rules that stop runaway loops"): the
    command says so and refuses the next round.
-5. If you declined every remaining P2 and fixed none, no reviewer is needed:
-   mirror a round on the same head with those ids under `resolved` and a note
+5. If you declined every remaining P2 and changed no code, no reviewer is
+   needed: mirror a round on the same head with those ids under `resolved` and a note
    that gives the reason for each.
 
 ## 6. Stop and report

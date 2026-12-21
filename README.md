@@ -82,10 +82,13 @@ next step (see [Roadmap](#roadmap)).
    the next rule. It says the bound in plain words, gives everything past it
    one simple rule on the safe side, removes the code that tried to go past
    it, writes the bound in the docs and the PR body, and declines the findings
-   past it, with the bound as the reason. Reviewers get the known bounds in
-   their brief. They can dispute a bound one time, with a real input. If what
-   you asked for is itself past a bound, the agent builds the part that can be
-   done and tells you at once what cannot be done, and why.
+   past it, with the bound as the reason. A fix that costs much is not a bound.
+   When a bound removes code, the reviewers that found the declined findings
+   check the bound and the removal in the next round, as they check a fix.
+   Reviewers get the known bounds in their brief. They can dispute a bound
+   one time, with a real input. If what you asked for is itself past a
+   bound, the agent builds the part that can be done and tells you at once
+   what cannot be done, and why.
 6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
    on the code that changed. When only P2s are left, a confirmation round
    checks the P2 fixes. A finding that is open after it is fixed too: the
@@ -102,11 +105,11 @@ next step (see [Roadmap](#roadmap)).
    round and decided how to go on: continue, or change the approach. Their job
    is a view from outside the loop: where the problem ends, and the smallest
    change that does what you asked for inside that bound. They do not look
-   for a better rule for the code that loops, and their plan must make that
-   code smaller. They do not get the implementer's plan. If the loop comes
-   back to a part that a rethink rebuilt, the next rethink moves the bound
-   back: that part is removed, or goes back to what it was. The
-   strategists are your strongest models, from different companies,
+   for a better rule for the code that loops: at a bound their plan removes the
+   code that tried to go past it. They do not get the implementer's plan. If
+   the loop comes back to a part that a rethink rebuilt, the next rethink
+   moves the bound back: that part is removed, or goes back to what it was.
+   The strategists are your strongest models, from different companies,
    each with a fresh context. There are always two: if one cannot run,
    another model takes its seat. If no model at all can run as a strategist,
    the agent asks you how to go on. If they do not agree, each one gets the
@@ -114,8 +117,9 @@ next step (see [Roadmap](#roadmap)).
    say that they cannot agree. Only the strategists end a debate; no limit
    on exchanges does. The agent
    acts on an agreed verdict and tells you. It asks you only when the
-   strategists cannot agree, when the plan must choose between two things
-   that you asked for and neither is the safe one,
+   strategists cannot agree, when the plan takes away something you asked for
+   (at a bound: only when it must choose between two things that you asked
+   for and neither is the safe one),
    or when the strategists advise to end the review below 5/5. The strategists
    do not decide when a review ends, and they set no rule for that. No number
    of rounds or of rethinks ends a review: it goes on until 5/5.
@@ -411,11 +415,14 @@ in that file, is not seen: the two diffs then have the same lines in the same
 order. The diffs do not say where a block is in a way that stays the same
 across a rebase or a fix: the lines around a block and its line number also
 change when the base branch or a fix changes code near it, so a count that
-uses them is hundreds of lines too high on real rebases. An exact count needs the versions of each file and a replay of
-the rebase, which costs far more than this case does: the lines of such a
-block were reviewed, at another place, and no real case is known. The command
-does not follow a renamed file either: a file that has another name in one of
-the two versions counts every changed line of both diffs.
+uses them is hundreds of lines too high on real rebases. The command does not
+read the versions of the files. For a file that the base branch changed too,
+that needs a replay of the rebase, and after renames and copies GitHub's data
+does not say which file of one version is which file of the other. The lines of
+a block that only moved were reviewed, at another place, and no real case is
+known. The command does not follow a renamed file either: a file that has
+another name in one of the two versions counts every changed line of both
+diffs.
 
 Every result also has `loop`: the open P0/P1 count of each round
 (`"trend": "P0/P1 per round: r1 1, r2 2, r3 1"`), the rethinks so far, and
