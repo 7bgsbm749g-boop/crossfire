@@ -1510,7 +1510,7 @@ class TestMissWatch(Base):
             self.sent.append((req.full_url, json.loads(req.data.decode("utf-8"))))
             return FakeResponse()
 
-        patcher = mock.patch.object(ppr.urllib.request, "urlopen", side_effect=urlopen)
+        patcher = mock.patch.object(ppr.urllib.request.OpenerDirector, "open", side_effect=urlopen)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1639,6 +1639,21 @@ class TestMissWatch(Base):
                                                    encoding="utf-8")
             with self.assertRaisesRegex(ppr.CliError, msg):
                 ppr.cmd_config(argparse.Namespace(repo_dir=self.tmp.name))
+
+
+class TestWebhook(Base):
+    def test_malformed_reply_returns_a_redacted_delivery_error(self):
+        with mock.patch.object(ppr.urllib.request.OpenerDirector, "open",
+                               side_effect=ppr.http.client.BadStatusLine("private")):
+            self.assertEqual(ppr.post_event("https://example.invalid/private", {}),
+                             "network error (BadStatusLine)")
+
+    def test_redirect_cannot_turn_a_post_into_a_successful_get(self):
+        response = mock.Mock(code=302, msg="Moved")
+        response.info.return_value = {"location": "http://example.invalid/next"}
+        with mock.patch.object(ppr.urllib.request.HTTPHandler, "http_open", return_value=response) as send:
+            self.assertEqual(ppr.post_event("http://example.invalid/private", {}), "HTTP 302")
+            send.assert_called_once()
 
 
 class TestMethod(Base):
@@ -2042,6 +2057,77 @@ class TestLocalLoop(Base):
         return ppr.cmd_record(argparse.Namespace(**{
             "repo": "o/r", "pr": None, "branch": "feat/x", "head": SHA, "round": k, "reviewers": "Model A",
             "input": inp, "run": [], "repo_dir": ".", "confirmers": "", "coverage": "", **kw}))
+
+    @mock.patch.dict(os.environ, {"CROSSFIRE_SKIP_RETHINK_WATCH": "0"})
+    @mock.patch.object(ppr, "post_event", return_value=None)
+    def test_rethink_alerts(self, post):
+        hook = self.user / "rethink-webhook-url"
+        url = "https://example.invalid/private"
+        data = self.write("plan.json", {"verdict": "continue", "diagnosis": "Independent bugs.", "plan": "Fix."})
+
+        def rethink(branch, k, gh=None, repo="o/r"):
+            args = argparse.Namespace(repo=repo, pr=1 if gh else None, branch=branch, after_round=k,
+                                      head=SHA, by="Model S", input=data, repo_dir=".")
+            return ppr.cmd_rethink(args, ppr.Auth(gh, "app", "bot[bot]") if gh else None)
+
+        self.record(1, [F()], branch="off")
+        rethink("off", 1)
+        self.assertFalse((self.user / "rethink-watch.sqlite3").exists())
+        hook.write_text(url, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CROSSFIRE_SKIP_RETHINK_WATCH": "1"}):
+            self.record(1, [F()], branch="maintenance")
+            rethink("maintenance", 1)
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]})
+        rethink(None, 1, gh)
+        self.assertEqual(rethink(None, 1, gh)["status"], "exists")
+        post.assert_not_called()
+        self.run_round(gh, {"findings": [F()]}, k=2)
+        post.return_value = "HTTP 503"
+        failed = rethink(None, 2, gh, repo=" o/r ")
+        self.assertEqual(failed["status"], "posted")
+        self.assertTrue(failed["warnings"])
+        self.assertNotIn(url, json.dumps(failed))
+        alert = post.call_args.args[1]
+        self.assertEqual((alert["kind"], alert["reason"], alert["after_round"]), ("crossfire.rethink", "repeat", 2))
+        self.assertEqual(alert["reviews"], [{"repo": "o/r", "pr": 1, "branch": None}])
+        post.return_value = None
+        self.write("plan.json", {"verdict": "continue", "diagnosis": "Already posted.", "plan": "Another plan."})
+        retry = rethink(None, 2, gh)
+        self.assertTrue(any("differs from that card" in w for w in retry["warnings"]))
+        self.assertEqual(retry["rethink_events"], [{"event_id": alert["event_id"], "sent": True}])
+        self.assertEqual(post.call_args.args, (url, alert))
+        self.run_round(gh, {"findings": [F()]}, k=3)
+        rethink(None, 3, gh)
+        self.assertEqual(post.call_count, 2)
+        for group in ("abc", "def"):
+            post.reset_mock()
+            for branch in group:
+                self.record(1, [F()], branch=branch)
+                rethink(branch, 1)
+                rethink(branch, 1)
+            post.assert_called_once()
+            batch = post.call_args.args[1]
+            self.assertEqual(batch["reason"], "batch")
+            self.assertEqual({r["branch"] for r in batch["reviews"]}, set(group))
+        # A completed batch does not suppress repeats. A rejected alert must
+        # leave room for another review's alert on the next call.
+        post.reset_mock()
+        post.side_effect = ["HTTP 413", "HTTP 413", None]
+        for branch in "ab":
+            self.record(2, [F()], branch=branch)
+            result = rethink(branch, 2)
+        self.assertEqual([e["sent"] for e in result["rethink_events"]], [False, True])
+        self.assertEqual([c.args[1]["reason"] for c in post.call_args_list], ["repeat"] * 3)
+        self.assertEqual([c.args[1]["reviews"][0]["branch"] for c in post.call_args_list], ["a", "a", "b"])
+        post.side_effect = None
+        rethink("a", 2)
+        post.reset_mock()
+        for branch in "ghi":
+            self.record(1, [F()], branch=branch)
+            rethink(branch, 1)
+        post.assert_called_once()
+        self.assertEqual({r["branch"] for r in post.call_args.args[1]["reviews"]}, set("ghi"))
 
     def test_record_refuses_the_round_after_a_due_rethink(self):
         for k in (1, 2, 3):
