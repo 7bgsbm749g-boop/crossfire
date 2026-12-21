@@ -516,7 +516,7 @@ def render_rethink(*, k: int, sha: str, by: str, verdict: str, reasons: list[str
            + (f" · {AGREEMENTS[agreement]}" if agreement else "")]
     if reasons:
         out.append("**Why it ran:** " + "; ".join(md_text(r) for r in reasons))
-    for key, label in (("diagnosis", "Diagnosis"), ("plan", "Plan"), ("stop_rule", "The review ends when")):
+    for key, label in (("diagnosis", "Diagnosis"), ("plan", "Plan")):
         if fields.get(key):
             out.append(f"**{label}:** {fields[key]}")
     if positions:
@@ -1124,7 +1124,7 @@ def round_comments(client: Client, owner: str, repo: str, pr: int, rethinks: lis
 # --------------------------------------------------------------------------- the loop
 
 LIMIT_DEFAULTS = {"new_change_lines": 200, "checkpoint_every": 4, "convergence_guard": 3,
-                  "confirmation_rounds": 2, "rethinks": 2}
+                  "confirmation_rounds": 2}
 
 
 def blocking(card: dict) -> int:
@@ -1146,6 +1146,8 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
     - P2 loop: `confirmation_rounds` rounds that followed a round with no P0/P1 each left a finding open
       (a new one, or one whose fix was not confirmed);
     - long loop: `checkpoint_every` rounds of review and fixes, and a P0/P1 is still open.
+    The number of rethinks that already ran changes nothing: a rethink says how the review goes on, and
+    no count of rounds or of rethinks ends a review.
     """
     lim = {**LIMIT_DEFAULTS, **{k: v for k, v in (limits or {}).items() if isinstance(v, int)}}
     latest: dict[int, dict] = {}
@@ -1184,19 +1186,13 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
         "rethink": {"due": bool(reasons)},
     }
     if reasons:
-        state["rethink"].update({"after_round": live[-1]["round"], "reasons": reasons,
-                                 "limit_reached": len(rethinks) >= lim["rethinks"]})
+        state["rethink"].update({"after_round": live[-1]["round"], "reasons": reasons})
     return state
 
 
 def rethink_text(state: dict) -> str:
     r = state["rethink"]
     text = f"a rethink is due after round {r['after_round']} ({'; '.join(r['reasons'])})"
-    if r["limit_reached"]:
-        return (text + f". Start no fix and no review. {len(state['rethinks'])} rethinks already ran on this"
-                " change: say so in the strategists' brief. They must end the loop (stop, or merge with"
-                " follow-ups) or show by a measurement why one more change ends it. Record their verdict with"
-                " `crossfire rethink`.")
     return (text + ". Start no fix and no review. Run the strategists (the skill's \"Rethink\"), then record"
             " their verdict with `crossfire rethink`.")
 
@@ -1364,10 +1360,10 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     author added, removed, changed or moved. A line that only one of the trees has counts, whatever
     the pairs are, so files are paired in more than one way and the lowest count is used. A line that
     only changed place counts or not with the pairs, so one pair is made before all others: a file
-    that is almost the same at its own path in both trees (see there). A file with the same content
-    under another name counts no line. A file that cannot be read or compared within the limits counts
-    every line of both diffs. None: a file cannot be followed from the old base to the new one. `texts`
-    keeps the file versions that were read, by blob id."""
+    that the lists know as one file and that is almost the same in both trees (see there). A file
+    with the same content under another name counts no line. A file that cannot be read or compared
+    within the limits counts every line of both diffs. None: a file cannot be followed from the old
+    base to the new one. `texts` keeps the file versions that were read, by blob id."""
     texts = {} if texts is None else texts
     sides = [[f for f in counted(c.get("files")) if f.get("filename")] for c in (old, new)]
     mb_a, mb_b = ((c.get("merge_base_commit") or {}).get("sha") for c in (old, new))
@@ -1447,7 +1443,7 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     blobs = {e: v if v.get("__typename") == "Blob" else {} for e, v in zip(exprs, found[4:])}
 
     def blob(commit: str, path: str | None) -> dict:
-        return blobs.get(f"{commit}:{path}") or {}
+        return {} if path is None else blobs.get(f"{commit}:{path}") or {}
 
     for key, o in olds.items():
         if key[0] == "=" and key not in news and not blob(mb_b, key[1]) and (
@@ -1462,7 +1458,9 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     # old base, the old head, the new base) if it did. Any other file is as the new base has it. When
     # the old version moves a file to a path where the new base has another file, the rebase cannot
     # keep both: the old version's file is there, and the other one is `displaced`. `now`: the new
-    # head. A file that the new version does not list is as the new base has it.
+    # head. A file that the new version does not list is as the new base has it. A file that the old
+    # version removed is gone after a rebase alone, but not the lines that the base branch added to it:
+    # the replay keeps them, so they count when the new version does not have them.
     was: list[dict] = []
     now: list[dict] = []
     displaced: set[tuple[str, str]] = set()
@@ -1482,6 +1480,11 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
                 same_file[key] = ("=", p)
         elif there and p not in left:
             was.append({"path": p, "key": ("=", p), "blob": there, "ok": True})
+        elif there and ("=", p) in olds and head_path(olds[("=", p)]) is None:
+            base_a = blob(mb_a, base_path(olds[("=", p)]))
+            if base_a.get("oid") != there["oid"]:
+                was.append({"path": p, "key": ("=", p), "blob": None, "parts": [base_a, {}, there],
+                            "ok": bool(base_a), "gone": True})
         key = new_at.get(p)
         if key:
             head_b = blob(b, p)
@@ -1492,6 +1495,11 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
 
     def same_blob(f: dict) -> str | None:
         return f["blob"]["oid"] if f["ok"] and f.get("blob") else None
+
+    def known_as(f: dict) -> tuple[str, str]:
+        """The file that GitHub's lists say this is, with the same value in both trees: its key, and for
+        a file that the old version adds where the new base has one, the key of that file."""
+        return same_file.get(f["key"], f["key"])
 
     def pair_up(rs: list[dict], ns: list[dict], rule, out: list[tuple[dict, dict]]) -> None:
         """Pairs a file of `rs` with a file of `ns` if `rule` gives the two the same value: one to one."""
@@ -1507,14 +1515,15 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
                 out.append((r, n))
 
     # The same file at the same path is no change. If the rest is the same files at other paths, the
-    # author only renamed files: no line, and no file is read. That is not so while a path has a file
-    # under the same key in both trees: the author can have changed that file where it is (see below).
+    # author only renamed files: no line, and no file is read. That is not so while a file that the
+    # lists know as one file differs in the two trees: the author can have changed that file (see below).
     same: list[tuple[dict, dict]] = []
     pair_up(was, now, lambda f: same_blob(f) and (f["path"], same_blob(f)), same)
     rs, ns = list(was), list(now)
     pair_up(rs, ns, same_blob, [])
-    at_own_path = {(f["key"], f["path"]) for f in was} & {(f["key"], f["path"]) for f in now}
-    if not rs and not ns and not at_own_path:
+    listed: list[tuple[dict, dict]] = []
+    pair_up(list(was), list(now), known_as, listed)
+    if not rs and not ns and all(same_blob(r) and same_blob(r) == same_blob(n) for r, n in listed):
         return 0
 
     # The other files are read, within the limits: first those that have no file with the same content
@@ -1603,7 +1612,7 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
     # smallest of them.
     rules = {"content": [same_blob, lambda f: f.get("text")],
              "path": [lambda f: f["path"]],
-             "key": [lambda f: same_file.get(f["key"], f["key"])]}
+             "key": [known_as]}
 
     bags: dict[int, collections.Counter] = {}
     shared: dict[tuple[int, int], int] = {}
@@ -1635,15 +1644,16 @@ def rewritten_lines(gh: Client, base: str, a: str, b: str, old: dict, new: dict,
                 ns[:] = [f for f in ns if f is not n]
                 out.append((r, n))
 
-    # A path that has a file under the same key in both trees keeps that file, as one pair, when the
-    # two versions have at least half of the lines of the smaller one in common, or when one of them
-    # was not read. Such a path can also have another file now: files exchanged their paths, or one
-    # went to a new name and another one came. With files that are almost the same, that gives the
+    # A file that the lists know as one file in both trees stays one pair when its two versions have
+    # at least half of the lines of the smaller one in common, or when one of them was not read: at
+    # the same path or under a new name. Another file can have the same text as one of the two:
+    # files exchanged their paths or their names. With files that are almost the same, that gives the
     # same two trees as a block that moved in each of them. The data cannot say which it was, and a
-    # count that is too low lets a reviewer miss a review. So the file is compared with the one at
-    # its own path: the higher count.
+    # count that is too low lets a reviewer miss a review. So the file is compared with itself: the
+    # higher count. The lines that stay from a file that the old version removed are no file of the
+    # old version: they have no such pair.
     held: list[tuple[dict, dict]] = []
-    pair_up(was, now, lambda f: (f["key"], f["path"]), held)
+    pair_up(was, now, lambda f: None if f.get("gone") else known_as(f), held)
     for r, n in held:
         if (r["lines"] is None or n["lines"] is None
                 or 2 * in_common(r, n) >= min(len(r["lines"]), len(n["lines"]))):
@@ -2254,7 +2264,7 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         raise CliError(f"input 'verdict' must be one of {', '.join(RETHINK_VERDICTS)}")
     # The text goes on the PR as written, except that it cannot carry a marker of its own.
     clean = lambda v: str(v or "").strip().replace("<!--", "&lt;!--")
-    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "stop_rule", "narrows")}
+    fields = {key: clean(data.get(key)) for key in ("diagnosis", "plan", "narrows")}
     for key in ("diagnosis", "plan"):
         if not fields[key]:
             raise CliError(f"input '{key}' must say something: the card is how the user learns what was decided")
@@ -2935,7 +2945,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--head", required=True, help="the commit the strategists read")
     rt.add_argument("--by", required=True, help="the strategist models with their effort, or \"the user\"")
     rt.add_argument("--input", required=True,
-                    help="JSON: verdict, diagnosis, plan, stop_rule, narrows, agreement, positions")
+                    help="JSON: verdict, diagnosis, plan, narrows, agreement, positions")
     rt.add_argument("--repo-dir", default=".", help="folder inside the repo, for the config (default: .)")
 
     y = sub.add_parser("reply", help="reply in a finding thread from the user's account")

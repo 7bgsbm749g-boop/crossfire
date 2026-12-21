@@ -1804,7 +1804,7 @@ class TestLoop(Base):
         cards = trail((1, 1, 10, 11), (2, 2, 6, 6), (3, 1, 5, 4), (4, 3, 1, 4), (5, 4, 2, 5))
         self.assertFalse(self.due(cards[:2])["due"])
         r = self.due(cards[:3])
-        self.assertEqual((r["due"], r["after_round"], r["limit_reached"]), (True, 3, False))
+        self.assertEqual((r["due"], r["after_round"]), (True, 3))
         self.assertIn("not converging: 1 P0/P1 open after round 3, 1 after round 1", r["reasons"])
         self.assertEqual(ppr.loop_state(cards, [], self.LIMITS)["trend"],
                          "P0/P1 per round: r1 1, r2 2, r3 1, r4 3, r5 4")
@@ -1817,18 +1817,24 @@ class TestLoop(Base):
         # A P0/P1 found after a round without one is a new start, not three rounds without progress.
         self.assertFalse(self.due(trail((1, 1, 0, 1), (2, 0, 2, 2), (3, 1, 0, 1)))["due"])
 
-    def test_a_rethink_starts_the_counts_again_and_the_third_stops(self):
+    def test_a_rethink_starts_the_counts_again_and_no_number_of_rethinks_ends_the_loop(self):
         cards = trail((1, 1, 0, 1), (2, 1, 0, 1), (3, 1, 0, 1), (4, 1, 0, 1), (5, 1, 0, 1), (6, 1, 0, 1))
         self.assertFalse(self.due(cards[:3], rethinks=[3])["due"])
         self.assertFalse(self.due(cards[:5], rethinks=[3])["due"])      # rounds 4 and 5: two rounds only
         r = self.due(cards, rethinks=[3])
-        self.assertEqual((r["due"], r["after_round"], r["limit_reached"]), (True, 6, False))
-        more = cards + trail((7, 1, 0, 1), (8, 1, 0, 1), (9, 1, 0, 1))[0:3]
-        r = self.due(more, rethinks=[3, 6])
-        self.assertEqual((r["due"], r["limit_reached"]), (True, True))
-        text = ppr.rethink_text(ppr.loop_state(more, [{"after_round": 3}, {"after_round": 6}], self.LIMITS))
-        self.assertIn("2 rethinks already ran on this change: say so in the strategists' brief. They must end", text)
-        self.assertNotIn("user", text)
+        self.assertEqual((r["due"], r["after_round"]), (True, 6))
+        first = ppr.rethink_text(ppr.loop_state(cards, [{"after_round": 3}], self.LIMITS))
+        # A rethink that is due after earlier ones is due in the same way. Nothing asks for an end of the
+        # review, also when the config still has the limit that did so.
+        more = cards + trail((7, 1, 0, 1), (8, 1, 0, 1), (9, 1, 0, 1))
+        for limits in (self.LIMITS, {**self.LIMITS, "rethinks": 1}):
+            state = ppr.loop_state(more, [{"after_round": 3}, {"after_round": 6}], limits)
+            self.assertEqual(sorted(state["rethink"]), ["after_round", "due", "reasons"])
+            self.assertEqual((state["rethink"]["due"], state["rethink"]["after_round"]), (True, 9))
+            text = ppr.rethink_text(state)
+            self.assertEqual(text.replace("round 9", "round 6").replace("round 7", "round 4"), first)
+            for word in ("end", "stop", "merge", "user"):
+                self.assertNotIn(word, text)
 
     def test_unreadable_old_card_uses_its_score(self):
         old = {"round": 1, "sha": SHA, "score": 2, "open": {}, "created_at": "t1"}
@@ -1873,6 +1879,9 @@ class TestLoop(Base):
         self.assertTrue(body.startswith("### Rethink after round 3\n\n**Verdict: change approach** · by Model S (xhigh)"))
         self.assertIn("**Why it ran:** not converging: 1 P0/P1 open after round 3, 1 after round 1", body)
         self.assertIn("**Plan:** Ask on a tie; delete the stacked rules.", body)
+        # A rule for the end of the review is not the strategists' to give: the card does not carry one.
+        self.assertNotIn("One review, one fix round, one confirmation.", body)
+        self.assertNotIn("ends when", body)
         self.assertIn("⚠️ **Needs the user's yes:**", body)
         self.assertEqual(ppr.parse_rethink_marker(body), (3, SHA))
         self.assertIsNone(ppr.parse_round_marker(body))
@@ -2383,6 +2392,133 @@ class TestRewrittenHistory(Base):
         self.assertEqual(self.count(({"f": self.text(w)}, {"f": mine, "n": far}, {"f": self.text(w)},
                                      {"m": mine, "f": far})), 482)
 
+    def test_files_that_are_almost_the_same_are_compared_with_themselves_under_new_names(self):
+        block, one = self.BLOCK, self.BELOW
+        other = ["another first line"] + one[1:]
+
+        def with_block(lines, at):
+            return self.text(lines[:at] + block + lines[at:])
+
+        a, b, renamed = self.text(one), self.text(other), ((), [("a", "dir/a"), ("b", "dir/b")], ())
+        for kind in self.BASES:
+            # The change adds the same block to two files. The new version has both files in another
+            # folder and the block in another place in each, and the second file has the first line of
+            # the first one. By the files alone, each file went to the new name of the other one.
+            # GitHub lists each file under its own new name, so each one is compared with itself.
+            trees = ({"a": a, "b": b}, {"a": with_block(one, 50), "b": with_block(other, 350)}, {"a": a, "b": b},
+                     {"dir/a": with_block(one, 350), "dir/b": with_block(one, 50)})
+            self.assertEqual(self.count(trees, kind, renames=renamed), 1002, kind)
+            # The block moves the same way in both: no file has the text that another one had.
+            trees = ({"a": a, "b": b}, {"a": with_block(one, 50), "b": with_block(other, 50)}, {"a": a, "b": b},
+                     {"dir/a": with_block(one, 350), "dir/b": with_block(other, 350)})
+            self.assertEqual(self.count(trees, kind, renames=renamed), 1000, kind)
+            # The files only have new names.
+            trees = ({"a": a, "b": b}, {"a": with_block(one, 50), "b": with_block(other, 350)}, {"a": a, "b": b},
+                     {"dir/a": with_block(one, 50), "dir/b": with_block(other, 350)})
+            self.assertEqual(self.count(trees, kind, renames=renamed), 0, kind)
+
+    def test_files_that_the_new_base_took_are_compared_with_themselves(self):
+        block, one = self.BLOCK, self.BELOW
+
+        def with_block(lines, at):
+            return self.text(lines[:at] + block + lines[at:])
+
+        a, keep = self.text(one), {"s": "kept\n"}
+        old = {**keep, "a": with_block(one, 50), "b": with_block(one, 350)}
+        new = {**keep, "a": with_block(one, 350), "b": with_block(one, 50)}
+        for kind in self.BASES:
+            # The change adds two files that differ only in the place of a block. The base branch takes
+            # them, without the block or with it. The new version has the block in the other place in
+            # each: each file now has the text that the other one had. A file that the change adds is the
+            # file that the new base has at that path, so each one is compared with itself.
+            self.assertEqual(self.count((keep, old, {**keep, "a": a, "b": a}, new), kind), 1000, kind)
+            self.assertEqual(self.count((keep, old, old, new), kind), 1000, kind)
+            # The files are as they were: a rebase alone.
+            self.assertEqual(self.count((keep, old, {**keep, "a": a, "b": a}, old), kind), 0, kind)
+            self.assertEqual(self.count((keep, old, old, old), kind), 0, kind)
+
+    def test_a_block_that_moves_in_files_that_are_almost_the_same_is_never_lost(self):
+        # Two files that are the same or differ by one line, each with a block that the change adds. The
+        # files are in the old base, or the change adds them and the base branch can take them. The
+        # author moves the block in a file, gives the second file the first line of the first one, and
+        # moves files to another folder when GitHub can list that as a rename. Each file is then known
+        # by GitHub's lists, so the count is the lines by which each file differs from itself, also when
+        # a file now has the text that the other one had.
+        rng = random.Random(31)
+        one = [f"line {i}" for i in range(60)]
+        block = [f"block {i}" for i in range(40)]
+
+        def with_block(lines, at):
+            return self.text(lines[:at] + block + lines[at:])
+
+        seen = collections.Counter()
+        for i in range(400):
+            other = list(one) if rng.random() < 0.5 else ["another first line"] + one[1:]
+            before = {"a": (one, rng.choice([5, 50])), "b": (other, rng.choice([5, 50]))}
+            after = {p: (one if p == "b" and rng.random() < 0.5 else lines, rng.choice([5, 50]))
+                     for p, (lines, at) in before.items()}
+            old = {"s": "kept\n", **{p: with_block(*v) for p, v in before.items()}}
+            origin = rng.choice(["in the base", "added", "added and taken", "added and taken with the block"])
+            base = {"s": "kept\n"} if origin.startswith("added") else {"s": "kept\n", "a": self.text(one), "b": self.text(other)}
+            new_base = {"added and taken": {**base, "a": self.text(one), "b": self.text(other)},
+                        "added and taken with the block": dict(old)}.get(origin, base)
+            # A new name is in GitHub's list only for a file that the new base has.
+            moves = [] if origin == "added" else rng.choice([[], ["b"], ["a", "b"]])
+            new = {"s": "kept\n", **{("dir/" + p if p in moves else p): with_block(*v) for p, v in after.items()}}
+            differ = sum(ppr.line_changes(ppr.text_lines(with_block(*before[p])), ppr.text_lines(with_block(*after[p])))
+                         for p in before)
+            exchanged = with_block(*after["a"]) == with_block(*before["b"]) != with_block(*before["a"])
+            seen[origin, len(moves), exchanged] += 1
+            for kind in self.BASES:
+                count = self.count((base, old, new_base, new), kind, renames=((), [(p, "dir/" + p) for p in moves], ()))
+                about = f"case {i}: {origin}, {kind}, new names {moves}, {before} to {after}"
+                self.assertIn(count, (differ,) if kind == "complete" else (differ, None), about)
+        # Each origin has cases with no, one and two new names (not "added"), and cases where a file has
+        # the text that the other one had.
+        self.assertEqual(len({k[0] for k in seen if k[2]}), 4)
+        self.assertEqual(len({k[:2] for k in seen}), 10)
+
+    def test_a_removed_file_that_the_base_branch_changed_counts_the_lines_that_go_with_it(self):
+        f = [f"l {i}" for i in range(100)]
+        more = self.text(f[:50] + [f"new {i}" for i in range(30)] + f[50:])
+        gone = ({"t": self.text(f), "s": "s\n"}, {"s": "s\n"})
+        for kind in self.BASES:
+            # The change removes a file. The base branch adds 30 lines to it, and the author keeps the
+            # removal: those 30 lines go too, and no reviewer saw them go.
+            self.assertEqual(self.count((*gone, {"t": more, "s": "s\n"}, {"s": "s\n"}), kind), 30, kind)
+            # The base branch did not change the file, or only removed lines from it.
+            self.assertEqual(self.count((*gone, {"t": self.text(f), "s": "s\n"}, {"s": "s\n"}), kind), 0, kind)
+            self.assertEqual(self.count((*gone, {"t": self.text(f[:60]), "s": "s\n"}, {"s": "s\n"}), kind), 0, kind)
+            # The base branch removed the file too. Only a complete list of its changes says that it did
+            # not rename the file.
+            self.assertEqual(self.count((*gone, {"s": "s\n", "u": "u\n"}, {"s": "s\n", "u": "u\n"}), kind),
+                             0 if kind == "complete" else None, kind)
+            # The author brings the file back as the base branch has it: the 100 lines that the old
+            # version removed.
+            self.assertEqual(self.count((*gone, {"t": more, "s": "s\n"}, {"t": more, "s": "s\n"}), kind), 100, kind)
+
+    def test_a_file_that_moves_to_the_path_of_a_removed_file_is_not_that_file(self):
+        f, g = [f"l {i}" for i in range(100)], [f"g {i}" for i in range(100)]
+        # The change removes `t`. The base branch adds the same line to `t` and to `g`.
+        old = ({"t": self.text(f), "g": self.text(g), "s": "s\n"}, {"g": self.text(g), "s": "s\n"})
+        new_base = {"t": self.text(["header"] + f), "g": self.text(["header"] + g), "s": "s\n"}
+        for kind in self.BASES:
+            # A rebase alone: the new line of `t` goes with the file.
+            self.assertEqual(self.count((*old, new_base, {"g": new_base["g"], "s": "s\n"}), kind), 1, kind)
+            # The author also moves `g` to the path of `t`: a move adds no line to that.
+            self.assertEqual(self.count((*old, new_base, {"t": new_base["g"], "s": "s\n"}), kind), 1, kind)
+            # A copy of `g` at the path of `t`: the 100 lines that `t` did not have.
+            self.assertEqual(self.count((*old, new_base, {"t": new_base["g"], "g": new_base["g"], "s": "s\n"}), kind),
+                             100, kind)
+
+    def test_a_file_with_the_name_none_is_not_the_file_of_a_missing_path(self):
+        doc = self.text([f"row {i}" for i in range(300)])
+        # The base branch took the file that the change adds, with one more line: a rebase alone.
+        for name in ("None", "other"):
+            trees = ({name: "one\n"}, {name: "two\n", "a": doc}, {name: "one\n", "a": doc + "extra\n"},
+                     {name: "two\n", "a": doc + "extra\n"})
+            self.assertEqual(self.count(trees), 0, name)
+
     def test_a_copy_of_a_file_that_the_base_branch_took_counts_with_no_file_versions(self):
         x = self.text([f"x {i}" for i in range(300)])
         mine = x.replace("x 7\n", "x 7, by the change\n")
@@ -2576,7 +2712,7 @@ def renames_as_git_finds_them(old, new):
     close = []
     for s in gone:
         for d in came:
-            a, b = old[s].split("\n"), new[d].split("\n")
+            a, b = ppr.text_lines(old[s]), ppr.text_lines(new[d])
             shared = sum((collections.Counter(a) & collections.Counter(b)).values())
             if 2 * shared >= max(len(a), len(b)):
                 close.append((old[s] != new[d], -shared, s, d))
@@ -2768,6 +2904,12 @@ class TestRewrittenHistoryAtRandom(unittest.TestCase):
                                                for i in range(ppr.COMPARE_FILE_LIMIT)]
         return count, ppr.changed_lines(gh, "/repos/o/r", SHA, SHA2, BASE1, BASE2)
 
+    def test_the_renames_of_these_tests_are_found_by_the_lines_of_git(self):
+        # The line end of the last line is no line: two files with no line in common are no renamed file.
+        self.assertEqual(renames_as_git_finds_them({"f": "one\n"}, {"g": "two\n"}), [])
+        self.assertEqual(renames_as_git_finds_them({"f": "one\ntwo\n"}, {"g": "one\nthree\n"}), [("f", "g")])
+        self.assertEqual(renames_as_git_finds_them({"f": "one\n", "h": "x\n"}, {"g": "one\n", "h": "x\n"}), [("f", "g")])
+
     def test_the_count_is_never_below_what_the_author_changed(self):
         # The renames are as the steps made them, and then as Git finds them: a file that the change
         # copies and removes is then a renamed file.
@@ -2885,13 +3027,14 @@ class TestLocalLoop(Base):
         with self.assertRaisesRegex(ppr.CliError, "a rethink is due after round 3"):
             self.record(4, [F("S4")])
         inp = self.write("rethink.json", {"verdict": "continue", "diagnosis": "Three real bugs.", "plan": "Go on.",
-                                          "agreement": "agreed"})
+                                          "stop_rule": "Stop after one more round.", "agreement": "agreed"})
         res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA,
                                                  by="Model S (xhigh), Model T (xhigh)", input=inp, repo_dir="."))
         self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
         rec = json.loads((self.records / "r-feat-x.json").read_text(encoding="utf-8"))
         self.assertEqual([(r["after_round"], r["verdict"], r["by"], r["agreement"]) for r in rec["rethinks"]],
                          [(3, "continue", "Model S (xhigh), Model T (xhigh)", "agreed")])
+        self.assertNotIn("stop_rule", rec["rethinks"][0])               # no rule for the end of the review is kept
         again = ppr.cmd_rethink(argparse.Namespace(
             repo="o/r", pr=None, branch="feat/x", after_round=3, head=SHA, by="Model S (xhigh)", repo_dir=".",
             input=self.write("other.json", {"verdict": "stop", "diagnosis": "No.", "plan": "Stop."})))
@@ -2954,8 +3097,9 @@ class TestLocalLoop(Base):
 
     def test_strategist_config(self):
         cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]
-        self.assertEqual(([s["name"] for s in cfg["strategists"]], cfg["limits"]["rethinks"],
-                          cfg["limits"]["debate_rounds"]), (["Model S", "Model T"], 2, 3))
+        self.assertEqual(([s["name"] for s in cfg["strategists"]], cfg["limits"]["debate_rounds"]),
+                         (["Model S", "Model T"], 3))
+        self.assertNotIn("rethinks", cfg["limits"])
         ok = {"name": "S", "native": {}}
         for bad, msg in (([{"name": "S"}], "strategists.0. needs at least one runner"),
                          ([{"t3": {}}], "strategists.0. needs a \"name\""),

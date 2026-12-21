@@ -90,14 +90,13 @@ bypassing a harness approval prompt.
 
    Start its brief with the issue, the finding's id and its review thread (if
    it has no thread: the score card that lists it, or else the PR and the
-   reviewed commit that the issue names), and with the rethink card if a
-   rethink moved the finding. In that PR the finding is fixed: the same
-   finding is not moved to a follow-up a second time. If its review cannot end
-   (a rethink's verdict is `stop`, or every fix narrows a requirement), leave
-   that PR open and say so in the report.
+   reviewed commit that the issue names). In that PR the finding is fixed:
+   the same finding is not moved to a follow-up a second time. If its review
+   cannot end (the user chose to stop, or every fix narrows a requirement),
+   leave that PR open and say so in the report.
    The review of a follow-up PR can find other real bugs. They are fixed in
    that PR, like every finding. If that review moves a different finding out
-   (the same four cases, crossfire "Fix it"), file its issue, put it on the
+   (the same three cases, crossfire "Fix it"), file its issue, put it on the
    list and take it through this flow too. The work ends when the list is
    empty; crossfire's loop rules limit each PR.
    Do not start a follow-up that the user chose to leave, one whose fix needs
@@ -198,10 +197,10 @@ Ask only when:
 - you cannot prove the change;
 - the gate cannot pass and you cannot fix that yourself;
 - crossfire asks: a disputed P0, a disputed P1 after two replies, strategists
-  that did not agree after their debate, a fix or a rethink plan that narrows
-  a requirement, or a merge with a P0/P1 open. A loop that
-  does not converge is not a reason to ask: crossfire runs a rethink and acts
-  on its verdict;
+  that did not agree after their debate, strategists that advise to end the
+  review below 5/5, or a fix or a rethink plan that narrows a requirement. A
+  loop that does not converge is not a reason to ask, and not a reason to
+  stop: crossfire runs a rethink and the review goes on;
 - the user said "no crossfire" but the change needs review and they gave no
   compelling reason (see "Deciding on crossfire");
 - the next step is outside the permissions above;

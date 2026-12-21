@@ -170,8 +170,9 @@ A review loop goes wrong in a few known ways: each fix brings the next finding,
 confirmation rounds keep finding new things, or the fixes grow larger than the
 change. The implementer inside the loop is the last to see it, and the user
 cannot judge it from a question. So the command watches the loop, and a
-**rethink** by two strong models, each with a fresh context, decides what to
-do. The user is told, not asked.
+**rethink** by two strong models, each with a fresh context, decides how you
+go on. The user is told, not asked. A rethink does not decide when the review
+ends ("How a review ends" below).
 
 - **Stable findings.** A finding keeps its id and severity unless its code
   changed or the reviewer gives new evidence. Reviewers must not re-rate
@@ -215,9 +216,17 @@ do. The user is told, not asked.
   `crossfire round` and `crossfire status` have `loop.trend` and
   `loop.rethink` (`due`, `after_round`, `reasons`), and `crossfire round`
   refuses the next round until the rethink is recorded. The last three are
-  yours to see. All counts start again after a rethink. When a rethink is due
-  after 2 [`rethinks`] rethinks already ran, those did not end the loop: this
-  one must end it ("Rethink", the brief's rules).
+  yours to see. All counts start again after a rethink. A rethink that is due
+  after earlier rethinks runs in the same way.
+- **How a review ends.** A review is done when its last round is 5/5 and the
+  gate passes ("Score, gate and approval"). Until then it goes on: a fix round
+  while a P0 or P1 is open, a P2 confirmation round while only P2s are open.
+  There is no hard cap: no number of rounds or of rethinks ends a review. Only
+  the user ends a review below 5/5: they choose to merge with follow-ups, or
+  to stop. A rethink changes how you go on. It never ends the review, and it
+  sets no rule that ends it later. If a verdict, a plan or a debate reply has
+  such a rule (a last round, a number of rounds, "stop if the next round finds
+  a P1"), that part has no force: build the rest of the plan and go on.
 - **P2s never start a fix round.** They end in the confirmation round: fixed and
   confirmed, or declined with a reason.
 - **Fix it; do not leave it for the user.** A finding that is left as a
@@ -233,7 +242,6 @@ do. The user is told, not asked.
     the unsure input. Do not add a rule.
 
   A real finding leaves this change as a follow-up only when:
-  - a rethink's plan moves it;
   - the user chose it (in the request, or as the answer to a question);
   - every fix narrows a requirement and the user has not agreed ("Keep what
     the user asked for");
@@ -270,8 +278,10 @@ do. The user is told, not asked.
 A rethink is one study of the whole loop by two **strategists**: strong models
 from different companies, each with a fresh context, that made none of the
 fixes and none of the reviews. Each one answers: is the loop converging, is
-the approach right, and how does the review end. If they agree, you act on
-their verdict without asking the user. If they do not agree, they debate.
+the approach right, and what do you do next. If they agree on how to go on,
+you act on their verdict without asking the user. If they do not agree, they
+debate. They do not decide when the review ends ("How a review ends"): if
+they think that it should end below 5/5, that is advice, and the user decides.
 
 **When.** As soon as a reason in "A rethink, not a question" holds: before the
 next fix, not after one more try. Reviews that already run may finish.
@@ -295,7 +305,9 @@ left, the model is not available) goes to:
 
 Say on the card (in `--by`) and to the user which strategist was replaced, by
 which, and why. If no strategist at all can run, do not decide alone: start no
-fix, leave the change as it is, and report (step 6).
+fix, and ask the user ("Asking the user"): the options are to go on with your
+plan, to merge with follow-ups, and to stop. Record the answer as the rethink
+("Record it", `--by "the user"`).
 
 **Material.** The strategists read the loop's evidence folder (step 3): every
 round's raw reviewer replies, briefs and ledgers, and every test or probe you
@@ -329,17 +341,19 @@ Answer in this order:
 3. Review the implementer's plan. Give 2 to 6 options; one of them is "keep the code as it is and
    stop". Rate each out of 10 for: correct on real input, simple, effort for the software's user,
    cost to build, cost to review. Mark each: keeps every requirement, yes or no.
-4. Recommend one option. Say how the review ends after it: what is built first (for guessing code,
-   a test from the real data that must pass before the code changes), which rounds run, and the rule
-   that ends them.
+4. Recommend one option. Say what is built first (for guessing code, a test from the real data that
+   must pass before the code changes) and which rounds run after it.
 
 Rules: ground every claim in a file, a line or a command you ran, and cite it. Where two designs
 differ, measure them on the real data; do not argue. If you cannot run a measurement, give the exact
 command: the implementer runs it and sends you the output. Do not propose to weaken the review
 (fewer reviewers, a narrower brief, lower severities): the review is not the fault to fix. Prefer
 removing code that fix rounds added to adding code. If a P0 is open, say so first.
-If "Rethinks so far" lists <the `rethinks` limit> or more, they did not end the loop. Choose `stop` or
-`merge-with-follow-ups`, or show by a measurement on the real data why one more change ends it.
+You do not decide when the review ends, and you set no rule for that (no last round, no number of
+rounds, no "stop if the next round finds a P1"). The review goes on until its last round is 5/5,
+unless the user ends it. If you think that the change should merge with findings open, or should
+stop, give that verdict: it is advice to the user, who decides. Then "plan" still says what to do if
+the review goes on.
 
 Your reply is the report: nobody reads files you leave behind. Reply in plain English, at most
 about 1,200 words, with the ratings as one table and each measurement with its command, and end
@@ -347,7 +361,6 @@ with only this JSON:
 {"verdict":"continue|change-approach|merge-with-follow-ups|stop",
  "diagnosis":"2-3 sentences: what the loop is, and why",
  "plan":"what to do next, in order",
- "stop_rule":"how the review ends",
  "narrows":"the requirement that the plan takes away from, and what users lose; empty if none"}
 ```
 
@@ -355,7 +368,7 @@ Save each whole reply in the evidence folder. If a strategist gives a command
 that it could not run, run it and send the output, unchanged, to both.
 
 **Compare.** The strategists **agree** when they give the same verdict and
-their plans lead to the same code and the same end of the review. A difference
+their plans lead to the same code. A difference
 of wording or of detail is not a disagreement. If you are not sure, they do
 not agree. Do not pick a side, and do not mix the two plans yourself.
 
@@ -395,8 +408,9 @@ that holds applies:
    both:
    `<N> exchanges have not ended this debate. Name the new evidence that the last exchange brought. If it brought none, the debate is at its end: set "final": true.`
 
-**Act on the verdict.** An agreed verdict binds you. If you have evidence that
-a claim in it is wrong, send it to both strategists once; they decide.
+**Act on the verdict.** An agreed `continue` or `change-approach` binds you.
+If you have evidence that a claim in it is wrong, send it to both strategists
+once; they decide.
 - `continue`: the findings are real, separate bugs. Run the round that was
   due: a fix round if a P0/P1 is open, the next P2 confirmation round if only
   P2s are open (its count starts again).
@@ -407,10 +421,14 @@ a claim in it is wrong, send it to both strategists once; they decide.
   if a P0/P1 was open, the confirmers of the P2 fixes if only P2s were open.
   A coverage review is a full review of the changed code, so this is never a
   fix round that P2s started.
-- `merge-with-follow-ups`: with only P2s open, decline them as follow-ups with
-  issues ("Fix it"), mirror, and finish at 5/5. With a P0/P1 open, the user
-  decides.
-- `stop`: leave the change unmerged and report (step 6).
+- `merge-with-follow-ups` or `stop`: the strategists advise to end the review
+  below 5/5. That is the user's decision, never theirs and never yours. Ask
+  ("Asking the user") with their advice and their reasons in two or three
+  lines. The options are to go on with the strategists' plan, to merge with
+  follow-ups (each open finding gets an issue, "Fix it"), and to stop. Do not
+  start a fix while you wait. Record the user's decision as the rethink
+  ("Record it"). With no answer, the change stays as it is, unmerged, and you
+  report (step 6).
 
 **No agreement.** The user decides. Ask ("Asking the user") with each
 strategist's final position in 2-3 lines and its strongest evidence, what both
@@ -418,12 +436,14 @@ agree on, and the evidence that would settle the rest. The options are each
 strategist's plan, and to stop. Do not start a fix while you wait.
 
 **Record it.** Write the verdict JSON to a file, with `"agreement"`: `agreed`,
-`agreed-after-debate` or `not-agreed`. For `not-agreed`, the verdict is the
-user's decision, and `"positions": [{"by": "<model (effort)>", "position":
-"<its final verdict and plan, one line>"}, ...]` gives each side. Then run
+`agreed-after-debate` or `not-agreed`. When the user decided (the strategists
+did not agree, they advised to end the review below 5/5, or none could run),
+the verdict is the user's decision, and `"positions": [{"by": "<model
+(effort)>", "position": "<its final verdict and plan, one line>"}, ...]` gives
+each strategist's side. Then run
 `crossfire rethink --repo OWNER/REPO --pr N --after-round K --head <sha> --by
 "<the strategists with their effort>" --input <file>` (`--by "the user"` only
-for `not-agreed`; local mode: `--branch <branch>` in place of `--pr N`). It
+when the user decided; local mode: `--branch <branch>` in place of `--pr N`). It
 posts a rethink card on the PR, adds the rethink to the review record, and
 lets the next round through. The first verdict recorded for a round stays: a
 second run for the same round changes nothing and says so. Record every
@@ -436,13 +456,14 @@ ratings, the verdict, and what you do now. Do not wait for an answer.
 
 **Ask the user only when:**
 - the strategists did not agree after their debate;
+- the strategists advise to end the review below 5/5 (`merge-with-follow-ups`
+  or `stop`), or no strategist could run;
 - the plan narrows a requirement (`narrows` is not empty). Show what users
   lose. Without a yes, use the best-rated option that keeps every requirement;
-- the verdict is `merge-with-follow-ups` and a P0/P1 is open;
 - a P0 is disputed, or a P1 stays disputed after two replies.
 
-A loop that comes back after rethinks is not a reason to ask: the strategists
-end it (the brief's rule for "Rethinks so far").
+A loop that comes back after rethinks is not a reason to ask, and not a reason
+to stop: run the next rethink when it is due, and go on.
 
 ## Status card (every round)
 
@@ -475,8 +496,8 @@ three counted rules of "A rethink, not a question" yourself.
 
 Crossfire asks rarely: a loop that does not end goes to a rethink, never to a
 question. The questions that remain (a disputed finding, strategists that did
-not agree, a fix or a plan that narrows a requirement, a merge with a P0/P1
-open, a coverage gap) use this format. The user often sees only the question dialog, much
+not agree, strategists that advise to end the review below 5/5, a fix or a
+plan that narrows a requirement, a coverage gap) use this format. The user often sees only the question dialog, much
 later, without the conversation. The dialog alone must let them decide. Use
 the question tool (`AskUserQuestion` in Claude Code, `request_user_input` in
 Codex).
@@ -525,11 +546,11 @@ not, rewrite it.
 
 Example:
 ```
-akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because a merge with a P1
-open needs your yes. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
+akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because only you end a
+review below 5/5. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
 Astra, both xhigh) found that the real Windows test passes and that rounds 4-6
-only found edge cases of earlier fixes. They agreed at once: merge with
-follow-ups.
+only found edge cases of earlier fixes. They agreed at once, and they advise:
+merge with follow-ups.
 - F52 (P1): when a user reruns setup with the same path in other letter case,
   the broker restarts and the user must unlock the vault again.
 - F53 (P2): docs/windows.md gives a relay command that fails in Windows
@@ -548,7 +569,7 @@ Which way do you want to finish?
   Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
   reviews the changed code; it can report new findings. If the round ends at
   5/5, the bot approves, I merge when CI is green and release v0.82.0. If it
-  finds a new P0/P1, the next rethink decides.
+  finds a new P0/P1, the review goes on with the next fix round.
 > Stop here
   The PR stays open and unmerged at 3/5.
 ```
@@ -979,12 +1000,12 @@ item 4).
 
 Stuck: a P1 stays disputed after two replies, a P0 is disputed, or the
 strategists did not agree. Show both sides in 2-3 lines each and let the user
-decide. Stopped: a rethink's verdict
-was `stop`, or no strategist could run. The change stays unmerged; report the
-state, each rethink and the options. Merge with follow-ups: a rethink's verdict
-with only P2s open, or the user's choice with a P0/P1 open. File an issue for
-each open finding and link the issues in the report and in the PR body. They
-stay your work ("Fix it").
+decide. Stopped: the user chose to stop, or a question about the end of the
+review got no answer. The change stays unmerged; report the state, each
+rethink and the options. Merge with follow-ups: the user chose it. File an
+issue for each open finding and link the issues in the report and in the PR
+body. They stay your work ("Fix it"). Nothing else ends a review below 5/5
+("How a review ends").
 
 In local mode, do not push unless the user or the shipping skill asked.
 

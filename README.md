@@ -68,7 +68,7 @@ next step (see [Roadmap](#roadmap)).
    P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A real
    finding is fixed in this review, also when it is in older code that the
    change uses, when the fix is large, or when it is only a P2. It becomes a
-   follow-up issue only when the strategists or you decide so, or when the
+   follow-up issue only when you decide so, or when the
    fix does not belong in the change. With the shipping skill the agent then
    fixes each follow-up in its own PR, without a new request from you.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
@@ -87,8 +87,8 @@ next step (see [Roadmap](#roadmap)).
    rounds in a row do not bring the open P0/P1 count down, confirmation rounds
    keep leaving findings open, or a P0/P1 is still open after four rounds. Then
    the next round is refused until two **strategists** have studied every
-   round and decided: continue, change the approach, merge with follow-ups, or
-   stop. The strategists are your strongest models, from different companies,
+   round and decided how to go on: continue, or change the approach. The
+   strategists are your strongest models, from different companies,
    each with a fresh context. There are always two: if one cannot run,
    another model takes its seat. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
@@ -96,10 +96,11 @@ next step (see [Roadmap](#roadmap)).
    on exchanges does. The agent
    acts on an agreed verdict and tells you. It asks you only when the
    strategists cannot agree, when the plan takes away something you asked for,
-   or when a merge would leave a P0/P1 open. If rethinks did not end a loop,
-   the next one must end it: stop, merge with follow-ups, or a change that a
-   measurement shows will end it.
-8. **Done** at 5/5 (the bot approves), or at a rethink's verdict.
+   or when the strategists advise to end the review below 5/5. The strategists
+   do not decide when a review ends, and they set no rule for that. No number
+   of rounds or of rethinks ends a review: it goes on until 5/5.
+8. **Done** at 5/5 (the bot approves). Only you end a review below 5/5: you
+   choose to merge with follow-ups, or to stop.
 
 After every round the agent shows you a status card: the goal, the state before
 review, what "done" means, what this round found (new bugs, variants, fixes of
@@ -242,7 +243,6 @@ agent runs any measurement that it cannot run itself.
 | `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
 | `confirmation_rounds` | 2 | Rounds after a round with no P0/P1 (P2 confirmation rounds) that may each leave a finding open, a new one or a fix that was not confirmed, before a rethink is due. |
-| `rethinks` | 2 | Rethinks on one change after which the next one must end the loop: stop, merge with follow-ups, or a change that a measurement shows will end it. |
 | `debate_rounds` | 3 | Exchanges in a debate after which the strategists are asked what new evidence the last one brought. No number of exchanges ends a debate: only the strategists do. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
@@ -400,17 +400,24 @@ two sets has counts, whatever the pairs are. That is not so for lines that
 only changed place, because the lines that two files have in common do not
 say where the lines are.
 
-One pair is made before all others. A file that is at the same path in both
-sets, and that is the same file in GitHub's lists, stays one pair when its
-two versions have at least half of the lines of the shorter one in common,
-or when one of them cannot be read. The reason: the same two sets of files
-can come from two histories. Two files that are almost the same exchanged
-their paths, or a block moved to another place in each of them. GitHub's
-data does not say which one it was, and a count that is too low lets a
-reviewer miss a review. So the command compares such a file with the file
-at its own path, which gives the higher count. Files that are almost the
-same and that exchanged their paths then count the lines by which they
-differ, and so does a file that moved to the path that a file like it left.
+One pair is made before all others. A file that GitHub's lists know as one
+file in both sets stays one pair when its two versions have at least half of
+the lines of the shorter one in common, or when one of them cannot be read.
+That is so at the same path and under a new name, and also for a file that
+the old version adds and that the new base has, because the base branch
+took it. The reason: the same two sets of files can come from two histories.
+Two files that are almost the same exchanged their paths or their names, or
+a block moved to another place in each of them. GitHub's data does not say
+which one it was, and a count that is too low lets a reviewer miss a review.
+So the command compares such a file with itself, which gives the higher
+count. Files that are almost the same and that exchanged their paths then
+count the lines by which they differ, and so does a file that moved to the
+path that a file like it left.
+
+GitHub's lists know no such file when only the change adds a file and the
+new version has it under another name. Its content then says which file it
+is, as it does for Git: the same content under another name counts no line,
+and a block that moved in such a file counts.
 
 This costs about one request for each 15 listed files, also when a rebase
 changed nothing.
@@ -421,10 +428,13 @@ or gives no count:
 - **A conflict that the author resolved.** Where the new base and the change
   both changed the same lines, the replay keeps the lines of both. So a
   resolved conflict counts a few lines, and so does a line of the base
-  branch that the new version dropped. A file that the change and the base
-  branch both added is replayed in the same way: the lines that the two
-  share stay once. So when the base branch took the first commits of the
-  change, only the lines that the later commits replaced count.
+  branch that the new version dropped. The same applies to a file that the
+  change removes: the lines that the base branch added to it go with the
+  file, so they count while the new version does not have them, also after
+  a rebase alone. A file that the change and the base branch both added is
+  replayed in the same way: the lines that the two share stay once. So when
+  the base branch took the first commits of the change, only the lines that
+  the later commits replaced count.
 - **Two files at one path.** When the change moves a file to a path where
   the new base has another file, a rebase alone has no result. The command
   takes the change's file at that path. So the base's file counts in full
@@ -439,11 +449,11 @@ or gives no count:
   renamed a file this way, and only the old version lists it, the count is
   unknown if the base branch added a file with the same content. If the
   content changed too, the two are different files.
-- **Files that are almost the same.** A file is compared with the file at
-  its own path when the two are almost the same (see above). So files that
-  only moved can count lines: two 300-line files that differ in 120 lines
-  and that exchanged their paths count 480 lines. The cost is one coverage
-  review that was not necessary.
+- **Files that are almost the same.** A file that GitHub's lists know in
+  both sets is compared with itself when its two versions are almost the
+  same (see above). So files that only moved can count lines: two 300-line
+  files that differ in 120 lines and that exchanged their paths count 480
+  lines. The cost is one coverage review that was not necessary.
 - **A copy next to a renamed file.** When the change renames a file and also
   adds a copy of it, GitHub can give the copy as the renamed file in one
   list and not in the other. A rebase alone can then count a few lines of
@@ -563,26 +573,27 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
   "verdict": "change-approach",
   "diagnosis": "Each fix made the matcher guess more; four of the last five P1s are in fix code.",
   "plan": "Match one clear candidate or ask the user. Delete the tie-break rules added in rounds 2-4.",
-  "stop_rule": "One fix round with the whole panel, then one confirmation round.",
   "narrows": "",
   "agreement": "agreed-after-debate"
 }
 ```
 
-Records the strategists' verdict on a loop: `continue`, `change-approach`,
-`merge-with-follow-ups` or `stop`. `diagnosis` and `plan` are required.
-`agreement` (optional) says how they came to it: `agreed`,
-`agreed-after-debate` or `not-agreed`. With `not-agreed` the verdict is your
-decision, and `"positions": [{"by": "…", "position": "…"}, …]` must give the
-final position of each strategist; the card lists them. It
+Records the verdict of a rethink: `continue`, `change-approach`,
+`merge-with-follow-ups` or `stop`. The strategists decide between the first
+two. The last two end the review below 5/5, so they are your decision: the
+strategists can only advise them. `diagnosis` and `plan` are required.
+`agreement` (optional) says how the strategists came to their position:
+`agreed`, `agreed-after-debate` or `not-agreed`. With `not-agreed` the verdict
+is your decision, and `"positions": [{"by": "…", "position": "…"}, …]` must
+give the final position of each strategist; the card lists them. It
 posts a rethink card on the PR (why the rethink ran, the verdict, the
-diagnosis, the plan, how the review ends), adds the rethink to the review
-record, and lets the next round through. The counts that made the rethink due
+diagnosis, the plan), adds the rethink to the review
+record, and lets the next round through. The input has no rule for the end of
+the review: a `stop_rule` in it is not used. The counts that made the rethink due
 start again. A non-empty `narrows` puts a ⚠️ line on the card: the plan takes
-away part of what the user asked for and needs their yes. After `rethinks`
-rethinks on one change, the message for the next due rethink tells the agent
-that the strategists must now end the loop. `--by "the user"` is for a
-`not-agreed` verdict that you decided. The first verdict for a round stays:
+away part of what the user asked for and needs their yes. The number of
+rethinks that already ran on a change changes nothing. `--by "the user"` is
+for a verdict that you decided. The first verdict for a round stays:
 running it again for the same round gives `"status": "exists"` with that
 verdict. If the input is not the one on the card, it is not written to the
 review record either, and the result has a warning. With `--branch` it needs
