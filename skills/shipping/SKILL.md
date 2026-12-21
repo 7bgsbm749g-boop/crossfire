@@ -11,8 +11,8 @@ Your updates and final message go unread until long after you stop.
 
 ## Pick the flow
 
-- **ship** ("ship", "ship it", "ship this"): finish, prove, file, review, merge,
-  release.
+- **ship** ("ship", "ship it", "ship this"): finish, prove, file, decide
+  whether to review, merge and release.
 - **slip** ("slip", "slip it", "slip this"): the same, but stop at a PR that is
   ready to merge. Never merge, never enable auto-merge, never enter a merge
   queue, never push to the default branch. Disable existing auto-merge and leave
@@ -40,18 +40,22 @@ bypassing a harness approval prompt.
 
 ## Steps
 
-1. **Peer review.** Only if implementation has not started, ask one Opus 5.5
-   subagent and one Astra 6.3 subagent to proofread the brief before writing
-   code. If any code for the change already exists, skip this step and go
-   straight to step 2. The Crossfire code review in step 5 still applies.
+1. **Peer review of the brief.** Skip by default. Always skip if implementation
+   has started. For new work, read the relevant code yourself. If the goal is
+   clear and the change follows an existing pattern, go straight to step 2.
+   Bring in one Opus 5.5 and one Astra 6.3 subagent only if you can name a
+   decision where a wrong assumption would cause harm or substantial rework
+   and a second opinion could change the plan. Give them that question with
+   the brief (for example, can old clients still read the proposed format?).
+   Decide on code review separately in step 5.
 2. **Finish the change.** Smallest change that meets the user's goal. Fix the
    case that happened, not every case that could. If on the default branch,
    create a branch first.
 3. **Prove it.** See "Proof".
 4. **File the PR** (skip if one exists for the branch). See "Filing".
-5. **Review with `crossfire`** in PR mode, unless you decide it is not needed
-   (see "Deciding on crossfire"). It runs the review rounds, pushes each round,
-   and mirrors them to the PR with the `crossfire` command.
+5. **Decide on code review** using "Deciding on crossfire" below. Make the
+   decision yourself before starting any reviewers. If needed, run
+   `crossfire` in PR mode and mirror the rounds to the PR.
 6. **Babysit.** In T3 Code call `link_pull_request`, then `watch_pull_request`,
    and end the turn while checks run; T3 wakes you on changes. Elsewhere, wait
    with `gh pr checks <n> --watch`, then read new comments. Act only on checks
@@ -59,8 +63,10 @@ bypassing a harness approval prompt.
    findings (prove each fix before pushing); retry only clearly flaky
    infrastructure failures. Reply to feedback you decline with a short, factual
    reason. Do not let feedback grow the PR beyond the goal.
-   If the base branch moves, rebase and re-run checks; if a rebase changes
-   behaviour, run one more crossfire round on the changed code.
+   If the base branch moves, rebase and re-run checks. If a fix or rebase
+   changes the scope or behaviour, update the proof. Reassess any skip on
+   the new diff and update the PR body. If review already ran, have the
+   changed code reviewed again.
 7. **Gate.** All true on the latest head:
    - crossfire's last round is 5/5 and the bot approved it (every P2 fixed and
      confirmed, or declined with a reason, and every round 1 reviewer reviewed
@@ -118,28 +124,39 @@ keep the PR watch on so something wakes you.
 
 ## Deciding on crossfire
 
-Crossfire costs several reviewer runs. Decide whether this change needs it.
+If the user requested Crossfire or the repo requires it, run it. For a
+"no crossfire" request, follow the rule below before starting any review.
+Read the whole diff against the base and the proof from step 3. Ask yourself
+what could still go wrong, who would be affected, and what an independent
+reviewer could catch. A line count, file name or change in behaviour alone
+does not decide this.
 
-**Skip it** only when a reviewer could not find a real bug that your proof
-misses: changes to docs, comments, wording or translations only; a version bump
-or a config value with no behaviour change; generated files; a clean revert of
-one earlier commit; a typo in a string. When you skip, say why in one line in
-the PR body and in the report.
+**Skip** routine changes when the effects are easy to trace, a mistake would
+be minor and easy to undo, and direct checks cover the affected cases.
+For example, skip a local sort fix after checking both directions and ties,
+or a mechanical rename across many files after checking references and types.
+Give the reason and the check in one line in the PR body and the report.
+Keep all other proof and merge requirements.
 
-**Run it** whenever the change alters behaviour, and always when it touches
-security, auth, secrets, data storage, concurrency, public interfaces,
-migrations, CI or release workflows, or is more than about 50 changed lines of
-code. When unsure, run it.
+**Run** when a mistake could cause serious harm, even in one line, or when
+another reader could catch a realistic failure your checks do not cover.
+Look for changes to who can access data, what gets stored or deleted, how
+concurrent operations interact, what callers can rely on, or what CI can
+publish. A label on a permissions screen can be routine. Changing the default
+permission needs review even if the happy path passes. If you are unsure,
+trace the callers or check the missing case. Run if material doubt remains.
+
+This decision is for starting a review. Once it starts, follow Crossfire's
+rules for finishing it.
 
 **The user says "no crossfire"** (or "ship with no crossfire"): do as they say
-when you agree it is not needed. If you think the change really needs review
-(it is in the "always" list above, or you found risk while working) and the
-user gave no compelling reason to skip it, push back once before you merge: use
-the question tool, say what the risk is in one or two lines, and recommend
-running crossfire. A compelling reason is a concrete one, for example the same
-code was already reviewed elsewhere, it is an urgent fix that will get a
-follow-up review, or the user takes the risk knowingly. If the user confirms
-"no crossfire", follow it and record the decision and the risk in the report.
+when you agree it is not needed. If you identify a concrete risk that warrants
+review and the user gave no compelling reason to skip it, push back once
+before you merge. Use the question tool, say what the risk is in one or two
+lines, and recommend running crossfire. A compelling reason could be that the
+same code was reviewed elsewhere, an urgent fix will get a follow-up review,
+or the user takes the risk knowingly. If the user confirms "no crossfire",
+follow it. Record the skip in the PR body and explain the risk in the report.
 In slip, put the question in the final message instead and leave the PR open.
 
 ## Proof

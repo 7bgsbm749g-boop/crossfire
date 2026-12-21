@@ -1,9 +1,14 @@
 ---
 name: crossfire
-description: Use when the user says "crossfire", asks to review a change or run a review loop, or when the shipping skill reaches review.
+description: Use when the user requests Crossfire, a code review or a review loop, or when the shipping skill decides the change needs independent review.
 ---
 
 # Crossfire
+
+For ship or slip, apply [Deciding on crossfire](../shipping/SKILL.md#deciding-on-crossfire)
+before starting a run. If Shipping skipped review, return to its CI checks
+without starting reviewers or posting a score. A direct request for review
+starts the loop even for a small change.
 
 Independent reviewer agents check the change in rounds. You, the implementer,
 verify each finding, fix the real ones with the most direct change that keeps

@@ -11,7 +11,7 @@ crossfire is three things that work together:
 | --- | --- |
 | **`crossfire` skill** | A local review loop. Reviewer agents on models from different providers check your change in rounds. Your coding agent (the implementer) checks every finding against the code, fixes the real ones, and pushes back on the rest with evidence, until no blocking finding is left. |
 | **`crossfire` command** | A small CLI (Python, standard library only) that mirrors each round onto the pull request: a score card, badged inline findings in review threads, replies from the implementer, and an approval when the round is clean. It posts as your own GitHub App bot. |
-| **`shipping` skill** | The end-to-end flow around it. "ship it" takes work to a merged and released PR; "slip it" stops at a PR that is ready for you to merge. It proves the change, files the PR, runs crossfire, babysits CI and merges. |
+| **`shipping` skill** | The end-to-end flow around it. "ship it" takes work to a merged and released PR. "slip it" stops at a PR that is ready for you to merge. Both prove the change, file the PR, decide whether to run crossfire and watch CI. |
 
 <p>
 <img src="assets/badges/p0.svg" height="20" alt="P0">
@@ -26,9 +26,9 @@ The PR comments are a record of a review that already took place: the bot does
 not read the PR and decide anything by itself. So, today, the bot part is for
 show.
 
-It still scratches the itch that hosted review bots like Greptile and CodeRabbit
-scratch: every PR gets a visible review, a score, findings in threads and an
-approval you can trust. And the review behind it is stronger:
+Like hosted review bots such as Greptile and CodeRabbit, crossfire shows the
+review on the PR, with a score, findings in threads and an approval when the
+review is clean. And the review behind it is stronger:
 
 - **Several models from different providers.** By default each round uses a
   reviewer from a different company than your coding agent; configure a panel
@@ -354,18 +354,21 @@ Say **"ship it"** to take the current work to a merged, released PR, or **"slip
 it"** to stop at a PR that is ready for you to merge. The agent then works
 without asking, except when it truly needs you:
 
-1. finish the change on a branch, and prove it (reproduction, tests, running the
-   app);
-2. file the PR;
-3. run crossfire in PR mode (or skip it, with a reason, for docs-only changes
-   and similar);
-4. babysit CI and human reviews;
-5. merge when the gate passes: 5/5 from crossfire (or your "merge with
-   follow-ups"), green checks, up to date (ship only);
-6. release through the repo's own automation, or propose
+1. Before coding, ask peers to check the brief only if their advice could
+   prevent a costly mistake in the plan. Skip this if coding has started.
+2. Finish the change on a branch, prove it and file the PR.
+3. [Decide whether to run crossfire](skills/shipping/SKILL.md#deciding-on-crossfire)
+   from the diff and the proof. The agent records why it skipped review and
+   what it checked. A directly verified sort fix can skip review. A one-line
+   change to access rights gets reviewed. You can always request crossfire.
+4. Watch CI and human reviews.
+5. Merge only on ship, once checks are green, the branch is up to date and
+   the review requirement is met (5/5, your "merge with follow-ups" or a
+   recorded decision to skip).
+6. On ship, release through the repo's own automation, or propose
    [`templates/release-on-merge.yml`](templates/release-on-merge.yml), which
-   sets the version from the PR title and uses the PR body as release notes;
-7. take each follow-up issue that the review left through the same steps as
+   sets the version from the PR title and uses the PR body as release notes.
+7. Take each follow-up issue that the review left through the same steps as
    its own PR, without a new request. The ones that wait for your decision
    are named in the report.
 
