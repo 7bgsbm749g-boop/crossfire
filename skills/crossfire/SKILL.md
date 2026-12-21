@@ -64,7 +64,8 @@ the user's `~/.config/crossfire/config.json`, then the repo's
   when the changed code uses that code (a P0 there stays a P0, and a bug that
   the change makes reachable is rated as the change's own). Merge is not
   blocked, but approval waits for the P2 confirmation round (step 5).
-- **Not a finding**: style, theory, "what if", unsupported versions or setups,
+- **Not a finding**: a preference between designs that both work and meet the
+  requirements, style, theory, "what if", unsupported versions or setups,
   out-of-scope paths, and process rules applied to old code. Drop these. A
   real bug in code that the change does not use is not part of this review:
   it gets an issue, and "Fix it" says who fixes it.
@@ -267,10 +268,11 @@ ends ("How a review ends" below).
   briefs, the reviewers and the kinds of round stay as this skill gives them,
   from round 1 to the end. Never narrow a brief, tell a reviewer to report
   less, drop a reviewer, lower a severity or rename a round to make a loop end.
-  If the loop does not end, the fault is in the design or in the fixes. A
-  rethink looks at those. A known bound does not change the method: it is a
-  fact about the problem, it has a reason that the reviewers check, and they
-  can dispute it.
+  A rethink checks the findings as well as the design and the fixes. A
+  reviewer can mistake a preference for a defect. Record why the current
+  choice works in the ledger. Reopen a declined preference only with new
+  evidence of a defect or an unmet requirement. Reviewers can still dispute
+  a bound with evidence ("The bounds of the problem").
 - **What the user says.** An answer from the user applies to the question that
   was asked, on that PR. "Continue" means: do the next step. It never turns off
   a limit, a refusal of the command or a rethink, on this PR or on another.
@@ -443,7 +445,11 @@ Answer in this order:
 2. The loop. Which part of the change do the findings come back to? Give the counts per round: new
    real bugs, variants of an earlier finding, bugs in an earlier fix, findings with a constructed
    input. How much code did the fixes add to that part, against what the request needed?
-3. The bound. For that part, say what the code can decide from the data that it has, and what it
+3. Check each objection. If the reviewer just prefers another design, show why the current choice
+   works and meets the requirements. List the ids to decline in the plan. Reopen a declined
+   preference only with new evidence of a defect or an unmet requirement. If only preferences
+   remain, give "continue" with no edits and name the round due. In that case skip items 4 to 6.
+   For the remaining findings, say what the code can decide from the data that it has, and what it
    cannot decide at all (name two situations that give the same data). Say which requirements cannot
    all hold. A fix that costs much is not a bound. If the loop is at no bound (the findings are
    separate real bugs, each with a real input), say so: the verdict is "continue", you say in "plan"
@@ -454,7 +460,7 @@ Answer in this order:
    say what such an error costs. Say what is deleted. A plan that adds rules for cases past the
    bound is not an answer. If a real input shows that a bound is too narrow, the plan may add what
    that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
-5. The open findings. Mark each one: inside the bound (fix it), past the bound (push back; give the
+5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
    one-line reason), or evidence that a bound is wrong.
 6. If the request itself is past the bound: say which part of it can be done, and what would make
    the rest possible (other data, or a requirement that the user changes). Say if one side is clearly
@@ -463,7 +469,7 @@ Answer in this order:
 Rules: ground every claim in a file, a line or a command you ran, and cite it. Where two designs
 differ, measure them on the real data; do not argue. If you cannot run a measurement, give the exact
 command: the implementer runs it and sends you the output. Do not propose to weaken the review
-(fewer reviewers, a narrower brief, lower severities): the review is not the fault to fix. A bound is
+(fewer reviewers, a narrower brief, lower severities). A bound is
 not a weaker review: it is a fact about the problem, with a reason that a reviewer can check. If a
 P0 is open, say so first.
 You do not decide when the review ends, and you set no rule for that (no last round, no number of
@@ -475,8 +481,8 @@ the review goes on.
 Your reply is the report: nobody reads files you leave behind. Reply in plain English, at most
 about 1,200 words, with each measurement and its command, and end with only this JSON:
 {"verdict":"continue|change-approach|merge-with-follow-ups|stop",
- "diagnosis":"the bound, in 2-3 sentences: what can be decided or done, what cannot, and why",
- "plan":"what to delete and what to build, in order, and the rule for everything past the bound",
+ "diagnosis":"what keeps the loop going and why, including any bound",
+ "plan":"which objections to decline and why, what to delete or build if needed, the rule past any bound, and the next round",
  "narrows":"a requirement that the plan takes away from and that needs the user's yes, and what users lose; empty if none (a part of the request that is past a bound, where the plan takes the safe side, is in diagnosis and plan, not here)"}
 ```
 
@@ -484,7 +490,7 @@ Save each whole reply in the evidence folder. If a strategist gives a command
 that it could not run, run it and send the output, unchanged, to both.
 
 **Compare.** The strategists **agree** when they give the same verdict and
-their plans lead to the same code. A difference
+their plans lead to the same code and decline the same objections. A difference
 of wording or of detail is not a disagreement. If you are not sure, they do
 not agree. Do not pick a side, and do not mix the two plans yourself.
 
@@ -527,9 +533,10 @@ that holds applies:
 **Act on the verdict.** An agreed `continue` or `change-approach` binds you.
 If you have evidence that a claim in it is wrong, send it to both strategists
 once; they decide.
-- `continue`: the findings are real, separate bugs. Run the round that was
-  due: a fix round if a P0/P1 is open, the next P2 confirmation round if only
-  P2s are open (its count starts again).
+For either verdict, apply the P0 and P1 dispute rules first. Record agreed
+preferences as declined with the evidence in the ledger (step 3).
+- `continue`: fix any real bugs. If only preferences remain, keep the code as
+  it is. Run the round due from the last score (step 5).
 - `change-approach`: build the plan, in the order of "The bounds of the
   problem": delete what is past the bound, write the bound down (the docs, the
   PR body, the `Known bounds` line of the briefs), and push back on the
@@ -574,8 +581,8 @@ second run for the same round changes nothing and says so. Record every
 rethink, also one whose reason was yours to see.
 
 **Tell the user.** Send 5-10 plain lines (in T3 with `send_to_user`): why the
-rethink ran, the bound that it found (what cannot be done, and why), what the
-change does past the bound and what that costs, what is deleted, whether the
+rethink ran, any preferences declined and why, any bound it found and why,
+what the change does past it and what that costs, any deletions, whether the
 strategists agreed (at once, or after a debate, and what changed in it), and
 what you do now. No shorthand and no ids without their meaning: the user did
 not see the rounds. Do not wait for an answer.
@@ -594,9 +601,8 @@ not see the rounds. Do not wait for an answer.
 
 A loop that comes back after rethinks is not a reason to ask, and not a reason
 to stop: run the next rethink when it is due, and go on. When the findings
-come back to a part of the change that a rethink already rebuilt, the bound
-was set too near the edge. Add this line to the brief of the next rethink:
-`A rethink already set a bound in this part, and the loop came back to it. Move the bound back: the answer is that part removed, or as it was before the change, unless a real input needs more.`
+come back to a part that a rethink already rebuilt, add this to the next brief:
+`Check for preferences first. If the same problem at a bound remains, move the bound back by removing that part or restoring its earlier behaviour, unless a real input needs more.`
 
 ## Status card (every round)
 
@@ -883,7 +889,8 @@ a bound is wrong, report that as one finding, one time: give a real input that t
 the side that costs most, or the data that decides the case with one simple rule.
 Report every bug, doubt and open question you think of, also the ones that seem small, rare, unlikely,
 old or already handled somewhere. Hold nothing back: each finding is checked before anyone acts on it,
-and one you leave out cannot be. Rate each one by the definitions above. Style alone is not a finding.
+and one you leave out cannot be. Rate each one by the definitions above. Style and design preferences
+are not findings. Reopen a declined preference only with new evidence of a defect or an unmet requirement.
 The fix you suggest must keep every requirement: fix the fault, not the feature.
 Reply with only this JSON:
 {"verdict":"APPROVE|CHANGES","findings":[{"id":"S1","severity":"P0|P1|P2",
@@ -1019,12 +1026,14 @@ to the reviewed commit.
 ## 5. Next round
 
 **Fix round.** Start one only if the last round had a P0/P1, you answered it (a
-fix, a bound, or a disagreement with evidence), and no rethink is due. After a round
-that left a P0/P1 open, `crossfire round` refuses a round that lists only
+fix, a bound, a declined preference or a disagreement with evidence), and no
+rethink is due. After a round that left a P0/P1 open, `crossfire round`
+refuses a round that lists only
 confirmers: the reviewers of a fix round go in `--reviewers`.
 
-Who reviews it. Each P0/P1 you fixed is re-checked by at least one of its
-finders:
+Who reviews it. Apply the same finder rules to a P1 declined as a preference
+as to a fixed P1, even on an unchanged head. Each P0/P1 you fixed
+is re-checked by at least one of its finders:
 1. Include every model that is the **only** finder of a fixed P0/P1.
 2. For each fixed P0/P1 not yet covered, add the cheapest of its finders: the
    first in the config's `reviewers` order, or, with no configured reviewers,
@@ -1060,8 +1069,9 @@ design, gets its coverage reviews.
 
 Start each reviewer fresh (same runner as in round 1), with the round 1 brief, the
 ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
-command, and the diff since the last round. Tell the reviewer: check the open
-ids and the changed code only; mark each old id `resolved` or `still open:
+command, and the diff since the last round. Tell the reviewer: check only the
+open ids, the reasons for P1 preferences declined this round and the changed
+code. Mark each old id `resolved` or `still open:
 <reason>`; new findings only in changed code. For each new finding it adds
 `"origin"`: `new` (a separate bug), `variant` (an earlier finding's weakness
 with a new input) or `fix` (a bug in an earlier round's fix), and `"of"`: that

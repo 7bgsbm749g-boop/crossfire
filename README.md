@@ -104,10 +104,13 @@ next step (see [Roadmap](#roadmap)).
    the next round is refused until two **strategists** have studied every
    round and decided how to go on: continue, or change the approach. Their job
    is a view from outside the loop: where the problem ends, and the smallest
-   change that does what you asked for inside that bound. They do not look
-   for a better rule for the code that loops: at a bound their plan removes the
+   change that does what you asked for inside that bound. If reviewers only
+   prefer a different design, the strategists can keep the code as it is.
+   The agent records why the current choice works and runs the next required
+   round. Reopening that choice needs new evidence of a bug or an unmet
+   requirement. At a bound the strategists' plan removes the
    code that tried to go past it. They do not get the implementer's plan. If
-   the loop comes back to a part that a rethink rebuilt, the next rethink
+   the same problem at a bound returns after a rethink, the next rethink
    moves the bound back: that part is removed, or goes back to what it was,
    unless a real input needs more.
    The strategists are your strongest models, from different companies,
