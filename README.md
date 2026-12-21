@@ -108,7 +108,8 @@ next step (see [Roadmap](#roadmap)).
    for a better rule for the code that loops: at a bound their plan removes the
    code that tried to go past it. They do not get the implementer's plan. If
    the loop comes back to a part that a rethink rebuilt, the next rethink
-   moves the bound back: that part is removed, or goes back to what it was.
+   moves the bound back: that part is removed, or goes back to what it was,
+   unless a real input needs more.
    The strategists are your strongest models, from different companies,
    each with a fresh context. There are always two: if one cannot run,
    another model takes its seat. If no model at all can run as a strategist,

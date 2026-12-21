@@ -1094,7 +1094,10 @@ Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
 `--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
 after you showed the gap, or the reviewer cannot run at all (no runner works,
 or its model is not available). Then pass `--accept-stale "<reason>"`: the
-card says who did not review how many lines, and why.
+card says who did not review how many lines, and why. The command lists a gap
+only above the line limit. For a smaller change that needs coverage reviews
+(a new design, a bound), write in the round's `note` who did not review it,
+and why: the card shows the note.
 
 **P2 confirmation round.** When the last round has no P0/P1 but open P2s
 (score 4):
