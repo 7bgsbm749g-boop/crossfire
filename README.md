@@ -316,8 +316,10 @@ number or local branch), and one of two reasons:
 
 Counts and pending alerts live in `rethink-watch.sqlite3` beside the URL
 file. Keep this folder on local disk. Replaying a verdict does not count
-again. A failed POST gives a warning. The next rethink command retries
-pending alerts, up to two per call. Deduplicate deliveries by `event_id`.
+again. Use the final URL for both webhook types. A redirect fails delivery
+because it can discard the POST body. A failed rethink alert gives a warning
+and moves to the back of the queue. Each rethink command tries up to two
+pending alerts. Deduplicate deliveries by `event_id`.
 Alerts do not change the score or stop a review. For reviews of changes
 made in response to an alert, set `CROSSFIRE_SKIP_RETHINK_WATCH=1` on the
 rethink command to prevent the alert from triggering itself.

@@ -1682,13 +1682,20 @@ def read_watch_url(path: Path, name: str) -> tuple[str | None, str | None]:
     return url, None
 
 
+class WebhookRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        # A redirect can turn the POST into a GET and silently lose the event.
+        return None
+
+
 def post_event(url: str, payload: dict, timeout: float = 20.0) -> str | None:
     """POST one JSON event. Returns an error text that never includes the URL, or None."""
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": f"crossfire/{VERSION}"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=tls_context()):
+        opener = urllib.request.build_opener(WebhookRedirectHandler(), urllib.request.HTTPSHandler(context=tls_context()))
+        with opener.open(req, timeout=timeout):
             pass
         return None
     except urllib.error.HTTPError as e:
@@ -1746,7 +1753,7 @@ def report_rethinks(args: argparse.Namespace, res: dict) -> None:
 
     # Keep counters local even when reviews live on a network drive. A PR and
     # a branch with the same name are different reviews.
-    key = json.dumps({"repo": args.repo.lower(), "pr": args.pr, "branch": args.branch})
+    key = json.dumps({"repo": args.repo.strip().lower(), "pr": args.pr, "branch": args.branch})
     with closing(sqlite3.connect(hook.with_name("rethink-watch.sqlite3"))) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -1776,11 +1783,14 @@ def report_rethinks(args: argparse.Namespace, res: dict) -> None:
             url, error = read_watch_url(hook, "rethink_watch")
             error = error or post_event(url, event, timeout=4)
             res.setdefault("rethink_events", []).append({"event_id": event["event_id"], "sent": not error})
-            if error:
-                res["warnings"].append(f"rethink event queued for the next rethink: {error}")
-                break
             with db:
-                db.execute("DELETE FROM pending WHERE rowid=? AND body=?", (row, body))
+                if error:
+                    res["warnings"].append(f"rethink event queued for retry: {error}")
+                    # A rejected payload must not block later alerts.
+                    db.execute("UPDATE pending SET rowid=(SELECT max(rowid)+1 FROM pending) "
+                               "WHERE rowid=? AND body=?", (row, body))
+                else:
+                    db.execute("DELETE FROM pending WHERE body=?", (body,))
 
 
 # --------------------------------------------------------------------------- commands
@@ -1866,7 +1876,7 @@ def local_rounds(args: argparse.Namespace, owner: str, repo: str, branch: str) -
     return record_cards(_load_json(path)) if path.is_file() else ([], [])
 
 
-def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
+def record_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     """Record how a review loop goes on after a rethink: the strategists' verdict, or the user's decision.
     It ends the wait that a due rethink puts on the next round, and the counts that made it due start
     again."""
@@ -2004,11 +2014,16 @@ def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if args.branch is not None:
             raise CliError(f"could not write the review record: {e}") from None
         warnings.append(f"could not write the review record: {e}")
+    return res
+
+
+def cmd_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
+    res = record_rethink(args, auth)
     try:
         report_rethinks(args, res)
     except Exception as e:
         # Optional telemetry cannot fail the command or expose a private URL.
-        warnings.append(f"rethink watch failed ({type(e).__name__})")
+        res["warnings"].append(f"rethink watch failed ({type(e).__name__})")
     return res
 
 
