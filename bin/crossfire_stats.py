@@ -18,7 +18,8 @@ from contextlib import closing
 LEVELS = ("P0", "P1", "P2")
 # Only these public display names may appear in the export. Unknown labels
 # can contain arbitrary text from review records, including private names.
-MODELS = ("GPT-6.3 Astra", "GPT-6.2 Astra", "GPT-6.2 Sol", "Claude Fable 5.2", "Claude Opus 5.5")
+MODELS = ("GPT-6.3 Astra", "GPT-6.2 Astra", "GPT-6.2 Sol", "Claude Fable 5.2", "Claude Opus 5.6",
+          "Claude Opus 5.5")
 
 
 def model_key(name):
@@ -26,6 +27,7 @@ def model_key(name):
 
 
 PUBLIC = {model_key(name): name for name in MODELS}
+PUBLIC["claudeopus56implementer"] = "Claude Opus 5.6"
 PUBLIC["claudeopus55implementer"] = "Claude Opus 5.5"
 # Review methods are skill folder names in the public Crossfire repository.
 METHOD = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
