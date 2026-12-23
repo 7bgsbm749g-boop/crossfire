@@ -327,20 +327,29 @@ ends ("How a review ends" below).
     (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
     over the line limit, and the whole round 1 panel for a new design. The
     size check (step 3) still applies: look for the smaller fix first;
-  - also when no source shows its input (for a P2 from round 2 on, see "A late
-    P2 needs a real input" below). For guessing code, "Best-effort
+  - also when no source shows its input, in round 1 (from round 2 on, "A late
+    P2 needs a real input" below comes first). For guessing code, "Best-effort
     guesses" still applies: remove what the wrong guess exposes, or refuse
     the unsure input. Do not add a rule.
 
-  **A late P2 needs a real input.** A P2 that is first reported in round 2 or
-  later, and whose input is invented ("Real input"), gets no change: decline
-  it, and say in its thread that no source shows the input and what happens if
-  it occurs. Reviewers can invent such inputs without end, and each fix gives
-  them new code to do it on. Check the label first: an input of a kind that
-  real use produces is real, also when the reviewer marked it as invented. Fix
-  the P2 all the same if the input would lose or leak user data. A finding
-  that depends on no input (a text, a docs sentence, a missing test) is not
-  meant here.
+  **A late P2 needs a real input.** From round 2 on, an invented input ("Real
+  input") is no reason to change code: decline the P2, and say what happens if
+  the input occurs. That holds for a P2 that is first reported in round 2 or
+  later, and for an older one whose reported case is fixed and that a reviewer
+  keeps open with a new invented input. Reviewers can invent such inputs
+  without end, and each fix gives them new code to do it on. A P2 declined in
+  this way is not open: a new one goes under `declined` (step 4), with its id
+  and reason also in the round's `note`; an older one is resolved as
+  `declined`.
+  Fix the P2 all the same, within "A P2 gets no new mechanism" below, when:
+  - the input is real, whatever its label says: a source shows that kind of
+    input for what this software reads (common elsewhere is not enough), or it
+    is an order of normal user actions, or a failure or a timing that real use
+    can bring;
+  - it depends on no input (a text, a docs sentence, a missing test);
+  - the input would lose, corrupt or leak user data;
+  - one of its finders rated it P0 or P1. Fix it, or dispute it with that
+    finder as a P0 or P1.
 
   **A P2 gets no new mechanism**, unless the user's request needs it. A
   mechanism is a part that runs by itself, makes work wait or keeps state, and
@@ -363,7 +372,7 @@ ends ("How a review ends" below).
     outside this repository.
 
   "The change did not touch that code", "the fix needs its own review" and
-  "no real case was seen" are not reasons.
+  "no real case was seen" are not reasons for a follow-up.
   A finding past a known bound is another matter ("The bounds of the
   problem"): it is declined with the bound as its reason. It is not a
   follow-up, and nothing of it is left for the user.
@@ -766,8 +775,9 @@ with every test or probe you ran on a finding. A rethink reads them.
   why the big fix is the only one. In a blind check of 15 large crossfire
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
-- **A P2 that only a new mechanism ends:** "A P2 gets no new mechanism" ("Fix
-  it") says if you decline it.
+- **A P2 that only a new mechanism ends, or a P2 with an invented input from
+  round 2 on:** "A P2 gets no new mechanism" and "A late P2 needs a real input"
+  ("Fix it") say if you decline it.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
 - **Past a bound:** decline with the bound as the reason ("The bounds of the
   problem"). From round 2, check the signs of a bound before you fix: a part
@@ -820,7 +830,9 @@ to the reviewed commit.
    "Found by A and B" under each finding. Give each resolved id its outcome:
    `"resolved": [{"id": "S1", "outcome": "fixed"}]` (`fixed`, `declined`,
    `disagree` or `narrowed`). A `narrowed` entry also needs `"narrowed": "<what
-   users lose; where the user agreed>"`; the card shows it with a ⚠️ mark. Put findings you declined as not-a-finding under `"declined"`
+   users lose; where the user agreed>"`; the card shows it with a ⚠️ mark.
+   Put findings you declined as not-a-finding, and new P2s declined for their
+   invented input ("A late P2 needs a real input"), under `"declined"`
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
    mirrored. Add `"kind": "confirm"` for a P2 confirmation round. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
@@ -957,9 +969,9 @@ and why: the card shows the note.
 (score 4):
 1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
    wrong, because it is past a known bound, because only a new mechanism ends
-   it or it is a late P2 with no real input (both "Fix it"), or as a follow-up
-   that "Fix it" allows (with its issue); say why in its thread and resolve the
-   thread. Push the fixes.
+   it or it is a late P2 with an invented input (both "Fix it"), or as a
+   follow-up that "Fix it" allows (with its issue); say why in its thread and
+   resolve the thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
    ("Who reviews it" above), applied to the fixed P2s: every model that is the
    only finder of a fixed P2 is included, and each remaining P2 goes to the
@@ -989,7 +1001,8 @@ and why: the card shows the note.
    it. A real finding goes on this round's card as a new finding, with that
    confirmer as its finder: after a P0/P1 the next round is a fix round, and a
    P2 is fixed and confirmed in the next confirmation round. What is not a
-   finding goes under `"declined"` with the reason. Do not change this brief,
+   finding, or is a P2 that "A late P2 needs a real input" declines, goes under
+   `"declined"` with the reason. Do not change this brief,
    and do not add a wider review to a confirmation round.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
    for a reason in item 1. Do not decline a real finding for any other reason

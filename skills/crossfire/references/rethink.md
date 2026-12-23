@@ -78,7 +78,9 @@ Answer in this order:
    had caused it. A plan that adds rules for cases past the bound is not an answer. If a real input
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
 5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
-   one-line reason), or evidence that a bound is wrong.
+   one-line reason), or evidence that a bound is wrong. Inside the bound, a P2 that was first reported
+   after round 1 and that all its finders rated P2 is declined if its input is invented, unless the
+   input would lose, corrupt or leak user data.
 6. If the request itself is past the bound: say which part of it can be done, and what would make
    the rest possible (other data, or a requirement that the user changes). Say if one side is clearly
    the safe one. If none is, the user must choose: that goes in "narrows".

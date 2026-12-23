@@ -42,8 +42,9 @@ names and finding identifiers stay in the private index and transfer queue.
   snapshot before publishing. If a public repository changes visibility,
   remove its public labels from the index and refresh the snapshot.
 - Bugs found counts rated findings once, on their first day. Declines and
-  disagreements appear under Rejections. Each model gets an equal share of a
-  joint discovery. Findings with no recorded finder are left out. Other includes
+  disagreements appear under Rejections. They include real P2s that the review
+  rules decline, so they do not measure how accurate a model is. Each model
+  gets an equal share of a joint discovery. Findings with no recorded finder are left out. Other includes
   names outside the display list in `bin/crossfire_stats.py`.
 - Cumulative totals start at the first day in the selected UTC range.
   By round counts first reports at each recorded round. Fewer PRs reach
