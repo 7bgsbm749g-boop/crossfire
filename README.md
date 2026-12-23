@@ -72,7 +72,11 @@ next step (see [Roadmap](#roadmap)).
    mechanism that your request does not need, such as a queue, a quota or a
    background job: those bring bugs of their own. If nothing simpler ends the
    P2, the agent declines it and writes down what the software does and what
-   that costs. A serious bug in older code still gets its full fix. A finding
+   that costs. A serious bug in older code still gets its full fix. After
+   round 1, a new P2 that needs an input which only the reviewer made up is
+   declined too, and so is such a new case of an older P2 that is fixed. That
+   does not apply when a reviewer rated it P0 or P1, or when the input would
+   lose, corrupt or leak user data. A finding
    becomes a follow-up issue only when you decide so, or when the fix does not
    belong in the change. With the shipping skill the agent then fixes each
    follow-up in its own PR, without a new request from you.
@@ -95,8 +99,8 @@ next step (see [Roadmap](#roadmap)).
    what cannot be done, and why.
 6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
    on the code that changed. When only P2s are left, a confirmation round
-   checks the P2 fixes. A finding that is open after it is fixed too: the
-   [`round` command](#round) says which round follows.
+   checks the P2 fixes. A finding that is open after it is handled as in
+   step 3: the [`round` command](#round) says which round follows.
 7. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
@@ -395,9 +399,9 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
      "found_by": [{"model": "GPT-6.2 Sol", "severity": "P0"}, "Claude Fable 5.2"]}
   ],
   "resolved": [{"id": "S0", "outcome": "fixed"}],
-  "declined": [{"id": "S4", "title": "Signers file named 'conditional'", "severity": "P1",
+  "declined": [{"id": "S4", "title": "Signers file named 'conditional'", "severity": "P2",
                 "reason": "Invented input", "found_by": ["GPT-6.2 Sol"]}],
-  "note": "One real race left; the rest is polish."
+  "note": "One real race left. Declined, no real input: S4."
 }
 ```
 
@@ -408,7 +412,9 @@ with an outcome (`fixed`, `declined`, `disagree`, `narrowed`). A `narrowed`
 outcome is a fix that took away part of what the user asked for, with the
 user's agreement; it needs `"narrowed": "<what users lose>"`, which the card
 shows next to the id. `declined` (optional) holds
-findings you rejected as not-a-finding: they go to the review record only.
+findings you rejected as not-a-finding, and P2s declined after round 1 for an
+input that the reviewer invented: they go to the review record only, so name
+the ids of those P2s in `note`.
 `note` is an optional one-line verdict, and `"kind": "confirm"` marks a P2
 confirmation round. `--reviewers` lists who reviewed this round's change,
 `--coverage` who reviewed everything since they last looked (coverage review),
@@ -473,11 +479,12 @@ Every result also has `loop`: the open P0/P1 count of each round
   open. That makes it a fix round, and its reviewers go in `--reviewers`.
 
 A confirmation round checks named fixes. A fix that it does not confirm
-stays open, and a new finding that it has all the same goes on the card.
-After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
-the next confirmation round. Each confirmation round that leaves a finding
-open counts toward the rethink: after `confirmation_rounds` such rounds (2
-unless [the config](#configure) says otherwise) the strategists step in.
+stays open (or is declined with a reason), and a new finding that it has all
+the same goes on the card. After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
+the next confirmation round, or declined with a reason. Each confirmation
+round that leaves a finding open counts toward the rethink: after
+`confirmation_rounds` such rounds (2 unless [the config](#configure) says
+otherwise) the strategists step in.
 The automatic rethink counts restart after a rethink or a 5/5 score.
 If the change needs review again after 5/5, that review starts a new count.
 The trend still shows the full history.
