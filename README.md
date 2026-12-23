@@ -69,7 +69,7 @@ next step (see [Roadmap](#roadmap)).
    P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A real
    finding is fixed in this review, also when it is in older code that the
    change uses, when the fix is large, or when it is only a P2. A P2 gets no new
-   mechanism that your request does not need, such as a queue, a limit or a
+   mechanism that your request does not need, such as a queue, a quota or a
    background job: those bring bugs of their own. If nothing simpler ends the
    P2, the agent declines it and writes down what the software does and what
    that costs. A finding becomes a follow-up issue only when you decide so, or
