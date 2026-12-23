@@ -2268,5 +2268,21 @@ class TestMain(Base):
         self.assertIn("--repo must be OWNER/REPO", "".join(c.args[0] for c in err.write.call_args_list))
 
 
+class TestSkillFiles(unittest.TestCase):
+    def test_relative_links_in_the_skills_resolve(self):
+        # A skill loads its reference files by these links: a broken one hides the rules in that file.
+        broken, checked = [], 0
+        for doc in sorted((ROOT / "skills").rglob("*.md")):
+            for link in re.findall(r"\]\(([^)\s]+)\)", doc.read_text(encoding="utf-8")):
+                path = link.split("#")[0]
+                if not path or "://" in link:
+                    continue
+                checked += 1
+                if not (doc.parent / path).is_file():
+                    broken.append(f"{doc.relative_to(ROOT).as_posix()}: {link}")
+        self.assertEqual(broken, [])
+        self.assertGreater(checked, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
