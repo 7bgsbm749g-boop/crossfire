@@ -68,8 +68,15 @@ next step (see [Roadmap](#roadmap)).
    disputes the rest with evidence. A fix may not limit, remove or refuse
    something you asked for unless you agree; reviewers report such a fix as a
    P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A real
-   finding is fixed in this review, also when it is in older code that the
-   change uses, when the fix is large, or when it is only a P2. A P2 gets no new
+   P0/P1 is fixed in this review, also when it is in older code that the
+   change uses or when the fix is large. While a P0/P1 is open, a fix round
+   changes code only for the P0/P1s, and for a P2 only when the change only
+   deletes code or edits a text or a test, when a P0/P1 fix ends it too, or
+   when it would lose, corrupt or leak user data. Every other P2 stays open
+   and waits for the follow-up issue: large fix rounds are where the next
+   P0/P1 comes from. A P0/P1 in the code of an earlier fix, or a variant of an
+   earlier finding, is fixed by simplifying or reverting that fix, with no
+   more code lines than it removes, unless a requirement needs more. A P2 gets no new
    mechanism that your request does not need, such as a queue, a quota or a
    background job: those bring bugs of their own. If nothing simpler ends the
    P2, the agent declines it and writes down what the software does and what
@@ -81,8 +88,8 @@ next step (see [Roadmap](#roadmap)).
    becomes a follow-up issue when you decide so, when the fix does not
    belong in the change, or when it is a P2 that is still open when the review
    ends at 4/5. With the shipping skill the agent then fixes each follow-up in
-   its own PR, without a new request from you, except the P2 issues of a 4/5
-   merge: they wait until you ask for them.
+   its own PR, without a new request from you, except the P2 issue of a 4/5
+   merge: it waits until you ask for it.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
@@ -102,7 +109,7 @@ next step (see [Roadmap](#roadmap)).
    what cannot be done, and why.
 6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
    on the code that changed. When only P2s are left (4/5), there is no next
-   round: each open P2 gets an issue, and the review ends.
+   round: the open P2s go to one follow-up issue, and the review ends.
 7. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
@@ -139,14 +146,14 @@ next step (see [Roadmap](#roadmap)).
    or when the strategists advise to end the review below 4/5. The strategists
    do not decide when a review ends, and they set no rule for that. No number
    of rounds or of rethinks ends a review: it goes on until no P0/P1 is open.
-9. **Done** at 4/5 or 5/5 (the bot approves; at 4/5 each open P2 gets an
-   issue). Only you end a review below 4/5: you choose to merge with
+9. **Done** at 4/5 or 5/5 (the bot approves; at 4/5 the open P2s go to one
+   follow-up issue). Only you end a review below 4/5: you choose to merge with
    follow-ups, or to stop.
 
 After every round the agent shows you a status card: the goal, the state before
 review, what "done" means, what this round found (new bugs, variants, fixes of
-fixes, invented inputs), the P0/P1 trend, the known bounds, any rethink, and
-what happens next.
+fixes, invented inputs), the P0/P1 trend, the code lines that the last fixes
+added and removed, the known bounds, any rethink, and what happens next.
 
 ### Severity and score
 
@@ -154,7 +161,7 @@ what happens next.
 | --- | --- | --- |
 | <img src="assets/badges/p0.svg" height="18" alt="P0"> | A reachable security hole (a named attacker gains something past a defence the project has), a secret leak, loss or corruption of user data, or a crash. | yes |
 | <img src="assets/badges/p1.svg" height="18" alt="P1"> | A reachable path the change adds or touches where users get a wrong result they rely on. | yes |
-| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses (a bug there that the change makes reachable is rated as the change's own). | no, but approval waits for its fix or a reason |
+| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses (a bug there that the change makes reachable is rated as the change's own). | no: at 4/5 it goes to the follow-up issue |
 
 A P0 or P1 needs a real input: one seen in real use, documented, or one an
 attacker would send. A reviewer's invented input caps a finding at P2. The full
@@ -163,7 +170,7 @@ rules are in [`skills/crossfire/SKILL.md`](skills/crossfire/SKILL.md).
 | Open findings | Score | Review |
 | --- | --- | --- |
 | none | 5/5 | Approved |
-| P2 only | 4/5 | Approved (each open P2 gets a follow-up issue) |
+| P2 only | 4/5 | Approved (the open P2s go to one follow-up issue) |
 | one P1 | 3/5 | Comment |
 | two or more P1 | 2/5 | Comment |
 | any P0 | 1/5 | Comment |
@@ -399,7 +406,8 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
     {"id": "S1", "severity": "P1", "file": "src/app.py", "line": 42,
      "title": "Token refresh races the retry loop",
      "body": "Markdown explanation and the fix.",
-     "found_by": [{"model": "GPT-6.2 Sol", "severity": "P0"}, "Claude Fable 5.2"]}
+     "found_by": [{"model": "GPT-6.2 Sol", "severity": "P0"}, "Claude Fable 5.2"],
+     "origin": "fix", "of": ["S0"], "input_source": "observed"}
   ],
   "resolved": [{"id": "S0", "outcome": "fixed"}],
   "declined": [{"id": "S4", "title": "Signers file named 'conditional'", "severity": "P2",
@@ -410,7 +418,12 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
 
 `findings` is every finding still open after the round (new and carried over).
 `found_by` entries are model names, or objects with the severity that model
-gave. `resolved` lists the ids closed since the last round, as plain ids or
+gave. `origin` (optional) says where a finding came from: `new` (a separate
+bug), `variant` (an earlier finding's weakness with a new input) or `fix` (a
+bug in an earlier round's fix), and `of` names those earlier ids. The card
+marks a finding in an earlier fix or a variant (`· in the fix of S0`), and the
+review record keeps `origin`, `of` and `input_source` (`observed`,
+`documented`, `attacker`, `invented` or `n/a`). `resolved` lists the ids closed since the last round, as plain ids or
 with an outcome (`fixed`, `declined`, `disagree`, `narrowed`). A `narrowed`
 outcome is a fix that took away part of what the user asked for, with the
 user's agreement; it needs `"narrowed": "<what users lose>"`, which the card
@@ -488,6 +501,17 @@ Every result also has `loop`: the open P0/P1 count of each round
 A rethink is due only after a round that left a P0/P1 open: a round with
 only P2s open ends the review.
 The automatic rethink counts restart after a rethink or a 5/5 score.
+
+`loop.growth` gives the code lines that the fixes added and removed from the
+last round's head to this one (`from_round`, `to_round`, `added`, `removed`,
+`net`), tests, docs and lockfiles not counted; the review record keeps it
+with the round. The numbers are `null` when they cannot be measured: the
+history was rewritten between the two heads, or a merge or a new base brought
+in lines that are not the fixes' own. `loop.next_fix` names the P0/P1s of this
+round that are in an earlier fix or are variants: their fix simplifies or
+reverts that code. While a P0/P1 is open, the result warns when the code
+grew after such findings or after a rethink (`growth.after` says which). A
+warning refuses nothing.
 If the change needs review again after 5/5, that review starts a new count.
 The trend still shows the full history.
 
