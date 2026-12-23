@@ -78,10 +78,10 @@ Answer in this order:
    job, a setting), unless the request needs the mechanism or the P2 would be a P0/P1 if this change
    had caused it. A plan that adds rules for cases past the bound is not an answer. If a real input
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
-   Give the code lines (tests not counted) that the plan removes and adds in the part that the
-   findings come back to. The plan removes at least as many as it adds there, unless it names the
-   user's requirement that needs more. Plans that grew that part have not ended loops; plans that
-   did not grow it have.
+   Give the code lines (tests and docs not counted) that the plan removes and adds in the part that
+   the findings come back to. The plan removes at least as many as it adds there, unless it names
+   the user's requirement that needs more. After 10 recorded rethinks, the 7 fixes that grew the code
+   did not clear the P0/P1s in the next round; the 3 that did not grow it did.
 5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
    one-line reason), or evidence that a bound is wrong. Inside the bound, decline what the rules for a
    late P2 (above) decline.

@@ -73,6 +73,8 @@ INPUT_SOURCES = ("observed", "documented", "attacker", "invented", "n/a")
 TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "testdata", "test_data", "fixtures", "__snapshots__"}
 TEST_FILE_RE = re.compile(r"^(test_.*|tests?\..*|.*[._-](test|tests|spec)\.[^.]+|conftest\.py)$", re.I)
 CAMEL_TEST_FILE_RE = re.compile(r"[a-z0-9](Test|Tests|Spec)\.[A-Za-z]+$")
+# Documentation: the skill asks for a bound to be written in the docs, which is not code growth.
+DOC_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt")
 FOOTER_RE = re.compile(r"<sub>Round (\d+) · `[0-9a-f]{7,40}` · (.+?) · crossfire</sub>")
 # Generated files that never count as changed lines for review coverage.
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
@@ -1418,9 +1420,13 @@ def is_test_path(name: str) -> bool:
                             or bool(CAMEL_TEST_FILE_RE.search(parts[-1])))
 
 
+def is_code_path(name: str) -> bool:
+    return not is_test_path(name) and not name.lower().endswith(DOC_SUFFIXES)
+
+
 def code_growth(files: list[dict] | None) -> dict:
-    """Added and removed lines of a diff's files, tests and lockfiles not counted."""
-    code = [f for f in counted(files) if not is_test_path(f.get("filename") or "")]
+    """Added and removed lines of a diff's files; tests, docs and lockfiles not counted."""
+    code = [f for f in counted(files) if is_code_path(f.get("filename") or "")]
     added = sum(int(f.get("additions") or 0) for f in code)
     removed = sum(int(f.get("deletions") or 0) for f in code)
     return {"added": added, "removed": removed, "net": added - removed}
@@ -1428,23 +1434,31 @@ def code_growth(files: list[dict] | None) -> dict:
 
 def compare_growth(gh: Client, base: str, a: str, b: str) -> dict | None:
     """Code growth from one reviewed head to the next on GitHub. None when it cannot be measured: the
-    history was rewritten between them, GitHub cut the file list off, or GitHub did not answer."""
+    history was rewritten between them, a merge brought in other work (the base branch), GitHub cut a
+    list off, or GitHub did not answer."""
     try:
         res = gh.request("GET", f"{base}/compare/{a}...{b}") or {}
     except CliError:
         return None
     files = res.get("files") or []
+    commits = res.get("commits") or []
     if res.get("status") not in (None, "ahead", "identical") or len(files) >= COMPARE_FILE_LIMIT:
+        return None
+    if int(res.get("total_commits") or len(commits)) > len(commits) or any(
+            len(c.get("parents") or []) > 1 for c in commits):
         return None
     return code_growth(files)
 
 
 def git_growth(repo_dir: str, a: str, b: str) -> dict | None:
     """Code growth from one reviewed head to the next in a local clone. None when b does not descend
-    from a, or git cannot tell."""
+    from a, a merge brought in other work, or git cannot tell."""
     git = ["git", "-C", repo_dir]
     try:
         if subprocess.run([*git, "merge-base", "--is-ancestor", a, b], capture_output=True, timeout=60).returncode:
+            return None
+        merges = subprocess.run([*git, "rev-list", "--merges", f"{a}..{b}"], capture_output=True, timeout=60)
+        if merges.returncode or merges.stdout.strip():
             return None
         out = subprocess.run([*git, "diff", "--numstat", "-z", "--no-renames", a, b], capture_output=True,
                              timeout=60)
@@ -1468,7 +1482,7 @@ def finding_origins(findings: list[Finding]) -> dict[str, dict]:
 
 def fix_growth(cards: list[dict], current: dict, rethinks: list[dict], measure) -> tuple[dict | None, list[str]]:
     """How much the fixes that the current round reviewed grew the code: the lines from the previous
-    round's head to this one, tests and lockfiles not counted. After a rethink, or after P0/P1 findings
+    round's head to this one, tests, docs and lockfiles not counted. After a rethink, or after P0/P1 findings
     in an earlier fix or variants, a fix simplifies or reverts code; while a P0/P1 is still open, a
     warning says when the code grew there."""
     earlier = [c for c in cards if c["round"] < current["round"]]
@@ -1477,7 +1491,10 @@ def fix_growth(cards: list[dict], current: dict, rethinks: list[dict], measure) 
     prev = max(earlier, key=lambda c: (c["round"], c.get("created_at") or ""))
     if prev["sha"] == current["sha"]:
         return None, []
-    measured = measure(prev["sha"], current["sha"])
+    # A new base between the two rounds (a rebase, or a merge of the base branch) brings in lines that
+    # are not the fixes' own.
+    rebased = bool(prev.get("base") and current.get("base") and prev["base"] != current["base"])
+    measured = None if rebased else measure(prev["sha"], current["sha"])
     growth: dict[str, Any] = {"from_round": prev["round"], "to_round": current["round"],
                               **(measured or {"added": None, "removed": None, "net": None})}
     after = []
@@ -1492,7 +1509,7 @@ def fix_growth(cards: list[dict], current: dict, rethinks: list[dict], measure) 
     if not after or not measured or measured["net"] <= 0 or not blocking(current):
         return growth, []
     return growth, [f"the fixes since round {prev['round']} grew the code by {measured['net']} lines "
-                    f"({measured['added']} added, {measured['removed']} removed; tests and lockfiles not counted) "
+                    f"({measured['added']} added, {measured['removed']} removed; tests, docs and lockfiles not counted) "
                     f"after {' and '.join(after)}, and a P0/P1 is still open. In the next fix, remove or revert "
                     "code first; if a requirement needs the new code, name it in the next round's note (the skill's"
                     " \"A finding in the previous fix\")."]
@@ -2056,7 +2073,7 @@ def cmd_record(args: argparse.Namespace) -> dict:
         check_round(earlier, rethinks, limits, k=args.round,
                     confirm_only=bool(args.confirmers) and not args.coverage and reviewers in ("", "unknown"))
         current = {"round": args.round, "sha": sha, "open": {f.id: f.severity for f in inp.findings},
-                   "origins": finding_origins(inp.findings)}
+                   "origins": finding_origins(inp.findings), "base": (getattr(args, "base", None) or "").lower()}
         repo_dir = getattr(args, "repo_dir", None) or "."
         add_growth(growth, grew, earlier, current, rethinks, lambda a, b: git_growth(repo_dir, a, b))
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,

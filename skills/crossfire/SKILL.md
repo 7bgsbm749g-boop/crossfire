@@ -289,15 +289,16 @@ ends ("How a review ends" below).
   fix (your own code, never a requirement). Do the same for a P0/P1 that is a
   variant of a fixed finding (replace the special cases with one rule for the
   whole case), and for the first fix after a rethink. Such a fix removes at
-  least as many code lines in that part as it adds (tests not counted),
-  unless a requirement needs more: then name the requirement in the next
-  round's `note`. In the records, the code grew in 76 of 81 fix rounds, and
-  rethinks whose plans grew the code did not clear the P0/P1s; the three that
-  did not grow it cleared them in the next round. The command helps:
+  least as many code lines in that part as it adds (tests and docs not
+  counted), unless a requirement needs more: then name the requirement in the
+  next round's `note`. In the records, the code grew in 76 of 81 fix rounds.
+  After 10 recorded rethinks, the 7 fixes that grew the code did not clear the
+  P0/P1s in the next round, and the 3 that did not grow it did. The command helps:
   `loop.next_fix` names the P0/P1s in an earlier fix and the variants (from
   each finding's `origin`, step 4), and `loop.growth` gives the code lines
-  added and removed from the last round's head to this one. While a P0/P1 is
-  open, it warns when the code grew after such findings or after a rethink.
+  added and removed from the last round's head to this one (not measured
+  when a rebase or a merge of the base branch came between). While a P0/P1
+  is open, it warns when the code grew after such findings or after a rethink.
 - **A variant** of a fixed finding (the same code or rule, a new input that
   gets past it) is P2 unless it has a real input (see "Real input").
 - **A rethink, not a question.** Do not ask the user whether to continue. When

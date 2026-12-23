@@ -2399,6 +2399,10 @@ class TestGrowth(Base):
         for p in ("src/app.py", "bin/crossfire", "src/latest.py", "docs/testing.md", "src/contest.py", "Latest.java"):
             self.assertFalse(ppr.is_test_path(p), p)
         self.assertEqual(ppr.code_growth(self.files(50, 10)["files"]), {"added": 50, "removed": 10, "net": 40})
+        # A bound written in the docs is not code growth.
+        docs = [{"filename": "docs/bounds.md", "additions": 12, "deletions": 0},
+                {"filename": "src/a.py", "additions": 0, "deletions": 5}]
+        self.assertEqual(ppr.code_growth(docs), {"added": 0, "removed": 5, "net": -5})
 
     def test_a_p1_in_a_fix_asks_to_simplify_and_growth_after_it_warns(self):
         gh = FakeGitHub()
@@ -2451,6 +2455,20 @@ class TestGrowth(Base):
         self.assertEqual(ppr.fix_growth([prev], current, [{"after_round": 2}], grow)[1], [])
         unknown, warnings = ppr.fix_growth([prev], current, [{"after_round": 3}], lambda a, b: None)
         self.assertEqual((unknown["net"], warnings), (None, []))
+        # Another base between the rounds: the lines are not the fixes' own, so nothing is measured.
+        rebased, warnings = ppr.fix_growth([{**prev, "base": BASE1}], {**current, "base": "e" * 40},
+                                           [{"after_round": 3}], grow)
+        self.assertEqual((rebased["net"], warnings), (None, []))
+
+    def test_a_merge_of_the_base_branch_is_not_fix_growth(self):
+        gh = FakeGitHub()
+        merged = {**self.files(500, 1), "commits": [{"sha": SHA2, "parents": [{"sha": SHA}, {"sha": BASE1}]}]}
+        gh.compare[(SHA, SHA2)] = merged
+        self.assertIsNone(ppr.compare_growth(gh, gh.base, SHA, SHA2))
+        gh.compare[(SHA, SHA2)] = {**self.files(5), "commits": [{"sha": SHA2, "parents": [{"sha": SHA}]}]}
+        self.assertEqual(ppr.compare_growth(gh, gh.base, SHA, SHA2)["net"], 5)
+        gh.compare[(SHA, SHA2)] = {**self.files(5), "total_commits": 300, "commits": []}
+        self.assertIsNone(ppr.compare_growth(gh, gh.base, SHA, SHA2))
 
     def test_local_mode_measures_growth_with_git(self):
         repo = Path(self.tmp.name) / "repo"
@@ -2470,6 +2488,14 @@ class TestGrowth(Base):
         second = git("rev-parse", "HEAD")
         self.assertEqual(ppr.git_growth(str(repo), first, second), {"added": 3, "removed": 1, "net": 2})
         self.assertIsNone(ppr.git_growth(str(repo), second, first))
+        # A merge of other work between two rounds: its lines are not the fixes' own.
+        git("checkout", "-qb", "upstream", first)
+        (repo / "src" / "lib.py").write_text("u\n" * 500, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "upstream")
+        git("checkout", "-q", "-")
+        git("merge", "-q", "--no-edit", "upstream")
+        self.assertIsNone(ppr.git_growth(str(repo), second, git("rev-parse", "HEAD")))
         record = lambda k, head, findings: ppr.cmd_record(argparse.Namespace(
             repo="o/r", pr=None, branch="feat/x", head=head, round=k, reviewers="Model A",
             input=self.write(f"in{k}.json", {"findings": findings}), run=[], repo_dir=str(repo),

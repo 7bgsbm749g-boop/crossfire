@@ -504,9 +504,10 @@ The automatic rethink counts restart after a rethink or a 5/5 score.
 
 `loop.growth` gives the code lines that the fixes added and removed from the
 last round's head to this one (`from_round`, `to_round`, `added`, `removed`,
-`net`), tests and lockfiles not counted; the review record keeps it with the
-round. The numbers are `null` when they cannot be measured (the history was
-rewritten between the two heads). `loop.next_fix` names the P0/P1s of this
+`net`), tests, docs and lockfiles not counted; the review record keeps it
+with the round. The numbers are `null` when they cannot be measured: the
+history was rewritten between the two heads, or a merge or a new base brought
+in lines that are not the fixes' own. `loop.next_fix` names the P0/P1s of this
 round that are in an earlier fix or are variants: their fix simplifies or
 reverts that code. While a P0/P1 is open, the result warns when the code
 grew after such findings or after a rethink (`growth.after` says which). A
