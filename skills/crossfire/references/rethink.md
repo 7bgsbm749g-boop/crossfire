@@ -4,14 +4,15 @@ Read this when a rethink is due. "Rethink" in [SKILL.md](../SKILL.md) says when
 that is and when you ask the user. Step numbers and quoted section names that
 are not in this file are in SKILL.md.
 
-**Who.** Always two strategists, so that no single model decides. Take the
-first two entries of the config's `strategists` that can run, each with its own
+**Who.** Always two strategists, so that no single model decides. Run
+`crossfire probe --only strategists` first (step 2, "Probe first"). Take the
+first two entries of the config's `strategists` that are ready, each with its own
 model and settings; further entries are reserves, in list order. Start the two
 at the same time, with the same brief. Neither sees the other's reply. Start
 them with the runners of step 2. For `t3`: `delegate_task` with the `t3` object
 as `target`, `role: "research"`, `mode: "async"`; keep each task's thread id
-for the debate. A strategist that does not start has failed (step 2): start it
-once more, then give its seat to the next one.
+for the debate, and set the 5-minute deadline (step 2). A strategist that does
+not start has failed: start it once more, then give its seat to the next one.
 
 A seat that no configured strategist can fill (none is configured, no usage is
 left, the model is not available) goes to:

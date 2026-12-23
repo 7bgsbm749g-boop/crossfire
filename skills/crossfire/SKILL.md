@@ -514,7 +514,7 @@ not, rewrite it.
 Example (the ship flow):
 ```
 akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because only you end a
-review below 5/5. The rethink after round 6 (Claude Fable 5.2 and GPT-6.3
+review below 5/5. The rethink after round 6 (Claude Opus 5.6 and GPT-6.3
 Astra, both xhigh) found that the real Windows test passes and that rounds 4-6
 only found edge cases of earlier fixes. They agreed at once, and they advise:
 merge with follow-ups.
@@ -632,14 +632,26 @@ your harness:
 Do not edit scoped files while a review runs. Timeout, error or no reply is not
 approval: stop that reviewer, then start it again with the ledger.
 
-**A reviewer that did not start is not a review.** A `t3` task that is still
+**Probe first.** Directly before you start any reviewer or strategist, run
+`crossfire probe --repo-dir <repo> --only reviewers` (or `--only strategists`).
+It asks each model for a one-word reply and takes at most 90 seconds. Start
+only a model that is `ready`. One that is `failed` (no usage left, not signed
+in, no reply) cannot run now: do not start it to see if it works; give its
+place to the next one at once, and quote the `reason`. For `unknown` (no
+`command` runner), the 5-minute check below is the only test. An earlier message in the conversation
+that says a model has no usage left counts too: probe, never wait and see.
+
+**A reviewer that did not start is not a review.** This holds for strategists
+too. A `t3` task that is still
 `starting` after about 5 minutes, a command that ends with no JSON, or a
 reviewer with no reply after 30 [`review_minutes`] minutes has failed. A
 reviewer that never starts sends no notice, so nothing wakes you. Every time
 you start reviewers (a round, a second try, a replacement), set one deadline:
 a single wake-up about 5 minutes later. When it comes, check each pending
 reviewer once. A failed one is started again or replaced (below), and that
-start sets its own deadline. For those that run, set one more deadline for
+start sets its own deadline. Never end a turn with a reviewer or a strategist
+pending and no deadline set: a PR watch, a CI notice or the completion notice
+of another task does not replace it. For those that run, set one more deadline for
 the end of the review time. In T3 Code a deadline is `schedule_task` with
 `schedule: {"type": "once", "runAt": "<time>"}`, bound to the current thread
 (with `sendMode: "auto"` if you wait inside one long turn); in a harness with

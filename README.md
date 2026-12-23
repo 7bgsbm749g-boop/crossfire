@@ -538,7 +538,7 @@ does not change the trend of the earlier rounds.
 
 ```sh
 crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 \
-  --head SHA --by "Claude Fable 5.2 (xhigh), GPT-6.3 Astra (xhigh)" --input rethink.json
+  --head SHA --by "Claude Opus 5.6 (xhigh), GPT-6.3 Astra (xhigh)" --input rethink.json
 ```
 
 ```json
@@ -609,6 +609,18 @@ crossfire config [--repo-dir PATH]
 
 The merged reviewer config and the files it came from (see
 [Configure](#configure)).
+
+### `probe`
+
+```
+crossfire probe --repo-dir . [--only reviewers|strategists] [--timeout 90]
+```
+
+Runs the `command` of each configured model with a one-word prompt, all at the
+same time, and prints `ready`, `failed` (with the runner's own error,
+such as a usage limit) or `unknown` (the entry has no `command`). The agent runs
+it before it starts reviewers or strategists, so that a model with no usage left
+is replaced at once. Each probe uses a small amount of that model's usage.
 
 ### `tokens`
 

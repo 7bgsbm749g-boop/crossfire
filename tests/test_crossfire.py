@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2242,6 +2243,31 @@ class TestLocalLoop(Base):
         self.assertEqual((retry["status"], retry["warnings"]), ("exists", []))
         saved = json.loads(path.read_text(encoding="utf-8"))["rethinks"]
         self.assertEqual([(r["plan"], r["reasons"]) for r in saved], [("Go on.", [why])])
+
+    def test_probe_says_which_models_answer(self):
+        def model(name, code, **kw):
+            return {"name": name, "command": [sys.executable, "-c", code], **kw}
+        limit = "import sys; print('Reply with only the word: ready'); sys.exit('ERROR: usage limit')"
+        # The child keeps the output open: the probe must still end.
+        hang = ("import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']);"
+                "print('starting', flush=True); time.sleep(30)")
+        (self.user / "config.json").write_text(json.dumps({
+            "reviewers": [model("A", "import sys; assert 'ready' in sys.stdin.read(); print('note'); print('Ready.')")],
+            "strategists": [model("S", limit), model("T", hang), model("U", "print('not ready')"),
+                            {"name": "V", "command": ["no-such-model-cli"]}, {"name": "W", "t3": {}}]}), encoding="utf-8")
+        start = time.monotonic()
+        models = ppr.cmd_probe(argparse.Namespace(repo_dir=".", only=None, timeout=5))["models"]
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertEqual([(m["name"], m["role"], m["status"]) for m in models],
+                         [("A", "reviewer", "ready"), ("S", "strategist", "failed"), ("T", "strategist", "failed"),
+                          ("U", "strategist", "failed"), ("V", "strategist", "failed"), ("W", "strategist", "unknown")])
+        why = {m["name"]: m.get("reason") for m in models}
+        self.assertIsNone(why["A"])
+        self.assertIn("ERROR: usage limit", why["S"])
+        self.assertEqual(why["T"], "no reply in 5 s: starting")
+        self.assertIn("not installed", why["V"])
+        only = ppr.cmd_probe(argparse.Namespace(repo_dir=".", only="reviewers", timeout=5))["models"]
+        self.assertEqual([m["name"] for m in only], ["A"])
 
     def test_strategist_config(self):
         cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]
