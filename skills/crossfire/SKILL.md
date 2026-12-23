@@ -332,16 +332,16 @@ ends ("How a review ends" below).
     the unsure input. Do not add a rule.
 
   **A P2 gets no new mechanism**, unless the user's request needs it. A
-  mechanism is a part that runs, waits or keeps state and that the change did
-  not have in round 1: a queue, a quota, a background job, a reservation, a
-  cache, a setting, a stored field. It has bugs of its own, also P1s, and the
-  next rounds find them. Correct, simplify or remove code instead. A test, a
-  text and a check of a value or a size are corrections. If only a new
-  mechanism ends the P2, decline it: say in its thread and in the report what
-  the software does without the mechanism and what that costs. That is an
-  answer to one finding and sets no bound. Check the severity first: a finding
-  that is a P0 or P1 by the definitions, or that would be one if this change
-  had caused it, gets its full fix, whatever the size.
+  mechanism is a part that runs by itself, makes work wait or keeps state, and
+  that the change did not have in round 1: a queue, a quota, a background job,
+  a reservation, a cache, a setting, a stored field. It has bugs of its own,
+  also P1s, and the next rounds find them. Correct, simplify or remove code
+  instead. A test, a text and a check of a value or a size are corrections. If
+  only a new mechanism ends the P2, decline it: say in its thread and in the
+  report what the software does without the mechanism and what that costs. That
+  is an answer to one finding and sets no bound. Check the severity first: a
+  finding that is a P0 or P1 by the definitions, or that would be one if this
+  change had caused it, is fixed also when that needs a new mechanism.
 
   A real finding leaves this change as a follow-up only when:
   - the user chose it (in the request, or as the answer to a question);
@@ -471,9 +471,9 @@ Answer in this order:
    Add back only what a real input needs. Give one design that meets the user's request inside the
    bound, with one simple rule for everything past it, on the side where an error costs least, and
    say what such an error costs. Say what is deleted. A P2 gets no new mechanism (a queue, a quota, a
-   job, a setting) that the request does not need. A plan that adds rules for cases past the
-   bound is not an answer. If a real input shows that a bound is too narrow, the plan may add what
-   that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
+   job, a setting), unless the request needs the mechanism or the P2 would be a P0/P1 if this change
+   had caused it. A plan that adds rules for cases past the bound is not an answer. If a real input
+   shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
 5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
    one-line reason), or evidence that a bound is wrong.
 6. If the request itself is past the bound: say which part of it can be done, and what would make
@@ -893,7 +893,8 @@ P2 = real bug that is not reachable (needs an earlier failure, a narrow timing w
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
      an error or status text; a docs sentence; a missing test; a real bug in code that the changed
      code uses but that the change did not add or touch (a P0 there stays P0, and a bug there that
-     this change makes reachable is rated as the change's own bug).
+     this change makes reachable is rated as the change's own bug; say in the body if it would be a
+     P1 had this change caused it).
 Real input: a P0/P1 needs an input that is observed (logs, a real service's output), documented (spec,
 vendor docs), or one an in-scope attacker would send for a gain. An input you invented is P2 at most.
 For guessing code (free-text parsers, matchers, heuristics), refusing when unsure is correct; a finding
@@ -940,8 +941,8 @@ with every test or probe you ran on a finding. A rethink reads them.
   why the big fix is the only one. In a blind check of 15 large crossfire
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
-- **A P2 that only a new mechanism ends:** decline it, also when the size check
-  would keep the fix ("Fix it").
+- **A P2 that only a new mechanism ends:** "A P2 gets no new mechanism" ("Fix
+  it") says if you decline it.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
 - **Past a bound:** decline with the bound as the reason ("The bounds of the
   problem"). From round 2, check the signs of a bound before you fix: a part
@@ -959,13 +960,12 @@ note its source. Never guess usage numbers.
 of this skill go with the work. You check the findings first (above), and you
 read the diff of the fix before the next round (size check included). The fix
 brief carries the requirements, the ledger (each finding marked as a new bug,
-a variant or a bug in an earlier fix), and these lines:
+a variant or a bug in the fix of round K), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
 If a P0/P1 is in code that the previous round's fix added, simplify or revert that fix. Do not add a guard.
-For a P2 that is not marked "full fix", add no new mechanism that the user's request does not need (a
-queue, a quota, a background job, a reservation, a cache, a setting, a stored field). If nothing else
-ends it, leave it unfixed, go on with the other findings, and report it.
+If only a new mechanism ends a P2 (a queue, a quota, a background job, a reservation, a cache, a
+setting, a stored field), leave it unfixed, go on with the other findings, and report it.
 Do not make guessing code cleverer (more rules, more words, more special cases): remove what the
 wrong guess exposes, or refuse the unsure input and say so.
 Stop and report, without a commit, if the fix of one finding adds more than about 100 code lines,
