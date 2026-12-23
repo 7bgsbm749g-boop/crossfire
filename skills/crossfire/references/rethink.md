@@ -92,8 +92,8 @@ command: the implementer runs it and sends you the output. Do not propose to wea
 not a weaker review: it is a fact about the problem, with a reason that a reviewer can check. If a
 P0 is open, say so first.
 You do not decide when the review ends, and you set no rule for that (no last round, no number of
-rounds, no "stop if the next round finds a P1"). The review goes on until its last round is 5/5,
-unless the user ends it. If you think that the change should merge with findings open, or should
+rounds, no "stop if the next round finds a P1"). The review goes on until no P0/P1 is open (4/5 or 5/5),
+unless the user ends it. If you think that the change should merge with a P0/P1 open, or should
 stop, give that verdict: it is advice to the user, who decides. Then "plan" still says what to do if
 the review goes on.
 
@@ -163,12 +163,9 @@ preferences as declined with the evidence in the ledger (step 3).
   Before the next round, check that what the plan deletes is gone
   (`git diff --stat <base>`). The
   next round has coverage reviews of the new code from the whole round 1 panel
-  (step 5), together with what was due: the finders' re-check of a fix round
-  if a P0/P1 was open, the confirmers of the P2 fixes if only P2s were open.
-  A coverage review is a full review of the changed code, so this is never a
-  fix round that P2s started.
+  (step 5), together with the finders' re-check of the fix round that was due.
 - `merge-with-follow-ups` or `stop`: the strategists advise to end the review
-  below 5/5. That is the user's decision, never theirs and never yours. Ask
+  below 4/5. That is the user's decision, never theirs and never yours. Ask
   ("Asking the user") with their advice and their reasons in two or three
   lines. The options are to go on with the strategists' plan, to merge with
   follow-ups (each open finding gets an issue; "Fix it" says what you do with
@@ -185,7 +182,7 @@ strategist's plan, and to stop. Do not start a fix while you wait.
 **Record it.** Write the verdict JSON to a file, with `"agreement"`: `agreed`,
 `agreed-after-debate` or `not-agreed` (no `agreement` when no strategist could
 run). When the user decided (the strategists did not agree, they advised to
-end the review below 5/5, or none could run), the verdict is the user's
+end the review below 4/5, or none could run), the verdict is the user's
 decision, and `"positions": [{"by": "<model (effort)>", "position": "<its
 final verdict and plan, one line>"}, ...]` gives the side of each strategist
 that ran. The command records `merge-with-follow-ups` or `stop` only with

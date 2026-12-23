@@ -52,6 +52,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 ROUND_MARKER_RE = re.compile(r"<!-- crossfire:round:(\d+):([0-9a-f]{40}) -->")
 REVIEW_MARKER_RE = re.compile(r"<!-- crossfire:review:(\d+):([0-9a-f]{40}) -->")
+APPROVAL_MARKER_RE = re.compile(r"<!-- crossfire:approval:(\d+):([0-9a-f]{40}) -->")
 DRAFT_MARKER_RE = re.compile(r"<!-- crossfire:draft:([0-9a-f]{40}) -->")
 BASE_MARKER_RE = re.compile(r"<!-- crossfire:base:([0-9a-f]{40}) -->")
 RETHINK_MARKER_RE = re.compile(r"<sub>Rethink · round (\d+) · `[0-9a-f]{7,40}` · crossfire</sub>\r?\n"
@@ -94,6 +95,10 @@ def review_marker(k: int, sha: str) -> str:
     return f"<!-- crossfire:review:{k}:{sha} -->"
 
 
+def approval_marker(k: int, sha: str) -> str:
+    return f"<!-- crossfire:approval:{k}:{sha} -->"
+
+
 def finding_marker(fid: str) -> str:
     return f"<!-- crossfire:finding:{fid} -->"
 
@@ -113,6 +118,11 @@ def parse_round_marker(body: str | None) -> tuple[int, str] | None:
 
 def parse_review_marker(body: str | None) -> tuple[int, str] | None:
     m = REVIEW_MARKER_RE.search(body or "")
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def parse_approval_marker(body: str | None) -> tuple[int, str] | None:
+    m = APPROVAL_MARKER_RE.search(body or "")
     return (int(m.group(1)), m.group(2)) if m else None
 
 
@@ -307,8 +317,14 @@ def compute_score(findings: list[Finding]) -> int:
 
 
 def review_event(score: int) -> str:
-    """Approve only a clean round: no open findings at all (score 5)."""
+    """The event of the score card's own review: only a clean round (score 5) is that approval."""
     return "APPROVE" if score == 5 else "COMMENT"
+
+
+def ends_review(score: int) -> bool:
+    """A round with no open P0 or P1 (score 4 or 5) ends the review and is approved. Open P2s go to
+    follow-up issues."""
+    return score >= 4
 
 
 # --------------------------------------------------------------------------- diff
@@ -506,7 +522,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
 
 RETHINK_VERDICTS = {"continue": "continue", "change-approach": "change approach",
                     "merge-with-follow-ups": "merge with follow-ups", "stop": "stop"}
-# The verdicts that end a review below 5/5. Only the user gives one.
+# The verdicts that end a review below 4/5. Only the user gives one.
 END_VERDICTS = ("merge-with-follow-ups", "stop")
 THE_USER = "the user"
 # How the strategists of one rethink came to its verdict.
@@ -1129,8 +1145,7 @@ def round_comments(client: Client, owner: str, repo: str, pr: int, rethinks: lis
 
 # --------------------------------------------------------------------------- the loop
 
-LIMIT_DEFAULTS = {"new_change_lines": 200, "checkpoint_every": 4, "convergence_guard": 3,
-                  "confirmation_rounds": 2}
+LIMIT_DEFAULTS = {"new_change_lines": 200, "checkpoint_every": 4, "convergence_guard": 3}
 
 
 def blocking(card: dict) -> int:
@@ -1145,12 +1160,10 @@ def blocking(card: dict) -> int:
 def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
     """The trend of a review loop, and whether a rethink is due before its next round.
 
-    A rethink is due after the latest round when that round left findings open and one of these holds,
-    counted over the rounds since the last rethink or 5/5:
+    A rethink is due after the latest round when that round left a P0/P1 open (a round with only P2s
+    open ends the review) and one of these holds, counted over the rounds since the last rethink or 5/5:
     - not converging: each of the last `convergence_guard` rounds left a P0/P1 open, and the last of them
       has no fewer than the first;
-    - P2 loop: `confirmation_rounds` rounds that followed a P2-only round each left a finding open
-      (a new one, or one whose fix was not confirmed);
     - long loop: `checkpoint_every` rounds of review and fixes, and a P0/P1 is still open.
     The number of rethinks that already ran changes nothing: a rethink says how the review goes on, and
     no count of rounds or of rethinks ends a review.
@@ -1175,18 +1188,14 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
         seen |= ids
     live = [r for r in rows if r["round"] > done]
     reasons: list[str] = []
-    if live:
+    if live and live[-1]["p0p1"]:
         last = live[-1]
         n = lim["convergence_guard"]
         if len(live) >= n and all(r["p0p1"] for r in live[-n:]) and last["p0p1"] >= live[-n]["p0p1"]:
             reasons.append(f"not converging: {last['p0p1']} P0/P1 open after round {last['round']}, "
                            f"{live[-n]['p0p1']} after round {live[-n]['round']}")
-        noisy = [r["round"] for r in live if r["after_p2"]]
-        if len(noisy) >= lim["confirmation_rounds"]:
-            reasons.append("P2 loop: rounds " + ", ".join(str(k) for k in noisy)
-                           + " were due to confirm fixes, and each left a finding open")
         fix_rounds = sum(not r["after_p2"] for r in live)
-        if fix_rounds >= lim["checkpoint_every"] and last["p0p1"]:
+        if fix_rounds >= lim["checkpoint_every"]:
             reasons.append(f"long loop: {fix_rounds} rounds of review and fixes, and a P0/P1 is still open")
     state: dict[str, Any] = {
         "rounds": [{k: r[k] for k in ("round", "score", "p0p1", "open", "new")} for r in rows],
@@ -1939,7 +1948,7 @@ def record_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     def new_verdict() -> None:
         """A verdict that is not recorded yet for this round. One that ends the review is the user's."""
         if data["verdict"] in END_VERDICTS and by.lower() != THE_USER:
-            raise CliError(f"not recorded: only the user ends a review below 5/5. \"{data['verdict']}\" from the"
+            raise CliError(f"not recorded: only the user ends a review below 4/5. \"{data['verdict']}\" from the"
                            " strategists is advice: start no fix, ask the user, and record the user's decision with"
                            f" --by \"{THE_USER}\" (the strategists' sides go in 'positions').")
 
@@ -2068,13 +2077,30 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             threads = finding_threads(gh, owner, repo, args.pr)
             args.published_titles = {fid: info["title"] for fid, info in threads.items()}
             loop = loop_state(cards, rethinks, limits)
+            gaps = coverage_gaps(gh, base, cards, limits["new_change_lines"])
+            res = {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
+                   "score": c["score"], "comment_url": c["url"],
+                   "findings": [{"id": f.id, "url": (threads.get(f.id) or {}).get("url")} for f in inp.findings],
+                   "coverage_gaps": gaps, "loop": loop, "warnings": warnings}
+            if c["score"] == 4:
+                # A 4/5 round posted before 4/5 ended a review, or one whose approval was interrupted.
+                latest = max(x["round"] for x in cards) == k and (pull.get("head") or {}).get("sha") in (None, sha)
+                reviews = gh.paginate(f"{base}/pulls/{args.pr}/reviews")
+                approval = next((r for r in reviews if r.get("state") == "APPROVED"
+                                 and parse_approval_marker(r.get("body")) == (k, sha)), None)
+                if approval:
+                    res["approval_url"] = approval.get("html_url")
+                elif not latest:
+                    warnings.append(f"round {k} is not the latest round on the PR head: it is not approved")
+                elif gaps:
+                    warnings.append("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
+                                    + ". Run a coverage review first (the skill's \"Coverage review\").")
+                else:
+                    res["approval_url"] = approve_round(gh, base, args.pr, k, sha, c["url"],
+                                                        sorted(c.get("open") or {}), auth, warnings)
             if loop["rethink"]["due"]:
                 warnings.append(rethink_text(loop))
-            return {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
-                    "score": c["score"], "comment_url": c["url"],
-                    "findings": [{"id": f.id, "url": (threads.get(f.id) or {}).get("url")} for f in inp.findings],
-                    "coverage_gaps": coverage_gaps(gh, base, cards, limits["new_change_lines"]), "loop": loop,
-                    "warnings": warnings}
+            return res
 
     score = compute_score(inp.findings)
     event = review_event(score)
@@ -2094,7 +2120,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             round_base = ""
 
     # Review coverage: every round 1 reviewer must have reviewed the final code, except at most
-    # new_change_lines changed lines. A 5/5 round is refused until then (or the user accepts it).
+    # new_change_lines changed lines. Until then (or until the user accepts the gap), a 5/5 round is
+    # refused and a 4/5 round is posted without its approval.
     current = {"round": k, "sha": sha, "created_at": "\uffff", "score": score, "base": round_base or None,
                "open": {f.id: f.severity for f in inp.findings},
                "reviewed": [n for n, _ in parse_reviewers(reviewers)],
@@ -2104,16 +2131,23 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     if loop["rethink"]["due"]:
         warnings.append(rethink_text(loop))
     coverage_note = ""
-    if gaps and score == 5:
+    approve = ends_review(score)
+    if gaps and ends_review(score):
         reason = " ".join((getattr(args, "accept_stale", None) or "").split())
-        if not reason:
+        if not reason and score == 4:
+            approve = False
+            warnings.append("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
+                            + ". Run a coverage review with each of them (the skill's \"Coverage review\"):"
+                            " its round ends the review.")
+        elif not reason:
             raise CliError("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
                            + ". Run a coverage review with each of them on the code that changed since"
                            " that commit (the skill's \"Coverage review\" gives the brief, also for a"
                            " rebased branch) and list them in --coverage, or pass --accept-stale REASON if"
                            " the user agrees to approve without it.")
-        coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
-                         + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
+        if reason:
+            coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
+                             + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
     # A review for this round may exist from an interrupted earlier run. Any other pending review is
     # left over, and so is this round's when the round is now clean (an approval has no comments):
     # GitHub accepts no other review from the account while one is there. One that crossfire wrote is
@@ -2282,8 +2316,11 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
                     links[fid] = now[fid]["url"]
                     inline.add(fid)
             url = (res or {}).get("html_url") or pending.get("html_url")
+            approval = approve_round(gh, base, args.pr, k, sha, url, [f.id for f in inp.findings], auth,
+                                     warnings) if approve else None
             return {
-                "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": "COMMENT",
+                "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
+                "event": "APPROVE" if approval else "COMMENT", **({"approval_url": approval} if approval else {}),
                 "comment_url": url, "review_url": url,
                 "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id), "inline": f.id in inline,
                               "new_thread": f.id in inline and f.id in {n.id for n in new}}
@@ -2305,9 +2342,12 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         warnings.append(f"card refused ({e.api_message}); posted without the details of the findings")
         comment = gh.request("POST", f"{base}/issues/{args.pr}/comments",
                              {"body": render_round_comment(**card, refused=refused, room=0)})
+    approval = approve_round(gh, base, args.pr, k, sha, comment.get("html_url"), [f.id for f in inp.findings],
+                             auth, warnings) if approve else None
     return {
         "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
-        "event": event if (review_url or existing_review) else "NONE",
+        **({"approval_url": approval} if approval else {}),
+        "event": "APPROVE" if approval else event if (review_url or existing_review) else "NONE",
         "comment_url": comment.get("html_url"), "review_url": review_url,
         "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
                       "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
@@ -2384,13 +2424,32 @@ DRAFT_HELP = ("crossfire deletes its own pending review at the start of the next
               " that it did not write must be submitted or discarded on the PR page")
 
 
+def approve_round(gh: Client, base: str, pr: int, k: int, sha: str, card_url: str | None, p2s: list[str],
+                  auth: Auth, warnings: list[str]) -> str | None:
+    """The approval of a round that ends the review with only P2s open (4/5): its own review, after the
+    score card. It returns the approval's link, or None when GitHub refuses it (your own PR)."""
+    body = (auth.prefix() + f"**Approved at 4/5.** No P0 or P1 is open. The open P2 findings"
+            f" ({', '.join(p2s) or 'see the score card'}) go to follow-up issues and do not hold the merge."
+            + (f" Score card: {card_url}" if card_url else "") + "\n" + approval_marker(k, sha))
+    try:
+        res = gh.request("POST", f"{base}/pulls/{pr}/reviews",
+                         {"commit_id": sha, "event": "APPROVE", "comments": [], "body": body})
+    except ApiError as e:
+        if e.status != 422:
+            raise
+        warnings.append(f"approval refused ({e.api_message}); the 4/5 round is posted without it")
+        return None
+    return (res or {}).get("html_url")
+
+
 def dismiss_approvals(gh: Client, base: str, pr: int, k: int, reviews: list[dict], auth: Auth) -> list[int]:
     """A round with open findings dismisses the bot's earlier approvals (never a human's)."""
     dismissed: list[int] = []
     for r in reviews:
         if r.get("state") != "APPROVED":
             continue
-        ours = parse_review_marker(r.get("body")) is not None or (
+        body = r.get("body")
+        ours = parse_review_marker(body) is not None or parse_approval_marker(body) is not None or (
             auth.mode == "app" and auth.login and (r.get("user") or {}).get("login") == auth.login)
         if not ours:
             continue

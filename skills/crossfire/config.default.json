@@ -8,7 +8,6 @@
     "checkpoint_every": 4,
     "convergence_guard": 3,
     "same_weakness": 2,
-    "confirmation_rounds": 2,
     "debate_rounds": 3,
     "review_minutes": 30
   },
