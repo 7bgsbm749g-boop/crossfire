@@ -278,9 +278,11 @@ ends ("How a review ends" below).
   a limit, a refusal of the command or a rethink, on this PR or on another.
   When the user corrects one thing (a severity, a fix, a brief), apply that
   correction and keep every other rule.
-- **A finding in the previous fix.** If a P0/P1 is in code that the previous
-  round's fix added, do not add another guard: simplify or revert the previous
-  fix (your own code, never a requirement).
+- **A finding in an earlier fix.** If a finding of any severity is in code that
+  the fix of any earlier round added, do not add another guard: simplify or
+  revert that fix (your own code, never a requirement). Check again each
+  finding that the reverted fix had closed. It gets a simpler fix, or for a P2
+  the answer in "A P2 gets no new mechanism".
 - **A variant** of a fixed finding (the same code or rule, a new input that
   gets past it) is P2 unless it has a real input (see "Real input").
 - **A rethink, not a question.** Do not ask the user whether to continue. When
@@ -329,6 +331,18 @@ ends ("How a review ends" below).
   - also when no source shows its input. For guessing code, "Best-effort
     guesses" still applies: remove what the wrong guess exposes, or refuse
     the unsure input. Do not add a rule.
+
+  **A P2 gets no new mechanism.** A mechanism is a part that the change does
+  not have and that the user's request does not need: a queue, a limit, a
+  background job, a reservation, a cache, a setting, a stored field. It has
+  bugs of its own, also P1s, and the next rounds find them. Fix a P2 by
+  correcting, simplifying or removing code. If only a new mechanism ends it,
+  the finding asks for something that is not the user's requirement ("The
+  bounds of the problem"). Decline it with that bound: say what the software
+  does without the mechanism and what that costs, in the docs and in the
+  thread. Check the severity first. A finding that is a P0 or P1 by the
+  definitions is not a P2 because its fix is large, and it gets its full fix.
+  So does a P2 whose mechanism the user's request needs.
 
   A real finding leaves this change as a follow-up only when:
   - the user chose it (in the request, or as the answer to a question);
@@ -947,6 +961,8 @@ a variant or a bug in an earlier fix), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
 If a finding is in code that an earlier fix added, simplify or revert that fix. Do not add a guard.
+For a P2, add no mechanism that the user's request does not need (a queue, a limit, a background job,
+a reservation, a cache, a setting, a stored field). If nothing else ends it, stop and report that.
 Do not make guessing code cleverer (more rules, more words, more special cases): remove what the
 wrong guess exposes, or refuse the unsure input and say so.
 Stop and report, without a commit, if the fix of one finding adds more than about 100 code lines,
