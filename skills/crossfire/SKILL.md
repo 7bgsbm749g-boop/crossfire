@@ -81,7 +81,9 @@ finding less reachable.
 real service's output, a user report), **documented** (a spec, vendor docs,
 the project's docs), or one an in-scope **attacker** would send for a gain. An
 input the reviewer **invented** (a message wording, a file name, a format that
-no source shows) makes the finding P2 at most. "Supported"
+no source shows) makes the finding P2 at most. That other software often has
+such a pattern is not a source. An order of normal user actions, and a failure
+or a timing for which the finding names the steps, are not invented. "Supported"
 needs a named setup and the steps a user takes to reach it, not only "it is
 possible".
 
@@ -327,29 +329,29 @@ ends ("How a review ends" below).
     (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
     over the line limit, and the whole round 1 panel for a new design. The
     size check (step 3) still applies: look for the smaller fix first;
-  - also when no source shows its input, in round 1 (from round 2 on, "A late
-    P2 needs a real input" below comes first). For guessing code, "Best-effort
+  - also when no source shows its input, unless "A late P2 needs a real input"
+    below declines it. For guessing code, "Best-effort
     guesses" still applies: remove what the wrong guess exposes, or refuse
     the unsure input. Do not add a rule.
 
-  **A late P2 needs a real input.** From round 2 on, an invented input ("Real
-  input") is no reason to change code: decline the P2, and say what happens if
-  the input occurs. That holds for a P2 that is first reported in round 2 or
-  later, and for an older one whose reported case is fixed and that a reviewer
-  keeps open with a new invented input. Reviewers can invent such inputs
-  without end, and each fix gives them new code to do it on. A P2 declined in
-  this way is not open: a new one goes under `declined` (step 4), with its id
-  and reason also in the round's `note`; an older one is resolved as
-  `declined`.
-  Fix the P2 all the same, within "A P2 gets no new mechanism" below, when:
-  - the input is real, whatever its label says: a source shows that kind of
-    input for what this software reads (common elsewhere is not enough), or it
-    is an order of normal user actions, or a failure or a timing that real use
-    can bring;
-  - it depends on no input (a text, a docs sentence, a missing test);
-  - the input would lose, corrupt or leak user data;
-  - one of its finders rated it P0 or P1. Fix it, or dispute it with that
-    finder as a P0 or P1.
+  **A late P2 needs a real input.** From round 2 on, an invented input is no
+  reason to change code: reviewers can invent such inputs without end, and
+  each fix gives them new code to do it on. So decline a P2 with an invented
+  input when it was first reported after round 1, or when it is older and its
+  reviewer says that the reported case is fixed and only a new case is left.
+  Check the label with "Real input" first. If the reviewer named a source, say
+  why it does not show the input. Three kinds are not declined by this rule:
+  - an input that would lose, corrupt or leak user data ("A P2 gets no new
+    mechanism" below still applies);
+  - a case that a reviewer rated P0 or P1: fix it, also when that needs a new
+    mechanism, or dispute it. In a dispute it stays on the card with the
+    reviewer's severity;
+  - a finding that needs no input: a text, a docs sentence, a missing test for
+    a real input.
+
+  A P2 declined in this way is not open. A new one goes under `declined` with
+  what happens if the input occurs, and the round's `note` lists the ids
+  ("Declined, no real input: S7, S9"). An older one is resolved as `declined`.
 
   **A P2 gets no new mechanism**, unless the user's request needs it. A
   mechanism is a part that runs by itself, makes work wait or keeps state, and
@@ -775,8 +777,8 @@ with every test or probe you ran on a finding. A rethink reads them.
   why the big fix is the only one. In a blind check of 15 large crossfire
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
-- **A P2 that only a new mechanism ends, or a P2 with an invented input from
-  round 2 on:** "A P2 gets no new mechanism" and "A late P2 needs a real input"
+- **A P2 that only a new mechanism ends, or a late P2 with an invented
+  input:** "A P2 gets no new mechanism" and "A late P2 needs a real input"
   ("Fix it") say if you decline it.
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
 - **Past a bound:** decline with the bound as the reason ("The bounds of the
@@ -834,7 +836,7 @@ to the reviewed commit.
    Put findings you declined as not-a-finding, and new P2s declined for their
    invented input ("A late P2 needs a real input"), under `"declined"`
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
-   mirrored. Add `"kind": "confirm"` for a P2 confirmation round. Then run
+   mirrored, so the `"note"` lists the ids of those P2s. Add `"kind": "confirm"` for a P2 confirmation round. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
    --base <the brief's base sha> --round K --reviewers "<models with effort>" [--coverage "<models>"]
    [--confirmers "<models>"] --run <run id> --input <file>` from inside the repo.
@@ -968,8 +970,8 @@ and why: the card shows the note.
 **P2 confirmation round.** When the last round has no P0/P1 but open P2s
 (score 4):
 1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
-   wrong, because it is past a known bound, because only a new mechanism ends
-   it or it is a late P2 with an invented input (both "Fix it"), or as a
+   wrong, because it is past a known bound, because "A P2 gets no new
+   mechanism" or "A late P2 needs a real input" ("Fix it") declines it, or as a
    follow-up that "Fix it" allows (with its issue); say why in its thread and
    resolve the thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
@@ -988,13 +990,15 @@ and why: the card shows the note.
    See: git diff <round K sha>..HEAD
    For each id, confirm only whether the diff resolves it. Do not review anything else
    and do not report new findings. If a fix is incomplete or breaks the code it touches,
-   say so for that id.
+   say so for that id. Say if the reported case itself is fixed, and where the input of the case
+   that is left comes from (observed, documented, attacker or invented).
    Reply with only this JSON:
    {"resolved":["S3"],"still_open":[{"id":"S4","reason":"..."}]}
    ```
 3. Mirror the result as the next round, with its reviewers in `--confirmers`
    (and any coverage reviewers of this round in `--coverage`): `resolved` lists
-   the confirmed and the declined ids; open findings are the `still_open` ones.
+   the confirmed and the declined ids; open findings are the `still_open` ones
+   that you did not decline.
    No open findings means 5/5 and the approval, if coverage is complete.
    If a P2 fix broke something, that is `still_open` for the id of that fix,
    with the severity it has now. If a confirmer reports something else, check

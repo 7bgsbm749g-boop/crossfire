@@ -49,6 +49,7 @@ The request, in the user's own words: <the task or issue, and each message about
 Requirements that the implementer works to: <one per line, each marked: from the user / from a finding / from a plan or a fix>
 The loop: <loop.trend> · why the rethink is due: <loop.rethink.reasons, or your reason> · <the kind and score of each round>
 Known bounds: <each bound that is already set, in one line, or "none">
+Rules for a late P2: <the skill's texts "Real input" and "A late P2 needs a real input", copied whole>
 Rethinks so far: <"none", or for each one: after which round, by whom, the verdict, what was built after it, and the lines that it added and removed>
 Evidence: <folder> holds each round's raw reviewer replies, briefs and ledgers, and the probes.
 Real data to test against: <path, or "none">
@@ -78,9 +79,8 @@ Answer in this order:
    had caused it. A plan that adds rules for cases past the bound is not an answer. If a real input
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
 5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
-   one-line reason), or evidence that a bound is wrong. Inside the bound, a P2 that was first reported
-   after round 1 and that all its finders rated P2 is declined if its input is invented, unless the
-   input would lose, corrupt or leak user data.
+   one-line reason), or evidence that a bound is wrong. Inside the bound, decline what the rules for a
+   late P2 (above) decline.
 6. If the request itself is past the bound: say which part of it can be done, and what would make
    the rest possible (other data, or a requirement that the user changes). Say if one side is clearly
    the safe one. If none is, the user must choose: that goes in "narrows".
