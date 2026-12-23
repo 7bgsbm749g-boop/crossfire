@@ -803,17 +803,69 @@ class TestRound(Base):
             self.run_round(gh, {"findings": [F(body="long " * 400)]}, k=2)
         self.assertEqual((len(gh.posts("/issues/1/comments")) - tries, len(gh.issue_comments)), (1, 1))
 
-    def test_approve_only_at_5(self):
-        for sevs, event in ((["P2"], "COMMENT"), ([], "APPROVE"), (["P1"], "COMMENT"),
-                            (["P1", "P1"], "COMMENT"), (["P0"], "COMMENT")):
+    def test_approve_at_4_and_5(self):
+        for sevs, events in ((["P2"], ["APPROVE", "COMMENT"]), ([], ["APPROVE"]), (["P1"], ["COMMENT"]),
+                             (["P1", "P1"], ["COMMENT"]), (["P0"], ["COMMENT"]), (["P2", "P1"], ["COMMENT"])):
             gh = FakeGitHub()
             res = self.run_round(gh, {"findings": [F(f"S{i}", s) for i, s in enumerate(sevs)]})
-            events = [c[2]["event"] for c in gh.posts("/pulls/1/reviews") + gh.posts("/events")
-                      if "event" in c[2]]
-            self.assertTrue(all(e == event for e in events), (sevs, events))
-            if event == "APPROVE":
-                self.assertEqual(events, ["APPROVE"])
-                self.assertEqual(res["event"], "APPROVE")
+            posted = [c[2]["event"] for c in gh.posts("/pulls/1/reviews") + gh.posts("/events") if "event" in c[2]]
+            self.assertEqual(sorted(posted), events, sevs)
+            self.assertEqual(res["event"], "APPROVE" if "APPROVE" in events else "COMMENT", sevs)
+
+    def test_a_p2_only_round_is_approved_after_its_card(self):
+        gh = FakeGitHub()
+        res = self.run_round(gh, {"findings": [F("S1", "P2"), F("S2", "P2", line=50)], "note": "Only P2s."})
+        self.assertEqual((res["score"], res["event"]), (4, "APPROVE"))
+        card, approval = gh.reviews
+        self.assertEqual((card["state"], approval["state"]), ("COMMENTED", "APPROVED"))
+        self.assertTrue(card["body"].startswith("### Confidence Score: 4/5"))    # the card keeps the threads
+        self.assertEqual(len(gh.threads), 1)
+        self.assertIn("**Approved at 4/5.**", approval["body"])
+        self.assertIn("(S1, S2) go to follow-up issues", approval["body"])
+        self.assertIn(res["comment_url"], approval["body"])
+        self.assertEqual(ppr.parse_approval_marker(approval["body"]), (1, SHA))
+        self.assertIsNone(ppr.parse_round_marker(approval["body"]))                # not a round of its own
+        self.assertEqual(res["approval_url"], approval["html_url"])
+        self.assertEqual(len(ppr.round_comments(gh, "o", "r", 1)), 1)
+        # A later round with a P1 open takes the approval back.
+        res = self.run_round(gh, {"findings": [F("S3", "P1")]}, k=2, head=SHA2)
+        self.assertEqual(res["event"], "COMMENT")
+        self.assertEqual(gh.dismissals[0][0], approval["id"])
+
+    def test_a_p2_only_round_with_no_new_thread_is_approved(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F("S1", "P1"), F("S2", "P2")]})
+        res = self.run_round(gh, {"findings": [F("S2", "P2")], "resolved": ["S1"]}, k=2, head=SHA2)
+        self.assertEqual((res["score"], res["event"]), (4, "APPROVE"))
+        self.assertEqual(len(gh.issue_comments), 1)                              # the card is a comment
+        self.assertEqual(gh.reviews[-1]["state"], "APPROVED")
+        self.assertIn(gh.issue_comments[0]["html_url"], gh.reviews[-1]["body"])
+
+    def test_a_refused_approval_at_4_still_posts_the_round(self):
+        gh = FakeGitHub()
+        gh.refuse_approve = True
+        res = self.run_round(gh, {"findings": [F("S1", "P2")]})
+        self.assertEqual((res["status"], res["score"], res["event"]), ("posted", 4, "COMMENT"))
+        self.assertNotIn("approval_url", res)
+        self.assertTrue(any("approval refused" in w for w in res["warnings"]))
+
+    def test_a_4_of_5_round_posted_again_gets_its_approval_once(self):
+        gh = FakeGitHub()
+        data = {"findings": [F("S1", "P2")]}
+        self.run_round(gh, data)
+        gh.reviews = [r for r in gh.reviews if r["state"] != "APPROVED"]         # posted before 4/5 was approved
+        again = self.run_round(gh, data)
+        self.assertEqual(again["status"], "exists")
+        self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED", "APPROVED"])
+        self.assertEqual(again["approval_url"], gh.reviews[-1]["html_url"])
+        self.assertEqual(self.run_round(gh, data)["approval_url"], again["approval_url"])
+        self.assertEqual(len(gh.reviews), 2)
+        # An older round is never approved: a later round is on the PR.
+        self.run_round(gh, {"findings": [F("S2", "P1")]}, k=2, head=SHA2)
+        gh.head = SHA2
+        old = self.run_round(gh, data)
+        self.assertNotIn("approval_url", old)
+        self.assertTrue(any("not the latest round" in w for w in old["warnings"]))
 
     def test_clean_round_score_comment_is_the_approval(self):
         gh = FakeGitHub()
@@ -1358,7 +1410,7 @@ SHA3 = "c" * 40
 
 
 class TestCoverage(Base):
-    """A 5/5 approval needs every round 1 reviewer to have reviewed the final code."""
+    """An approval (4/5 or 5/5) needs every round 1 reviewer to have reviewed the final code."""
 
     def setUp(self):
         super().setUp()
@@ -1404,6 +1456,26 @@ class TestCoverage(Base):
                              reviewers="Model A (high)", coverage="Model B (high)")
         self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (5, "APPROVE", []))
         self.assertIn("coverage review by Model B (high)", self.gh.reviews[-1]["body"])
+
+    def test_a_gap_holds_the_approval_of_a_4_of_5_round(self):
+        self.gh.compare[(SHA, SHA2)] = 250
+        res = self.run_round(self.gh, {"findings": [F("S2", "P2")], "resolved": ["S1"]}, k=2, head=SHA2,
+                             reviewers="Model A")
+        self.assertEqual((res["status"], res["score"], res["event"]), ("posted", 4, "COMMENT"))
+        self.assertTrue(any(w.startswith("not approved: Model B has not reviewed 250") for w in res["warnings"]))
+        self.assertNotIn("APPROVED", [r["state"] for r in self.gh.reviews])
+        # The coverage review on the same head ends the review at 4/5.
+        res = self.run_round(self.gh, {"findings": [F("S2", "P2")]}, k=3, head=SHA2, reviewers="",
+                             coverage="Model B")
+        self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (4, "APPROVE", []))
+        # With the user's yes, a gap does not hold it, and the card says so.
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F()]}, reviewers="Model A (high), Model B (high)")
+        gh.compare[(SHA, SHA2)] = 250
+        res = self.run_round(gh, {"findings": [F("S2", "P2")], "resolved": ["S1"]}, k=2, head=SHA2,
+                             reviewers="Model A", accept_stale="The user chose to merge.")
+        self.assertEqual(res["event"], "APPROVE")
+        self.assertIn("Approved without a final review by every round 1 reviewer", gh.reviews[-2]["body"])
 
     def test_coverage_review_on_the_same_head(self):
         self.gh.compare[(SHA, SHA2)] = 250
@@ -1738,20 +1810,16 @@ class TestLoop(Base):
             for n in range(1, len(cards) + 1):
                 self.assertFalse(self.due(cards[:n])["due"], (len(cards), n))
 
-    def test_p2_loop_is_caught_at_the_second_noisy_confirmation(self):
-        # The P0/P1 are gone after round 3; then each round that is due to confirm fixes brings new P2s.
-        cards = trail((1, 2, 11, 13), (2, 1, 5, 6), (3, 0, 4, 4), (4, 0, 3, 3), (5, 0, 1, 1), (6, 0, 1, 1))
-        self.assertFalse(self.due(cards[:4])["due"])
-        r = self.due(cards[:5])
-        self.assertEqual((r["due"], r["after_round"]), (True, 5))
-        self.assertIn("P2 loop: rounds 4, 5 were due to confirm fixes, and each left a finding open", r["reasons"][0])
-        # A fix that two confirmations in a row did not confirm brings nothing new, and it counts the same.
-        stuck = trail((1, 1, 3, 4), (2, 0, 2, 0), (3, 0, 1, 0), (4, 0, 1, 0))
-        self.assertFalse(self.due(stuck[:3])["due"])
-        self.assertEqual(self.due(stuck)["after_round"], 4)
-        # A round number that was refused (round 3 here) leaves no card: the count does not need it.
-        cards = trail((1, 4, 12, 16), (2, 0, 8, 7), (4, 0, 4, 4), (5, 0, 2, 1))
-        self.assertEqual(self.due(cards)["after_round"], 5)
+    def test_p2_only_rounds_need_no_rethink(self):
+        # A round with only P2s open ends the review, however many rounds before it left P2s open.
+        for cards in (trail((1, 2, 11, 13), (2, 1, 5, 6), (3, 0, 4, 4), (4, 0, 3, 3), (5, 0, 1, 1), (6, 0, 1, 1)),
+                      trail((1, 1, 3, 4), (2, 0, 2, 0), (3, 0, 1, 0), (4, 0, 1, 0)),
+                      trail((1, 4, 12, 16), (2, 0, 8, 7), (4, 0, 4, 4), (5, 0, 2, 1))):
+            for n in range(1, len(cards) + 1):
+                self.assertFalse(self.due(cards[:n])["due"], n)
+        # A P1 found after P2-only rounds counts again.
+        fixes = trail((1, 0, 2, 2), (2, 0, 1, 1), (3, 1, 0, 1), (4, 1, 0, 1), (5, 1, 0, 1))
+        self.assertIn("not converging", self.due(fixes)["reasons"][0])
 
     def test_reviews_after_approval_do_not_confirm_previous_fixes(self):
         cards = trail((1, 2, 3, 5), (2, 0, 3, 3), (3, 0, 0, 0),
@@ -1761,8 +1829,7 @@ class TestLoop(Base):
         self.assertEqual(len(state["rounds"]), 6)
         ppr.check_round(cards, [], self.LIMITS, k=7, confirm_only=True)
         cards.extend([card(7, p2=1), card(8, p2=1)])
-        self.assertFalse(self.due(cards[:7])["due"])
-        self.assertIn("rounds 7, 8", self.due(cards)["reasons"][0])
+        self.assertFalse(self.due(cards)["due"])
 
     def test_approval_resets_confirmation_and_fix_counts(self):
         noisy = trail((1, 0, 1, 1), (2, 0, 1, 1), (3, 0, 0, 0),
@@ -1896,7 +1963,7 @@ class TestLoop(Base):
         # A verdict that ends the review is the user's. From the strategists it is refused: no card.
         posted = len(gh.issue_comments)
         for verdict in ("stop", "merge-with-follow-ups"):
-            with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
+            with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 4/5"):
                 self.rethink(gh, after=2, verdict=verdict, agreement="not-agreed", positions=sides)
         self.assertEqual(len(gh.issue_comments), posted)
         self.rethink(gh, after=2, verdict="stop", by="The user", agreement="not-agreed", positions=sides)
@@ -1923,17 +1990,15 @@ class TestLoop(Base):
     def confirm(self, gh, data, k=2, **kw):
         return self.run_round(gh, data, k=k, head=SHA2, reviewers="", confirmers="Model A", **kw)
 
-    def test_a_new_p2_in_a_confirmation_round_is_posted_and_counted(self):
+    def test_a_new_p2_in_a_confirmation_round_is_posted_and_approved(self):
         gh = FakeGitHub()
+        gh.compare[(SHA, SHA2)] = 5
         self.run_round(gh, {"findings": [F("S1", "P2", line=99)]})
         res = self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
-        self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("posted", False))
-        # The next confirmation leaves a finding open too: the strategists decide, not a third confirmation.
+        self.assertEqual((res["status"], res["event"], res["loop"]["rethink"]["due"]), ("posted", "APPROVE", False))
         res = self.confirm(gh, {"findings": [F("N1", "P2", line=99)], "resolved": ["S1"]}, k=3)
-        self.assertEqual(res["loop"]["rethink"]["reasons"],
-                         ["P2 loop: rounds 2, 3 were due to confirm fixes, and each left a finding open"])
-        with self.assertRaisesRegex(ppr.CliError, "not posted: a rethink is due after round 3"):
-            self.confirm(gh, {"findings": [], "resolved": ["N1"]}, k=4)
+        self.assertEqual((res["event"], res["loop"]["rethink"]["due"]), ("APPROVE", False))
+        self.assertEqual(self.confirm(gh, {"findings": [], "resolved": ["N1"]}, k=4)["score"], 5)
 
     def test_a_blocker_found_in_a_confirmation_round_is_posted(self):
         gh = FakeGitHub()
@@ -2177,7 +2242,7 @@ class TestLocalLoop(Base):
         # the input has no agreement and no positions.
         ends = self.write("ends.json", {"verdict": "merge-with-follow-ups", "diagnosis": "No strategist could run.",
                                         "plan": "Merge; one issue for each open finding."})
-        with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
+        with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 4/5"):
             ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
                                                by="Model S (xhigh)", input=ends, repo_dir="."))
         res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
@@ -2196,8 +2261,7 @@ class TestLocalLoop(Base):
         res = self.record(6, [F("S4", "P2"), F("S9", "P2")], reviewers="", confirmers="Model A")
         self.assertEqual((res["status"], res["loop"]["rethink"]["due"]), ("recorded", False))
         res = self.record(7, [F("S9", "P2")], reviewers="", confirmers="Model A")
-        self.assertEqual(res["loop"]["rethink"]["reasons"],
-                         ["P2 loop: rounds 6, 7 were due to confirm fixes, and each left a finding open"])
+        self.assertEqual(res["loop"]["rethink"]["due"], False)          # a P2-only round ends the review
 
     def test_each_round_keeps_the_severities_it_had(self):
         self.record(1, [F("S1", "P1")])

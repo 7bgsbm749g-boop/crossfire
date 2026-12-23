@@ -62,8 +62,9 @@ the user's `~/.config/crossfire/config.json`, then the repo's
   blocks the PR's main use case; an error or status text; a docs sentence; a
   missing test; or a real bug in code that the change did not add or touch,
   when the changed code uses that code (a P0 there stays a P0, and a bug that
-  the change makes reachable is rated as the change's own). Merge is not
-  blocked, but approval waits for the P2 confirmation round (step 5).
+  the change makes reachable is rated as the change's own). A P2 does not
+  block the merge: a round with only P2s open is 4/5, and the review ends
+  there with an issue for each open P2 (step 5, "End at 4/5").
 - **Not a finding**: a preference between designs that both work and meet the
   requirements, style, theory, "what if", unsupported versions or setups,
   out-of-scope paths, and process rules applied to old code. Drop these. A
@@ -120,17 +121,18 @@ The score is computed from the open findings, never chosen by a model:
 5 = none · 4 = P2 only · 3 = one P1 · 2 = two or more P1 · 1 = any P0.
 
 - **Fix rounds** continue while a P0 or P1 is open (score 1-3).
-- When only P2s are left (score 4), fix them and run a **P2 confirmation
-  round**. It checks only that the P2 fixes work. When it confirms every fix
-  and finds nothing else, the score is 5. Step 5 ("P2 confirmation round")
-  says what follows a fix that it does not confirm and a new finding.
-- **Approval needs 5/5.** The bot approves only a round with no open findings,
-  and the approval is that round's score comment.
+- **The review ends at 4/5 or 5/5.** When no P0 or P1 is open, the review is
+  done. Each P2 that is still open gets a follow-up issue, and the PR merges
+  ("End at 4/5", step 5). Do not run more rounds for P2s.
+- **Approval.** The bot approves the round that ends the review. At 5/5 the
+  approval is that round's score comment. At 4/5 it is a separate approval
+  after the score card, which names the open P2s.
 - **Approval also needs coverage.** Every round 1 reviewer must have reviewed
   the final code, except at most about 200 [`new_change_lines`] changed lines.
   A reviewer that has missed more gets one **coverage review** (step 5) before
-  the approval. `crossfire round` checks this and refuses a 5/5 round with a
-  gap, so a 5/5 always means the whole panel saw the code that merges.
+  the approval. `crossfire round` checks this: it refuses a 5/5 round with a
+  gap, and it posts a 4/5 round with a gap without the approval. So an
+  approval always means the whole panel saw the code that merges.
 
 ## Keep what the user asked for
 
@@ -254,8 +256,8 @@ two of the user's own requirements is theirs.
 ## Rules that stop runaway loops
 
 A review loop goes wrong in a few known ways: each fix brings the next finding,
-confirmation rounds keep finding new things, or the fixes grow larger than the
-change. The most common cause is a problem at its bound: check that first,
+reviewers keep finding new P0/P1s at the edges, or the fixes grow larger than
+the change. The most common cause is a problem at its bound: check that first,
 yourself ("The bounds of the problem"). The implementer inside the loop is the last to see it, and the user
 cannot judge it from a question. So the command watches the loop, and a
 **rethink** by two strong models, each with a fresh context, decides how you
@@ -290,8 +292,6 @@ ends ("How a review ends" below).
   below):
   - **Not converging:** 3 [`convergence_guard`] rounds in a row each left a
     P0/P1 open, and the third has as many as the first, or more.
-  - **P2 loop:** 2 [`confirmation_rounds`] rounds that each followed a 4/5
-    score left a finding open, either a new one or an unconfirmed fix.
   - **Long loop:** after 4 [`checkpoint_every`] rounds of review and fixes, a
     P0/P1 is still open.
   - **Same weakness:** 2 [`same_weakness`] fix rounds on one weakness (one
@@ -302,28 +302,31 @@ ends ("How a review ends" below).
     come back to a part of the change where a bound is already set.
   - **The user** asks why the loop is long, or says that the approach is wrong.
 
-  The command computes the first three from the posted rounds. The results of
+  The command computes the first two from the posted rounds. The results of
   `crossfire round` and `crossfire status` have `loop.trend` and
   `loop.rethink` (`due`, `after_round`, `reasons`), and `crossfire round`
-  refuses the next round until the rethink is recorded. The last three are
-  yours to see. All counts start again after a rethink. A 5/5 score also
-  resets the three automatic counts. The next review has no P2 fixes to
-  confirm. A rethink that is due after earlier rethinks runs in the same way.
-- **How a review ends.** A review is done when its last round is 5/5 and the
-  gate passes ("Score, gate and approval"). Until then it goes on: a fix round
-  while a P0 or P1 is open, a P2 confirmation round while only P2s are open.
-  There is no hard cap: no number of rounds or of rethinks ends a review. Only
-  the user ends a review below 5/5: they choose to merge with follow-ups, or
-  to stop. A rethink changes how you go on. It never ends the review, and it
+  refuses the next round until the rethink is recorded. The last four are
+  yours to see. Each reason needs a P0/P1 open in the last round: a round with
+  only P2s open ends the review, so no rethink is due after it. All counts
+  start again after a rethink. A 5/5 score also resets the two automatic
+  counts. A rethink that is due after earlier rethinks runs in the same way.
+- **How a review ends.** A review is done when its last round is 4/5 or 5/5
+  and the gate passes ("Score, gate and approval"). Until then it goes on with
+  a fix round while a P0 or P1 is open. There is no hard cap: no number of
+  rounds or of rethinks ends a review. Only the user ends a review below 4/5:
+  they choose to merge with follow-ups, or to stop. A rethink changes how you go on. It never ends the review, and it
   sets no rule that ends it later. If a verdict, a plan or a debate reply has
   such a rule (a last round, a number of rounds, "stop if the next round finds
   a P1"), that part has no force: build the rest of the plan and go on.
-- **P2s never start a fix round.** They end in the confirmation round: fixed and
-  confirmed, or declined with a reason.
+- **P2s never start a round.** Fix a P2 together with the P0/P1 fixes of a
+  fix round: the next fix round reviews it. When only P2s are open, the
+  review ends ("End at 4/5"): each open P2 gets an issue.
 - **Fix it; do not leave it for the user.** A finding that is left as a
   follow-up costs the user a new request later. The fix costs you little now.
-  So fix in this review every real finding, P2s included, that is in this
-  change's code or in code that the changed code uses:
+  So fix in this review every real P0/P1 finding, and every P2 found while a
+  P0/P1 is still open, that is in this change's code or in code that the
+  changed code uses. A P2 that is open when the review reaches 4/5 goes to an
+  issue ("End at 4/5"):
   - also when the fix is large or needs a new design (for a P2, see "A P2 gets
     no new mechanism" below). The coverage rule
     (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
@@ -366,6 +369,7 @@ ends ("How a review ends" below).
   change had caused it, is fixed also when that needs a new mechanism.
 
   A real finding leaves this change as a follow-up only when:
+  - it is a P2 that is open when the review reaches 4/5 ("End at 4/5");
   - the user chose it (in the request, or as the answer to a question);
   - every fix narrows a requirement and the user has not agreed ("Keep what
     the user asked for");
@@ -400,8 +404,9 @@ ends ("How a review ends" below).
     it. Put the follow-ups first in the report. The user starts them.
 
   That is also so when the user chose to merge with follow-ups: that choice
-  moves the fixes out of this change, and they stay yours. Three kinds wait
-  for the user in each flow: a finding that the user said to leave unfixed or
+  moves the fixes out of this change, and they stay yours. Four kinds wait
+  for the user in each flow: a P2 that went to an issue at 4/5 (it waits in
+  the issue list until the user asks for it), a finding that the user said to leave unfixed or
   to fix later, one whose fix needs the user's decision on a requirement, and
   one whose fix needs access that you do not have (another repository,
   production, third-party code). Say which findings wait, and for what, in the
@@ -419,7 +424,7 @@ the problem ends ("The bounds of the problem"), and the smallest change that
 meets the user's request inside that bound. It is not a search for a better
 rule for the code that loops. If the strategists agree on how to go on, you act
 on their verdict without asking the user. If they do not agree, they debate. They do not decide when the review ends ("How a review ends"): if
-they think that it should end below 5/5, that is advice, and the user decides.
+they think that it should end below 4/5, that is advice, and the user decides.
 
 **When.** As soon as a reason in "A rethink, not a question" holds: before the
 next fix, not after one more try. Reviews that already run may finish.
@@ -432,7 +437,7 @@ what you tell the user.
 
 **Ask the user only when:**
 - the strategists did not agree after their debate;
-- the strategists advise to end the review below 5/5 (`merge-with-follow-ups`
+- the strategists advise to end the review below 4/5 (`merge-with-follow-ups`
   or `stop`), or no strategist could run;
 - the plan narrows a requirement (`narrows` is not empty). Show what users
   lose. Without a yes, keep the requirement. A part of the request that is
@@ -475,7 +480,7 @@ three counted rules of "A rethink, not a question" yourself.
 
 Crossfire asks rarely: a loop that does not end goes to a rethink, never to a
 question. The questions that remain (a disputed finding, strategists that did
-not agree, strategists that advise to end the review below 5/5, a fix or a
+not agree, strategists that advise to end the review below 4/5, a fix or a
 plan that narrows a requirement, a coverage gap) use this format. The user often sees only the question dialog, much
 later, without the conversation. The dialog alone must let them decide. Use
 the question tool (`AskUserQuestion` in Claude Code, `request_user_input` in
@@ -493,11 +498,11 @@ The question text, in this order:
    "How do I finish?".
 
 Each option:
-- The label says the action and where it ends: "Fix F52 and F53, merge at 5/5",
+- The label says the action and where it ends: "Fix F52, merge at 4/5 or 5/5",
   "Merge now at 3/5 with F52-F54 as follow-ups", "Run fix round 7".
 - The description says, in this order: what you will change; what review runs
-  and what it checks; the score and approval the merge will have (5/5 with the
-  bot's approval, or a lower score with findings open); which findings stay
+  and what it checks; the score and approval the merge will have (5/5 or 4/5
+  with the bot's approval, or a lower score with a P0/P1 open); which findings stay
   open and why (each one needs a reason from "Fix it", and gets an issue);
   what you do with them next; and the release, if shipping.
 - What you do next with the findings that stay open depends on the flow
@@ -518,16 +523,14 @@ Write it for a reader who did not see the rounds:
   Name findings by id and effect.
 - Name the round type correctly. With a P0/P1 open, the next round is a **fix
   round**: the finders re-check, review the changed code and can report new
-  findings, so it can end below 5/5. Only with P2s alone is it a **P2
-  confirmation round**, which confirms the fixes and reports nothing new. Never
-  call a round with a P0/P1 open a "last round", "short review" or
-  "confirmation", and never promise a merge after a fix round: say "merge if it
-  ends at 5/5".
+  findings, so it can end below 4/5. Never call it a "last round", "short
+  review" or "confirmation", and never promise a merge after a fix round: say
+  "merge if it ends at 4/5 or 5/5".
 - A P0 or P1 is never "small". If you think a finding is rated too high, say
   so and why.
 - Do not hide a merge that has open P0/P1 findings, and do not let a merge at
-  5/5 look like one with open findings. The score at merge must be explicit in
-  every merge option.
+  4/5 look like one with no open findings. The score at merge, and the P2s that
+  go to issues, must be explicit in every merge option.
 
 Before you send it, read it as the user: with only this dialog open, do they
 know the state, the risk of each option and what happens after they choose? If
@@ -536,7 +539,7 @@ not, rewrite it.
 Example (the ship flow):
 ```
 akdbx#177, round 6, score 3/5 (1 P1, 2 P2). I ask because only you end a
-review below 5/5. The rethink after round 6 (Claude Opus 5.6 and GPT-6.3
+review below 4/5. The rethink after round 6 (Claude Opus 5.6 and GPT-6.3
 Astra, both xhigh) found that the real Windows test passes and that rounds 4-6
 only found edge cases of earlier fixes. They agreed at once, and they advise:
 merge with follow-ups.
@@ -555,11 +558,12 @@ Which way do you want to finish?
   approval, with F52 (P1) open: users who rerun setup with other letter case
   must unlock again. After the merge I fix each issue in its own PR, without
   a new request from you.
-> Fix all three in fix round 7, merge if it ends at 5/5
+> Fix all three in fix round 7, merge if it ends at 4/5 or 5/5
   Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
-  reviews the changed code; it can report new findings. If the round ends at
-  5/5, the bot approves, I merge when CI is green and release v0.82.0. If it
-  finds a new P0/P1, the review goes on with the next fix round.
+  reviews the changed code; it can report new findings. If the round has no
+  P0/P1 open, the bot approves, each P2 still open gets an issue, I merge when
+  CI is green and release v0.82.0. If it finds a new P0/P1, the review goes on
+  with the next fix round.
 > Stop here
   The PR stays open and unmerged at 3/5.
 ```
@@ -598,7 +602,8 @@ it, and add that to the brief's "Who it is for" line.
 
 **Stacked PRs** (the base of a PR is the branch of another PR). Review the
 stack from the bottom up, one PR at a time. Start round 1 of a PR only when
-the PR below it is at 5/5, and rebase onto that final head first. A fix in a
+the review of the PR below it has ended (4/5 or 5/5), and rebase onto that
+final head first. A fix in a
 lower PR changes every PR above it: reviews that run at the same time then
 read code that is already old, and each rebase brings code that no reviewer
 saw. Review them at the same time only if the user asks for that.
@@ -619,7 +624,7 @@ it, run the others, and say so in the report.
 
 A reviewer with a `method` (a review skill in this repo; `crossfire config`
 prints its `method_path`) gets this line as the second line of every brief it
-receives (round 1, fix, coverage and confirmation):
+receives (round 1, fix and coverage):
 `Method: before you review, read <method_path> and follow it. This brief's rules and reply format come first.`
 
 Run every Claude Opus reviewer at `xhigh` effort or higher; at lower effort it
@@ -635,8 +640,8 @@ context and say so in the report.
 Give every reviewer the same brief, the same base and the same head. Merge their
 findings and drop duplicates (same file, overlapping lines, same claim). Keep
 the **finders** of every finding: each reviewer model that reported the same
-claim, at any severity. Merging duplicates never drops a finder. Later rounds
-and the P2 confirmation round: see step 5.
+claim, at any severity. Merging duplicates never drops a finder. Later rounds:
+see step 5.
 
 **How to start a reviewer.** Use the first runner of the reviewer that works in
 your harness:
@@ -688,7 +693,7 @@ usage left, the model is not available, no runner works), it cannot run:
 - say in the round's note and in the report which reviewer was replaced, by
   which, and why. Do not ask the user which model to use.
 
-**Run id.** Give every round (fix or confirmation) one run id, for example
+**Run id.** Give every round (fix or coverage) one run id, for example
 `<repo>-pr<N>-r<K>-<4 random hex>` (`myapp-pr52-r2-7f3a`; letters, digits, `.`,
 `_`, `-`). Its line `Crossfire run: <run id>` is the **first line of every
 brief** in that round. Pass it to `crossfire round` (or `crossfire record`)
@@ -836,7 +841,7 @@ to the reviewed commit.
    Put findings you declined as not-a-finding, and new P2s declined for their
    invented input ("A late P2 needs a real input"), under `"declined"`
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
-   mirrored, so the `"note"` lists the ids of those P2s. Add `"kind": "confirm"` for a P2 confirmation round. Then run
+   mirrored, so the `"note"` lists the ids of those P2s. Then run
    `crossfire round --repo OWNER/REPO --pr N --head <reviewed sha>
    --base <the brief's base sha> --round K --reviewers "<models with effort>" [--coverage "<models>"]
    [--confirmers "<models>"] --run <run id> --input <file>` from inside the repo.
@@ -845,11 +850,13 @@ to the reviewed commit.
    the list for what it did this round:
    - `--reviewers`: reviewed this round's change (round 1, fix rounds);
    - `--coverage`: did a coverage review (everything since it last reviewed);
-   - `--confirmers`: only checked named fixes (P2 confirmation).
+   - `--confirmers`: only checked named fixes, and reviewed no code.
    The result's `coverage_gaps` lists each round 1 reviewer that has missed
    more than [`new_change_lines`] changed lines, with the commit it last
    reviewed (`since_sha`). Give each one a coverage review in the next round.
-   A 5/5 round with a gap is refused and posts nothing; see "Coverage review".
+   A 5/5 round with a gap is refused and posts nothing. A 4/5 round with a
+   gap is posted without the approval, and the result warns `not approved`.
+   See "Coverage review".
    `--base` is the base of the change at that head; after a rebase it is the new
    base. With it, a rebase between two rounds does not count as changed lines.
    The result's `loop` has the trend and says if a rethink is due ("Rules that
@@ -876,8 +883,9 @@ to the reviewed commit.
 4. Every round posts one score card: open findings, resolved findings and the
    footer. With new inline findings, the card is the body of the review that
    holds their threads. With no open findings (5/5), the card is the body of an
-   **Approved** review. Otherwise it is a plain comment. A later round with open
-   findings dismisses the bot's earlier approval.
+   **Approved** review. Otherwise it is a plain comment. At 4/5 a separate
+   **Approved** review follows the card (`approval_url` in the result). A
+   later round with open findings dismisses the bot's earlier approval.
 
 `crossfire status` lists the bot's threads, rounds, `coverage_gaps` and `loop`.
 
@@ -939,8 +947,10 @@ says the user approved it or a known bound covers it.
 
 **Coverage review.** One review by a round 1 reviewer of all the code that
 changed since it last reviewed, so that the final code is reviewed by the whole
-panel. Run it in the same round as the next fix or confirmation round, in
-parallel, so it adds no round of its own. Use the reviewer's round 1 model,
+panel. Run it in the same round as the next fix round, in parallel, so it
+adds no round of its own. If the review is at 4/5 and only the coverage review
+is due, run it alone on the same head: mirror it as the next round with
+`--coverage` and an empty `--reviewers ""`, and the open P2s it still has. Use the reviewer's round 1 model,
 options and runner, and the round 1 brief, with these lines added after it:
 ```
 Coverage review: you reviewed this change at <since sha7> (round <K>). It has changed since.
@@ -959,7 +969,7 @@ new and changed commit>. Dropped since then, each also with git show: <old
 sha7 and subject of every dropped commit, or "none">. The branch was rebased:
 code that only came in with the new base is not in scope.`
 Its findings are normal findings (a P0/P1 starts a fix round). Mirror it with
-`--coverage`. Only two cases allow a 5/5 without it: the user agrees to skip it
+`--coverage`. Only two cases allow an approval without it: the user agrees to skip it
 after you showed the gap, or the reviewer cannot run at all (no runner works,
 or its model is not available). Then pass `--accept-stale "<reason>"`: the
 card says who did not review how many lines, and why. The command lists a gap
@@ -967,62 +977,36 @@ only above the line limit. For a smaller change that needs coverage reviews
 (a new design, a bound), write in the round's `note` who did not review it,
 and why: the card shows the note.
 
-**P2 confirmation round.** When the last round has no P0/P1 but open P2s
-(score 4):
-1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
-   wrong, because it is past a known bound, because "A P2 gets no new
-   mechanism" or "A late P2 needs a real input" ("Fix it") declines it, or as a
-   follow-up that "Fix it" allows (with its issue); say why in its thread and
-   resolve the thread. Push the fixes.
-2. If you fixed any P2, pick the reviewers the same way as for a fix round
-   ("Who reviews it" above), applied to the fixed P2s: every model that is the
-   only finder of a fixed P2 is included, and each remaining P2 goes to the
-   cheapest of its finders, preferring a reviewer already included. Each
-   reviewer confirms only the P2s assigned to it. So if one model found all the
-   P2s that are left, one reviewer checks them all; if two models found separate
-   P2s, each checks its own. Use the same model and options as in round 1.
-   Brief (one per reviewer, listing only its P2s):
-   ```
-   Crossfire run: <run id>
-   Confirmation only. Do not edit, commit, push, comment on PRs, or start subagents.
-   Repo: <abs path>  These P2 findings were fixed since round <K> (<sha7>):
-   <id: title, file:line, the fix in one line> ...
-   See: git diff <round K sha>..HEAD
-   For each id, confirm only whether the diff resolves it. Do not review anything else
-   and do not report new findings. If a fix is incomplete or breaks the code it touches,
-   say so for that id. Say if the reported case itself is fixed, and where the input of the case
-   that is left comes from (observed, documented, attacker or invented).
-   Reply with only this JSON:
-   {"resolved":["S3"],"still_open":[{"id":"S4","reason":"..."}]}
-   ```
-3. Mirror the result as the next round, with its reviewers in `--confirmers`
-   (and any coverage reviewers of this round in `--coverage`): `resolved` lists
-   the confirmed and the declined ids; open findings are the `still_open` ones
-   that you did not decline.
-   No open findings means 5/5 and the approval, if coverage is complete.
-   If a P2 fix broke something, that is `still_open` for the id of that fix,
-   with the severity it has now. If a confirmer reports something else, check
-   it. A real finding goes on this round's card as a new finding, with that
-   confirmer as its finder: after a P0/P1 the next round is a fix round, and a
-   P2 is fixed and confirmed in the next confirmation round. What is not a
-   finding, or is a P2 that "A late P2 needs a real input" declines, goes under
-   `"declined"` with the reason. Do not change this brief,
-   and do not add a wider review to a confirmation round.
-4. If a P2 is still open, fix it once more and confirm once more, or decline it
-   for a reason in item 1. Do not decline a real finding for any other reason
-   to end the loop. After 2 [`confirmation_rounds`] confirmation rounds that
-   each left a finding open, a rethink is due ("Rules that stop runaway
-   loops"): the command says so and refuses the next round.
-5. If you declined every remaining P2 and the head is still the one that
-   the last round reviewed, no reviewer is needed: mirror a round on that
-   head with those ids under `resolved` and a note that gives the reason for
-   each.
+**End at 4/5.** When the last round has no P0/P1 open but has open P2s
+(score 4), the review is done. Do not fix these P2s in this PR and do not run
+another round for them: a pushed fix is code that no reviewer saw.
+1. Check coverage. If the round's result warns `not approved` (a coverage
+   gap), run the coverage review first ("Coverage review" above). Its round
+   ends the review if it adds no P0/P1. If it adds a P0/P1, the next round is a
+   fix round.
+2. File one GitHub issue for each open P2 ("Fix it" says what the issue
+   holds: id, severity, what goes wrong for users, file:line and a link to its
+   thread or card). In local mode there is no issue: list each open P2 in
+   the report.
+3. Reply in the thread of each P2 with its issue link
+   (`crossfire reply ... --resolve`). A P2 that has no thread gets its issue
+   link in the PR body only.
+4. Link all the issues in the PR body under "Follow-ups (P2, after the
+   merge)" and in the report. The bot's approval of the 4/5 round names the
+   open P2s; the PR merges with the gate of the shipping skill.
+
+These issues wait for the user: no flow starts them without a request.
+If you want to decline a P2 instead (it is wrong, past a known bound, or
+"A late P2 needs a real input" or "A P2 gets no new mechanism" declines it),
+reply with the reason and resolve its thread. A P2 declined in this way gets
+no issue.
 
 ## 6. Stop and report
 
-Done: the last round is 5/5 on the current head (in PR mode the bot approved
-it), every round 1 reviewer reviewed the final code (coverage), and you have no
-P0/P1 concern of your own. In local mode nothing checks coverage for you: count
+Done: the last round is 4/5 or 5/5 on the current head (in PR mode the bot
+approved it), every round 1 reviewer reviewed the final code (coverage), each
+P2 still open has its issue ("End at 4/5"), and you have no P0/P1 concern of
+your own. In local mode nothing checks coverage for you: count
 it per reviewer before you stop, by the rule of step 5 ("Who reviews it",
 item 4).
 
@@ -1033,12 +1017,12 @@ review got no answer. The change stays unmerged; report the state, each
 rethink and the options. Merge with follow-ups: the user chose it. File an
 issue for each open finding and link the issues in the report and in the PR
 body. They stay your work: "Fix it" says what you do next in each flow, and
-which ones wait for the user. Nothing else ends a review below 5/5
+which ones wait for the user. Nothing else ends a review below 4/5
 ("How a review ends").
 
 In local mode, do not push unless the user or the shipping skill asked.
 
-Report: rounds (fix, coverage and confirmation), reviewer models with their
+Report: rounds (fix and coverage), reviewer models with their
 reasoning levels, each reviewer that could not run and what replaced it, each
 rethink (after which round, the strategists, whether they agreed, the verdict
 and what changed), each bound (what cannot be decided or done, the side that
@@ -1056,8 +1040,8 @@ token counts of the `--run` sessions). The result shows the file as `record`;
 a write failure is only a warning. In local mode there is no mirror, so after
 step 3 of each round run `crossfire record` with the same arguments, but
 `--branch <branch>` instead of `--pr N` (file `<repo>-<branch>.json`). Every
-round must be recorded, including confirmation rounds and a round that only
-declines the last P2s. In local mode the record is also where the command
+round must be recorded, including coverage rounds and the round that ends
+the review. In local mode the record is also where the command
 reads the loop from: `crossfire record` gives the same `loop` result and the
 same refusals as `crossfire round`. With no `record_dir`, nothing watches a
 local loop for you, and `crossfire rethink --branch` has nowhere to write:

@@ -41,7 +41,8 @@ approval you can trust. And the review behind it is stronger:
 - **Loops that end.** Rules stop runaway review loops: fixes of fixes, chasing
   invented inputs, and variants of one weakness. When a loop stops
   converging, two strong models study it and decide how it goes on. A review
-  ends at 5/5, and only you end one below that. You get a plain status card
+  ends when no P0 or P1 is open (4/5 or 5/5): open P2s become follow-up
+  issues and do not hold the merge. Only you end a review below that. You get a plain status card
   after every round, not a question.
 - **Configurable.** Choose the reviewers, their models, reasoning levels and
   when each one runs, per user or per repo (see [Configure](#configure)).
@@ -77,9 +78,11 @@ next step (see [Roadmap](#roadmap)).
    declined too, and so is such a new case of an older P2 that is fixed. That
    does not apply when a reviewer rated it P0 or P1, or when the input would
    lose, corrupt or leak user data. A finding
-   becomes a follow-up issue only when you decide so, or when the fix does not
-   belong in the change. With the shipping skill the agent then fixes each
-   follow-up in its own PR, without a new request from you.
+   becomes a follow-up issue when you decide so, when the fix does not
+   belong in the change, or when it is a P2 that is still open when the review
+   ends at 4/5. With the shipping skill the agent then fixes each follow-up in
+   its own PR, without a new request from you, except the P2 issues of a 4/5
+   merge: they wait until you ask for them.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
@@ -98,17 +101,16 @@ next step (see [Roadmap](#roadmap)).
    bound, the agent builds the part that can be done and tells you at once
    what cannot be done, and why.
 6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
-   on the code that changed. When only P2s are left, a confirmation round
-   checks the P2 fixes. A finding that is open after it is handled as in
-   step 3: the [`round` command](#round) says which round follows.
+   on the code that changed. When only P2s are left (4/5), there is no next
+   round: each open P2 gets an issue, and the review ends.
 7. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
-   refuses to approve until then, so a 5/5 means the whole panel reviewed the
-   code that merges.
+   refuses to approve until then, so an approval means the whole panel
+   reviewed the code that merges.
 8. **Rethink.** The command watches the loop. It can stop converging: three
-   rounds in a row do not bring the open P0/P1 count down, confirmation rounds
-   keep leaving findings open, or a P0/P1 is still open after four rounds. Then
+   rounds in a row do not bring the open P0/P1 count down, or a P0/P1 is still
+   open after four rounds. Then
    the next round is refused until two **strategists** have studied every
    round and decided how to go on: continue, or change the approach. Their job
    is a view from outside the loop: where the problem ends, and the smallest
@@ -134,11 +136,12 @@ next step (see [Roadmap](#roadmap)).
    strategists cannot agree, when the plan takes away something you asked for
    (at a bound: only when it must choose between two things that you asked
    for and neither is the safe one),
-   or when the strategists advise to end the review below 5/5. The strategists
+   or when the strategists advise to end the review below 4/5. The strategists
    do not decide when a review ends, and they set no rule for that. No number
-   of rounds or of rethinks ends a review: it goes on until 5/5.
-9. **Done** at 5/5 (the bot approves). Only you end a review below 5/5: you
-   choose to merge with follow-ups, or to stop.
+   of rounds or of rethinks ends a review: it goes on until no P0/P1 is open.
+9. **Done** at 4/5 or 5/5 (the bot approves; at 4/5 each open P2 gets an
+   issue). Only you end a review below 4/5: you choose to merge with
+   follow-ups, or to stop.
 
 After every round the agent shows you a status card: the goal, the state before
 review, what "done" means, what this round found (new bugs, variants, fixes of
@@ -160,7 +163,7 @@ rules are in [`skills/crossfire/SKILL.md`](skills/crossfire/SKILL.md).
 | Open findings | Score | Review |
 | --- | --- | --- |
 | none | 5/5 | Approved |
-| P2 only | 4/5 | Comment (a P2 confirmation round follows) |
+| P2 only | 4/5 | Approved (each open P2 gets a follow-up issue) |
 | one P1 | 3/5 | Comment |
 | two or more P1 | 2/5 | Comment |
 | any P0 | 1/5 | Comment |
@@ -282,7 +285,6 @@ agent runs any measurement that it cannot run itself.
 | `checkpoint_every` | 4 | Rounds of review and fixes after which a rethink is due if a P0/P1 is still open. There is no hard cap. |
 | `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
-| `confirmation_rounds` | 2 | Rounds that each follow a 4/5 score and leave a finding open before a rethink is due. |
 | `debate_rounds` | 3 | Exchanges in a debate after which the strategists are asked what new evidence the last one brought. No number of exchanges ends a debate: only the strategists do. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
@@ -368,8 +370,9 @@ without asking, except when it truly needs you:
 3. run crossfire in PR mode (or skip it, with a reason, for docs-only changes
    and similar);
 4. babysit CI and human reviews;
-5. merge when the gate passes: 5/5 from crossfire (or your "merge with
-   follow-ups"), green checks, up to date (ship only);
+5. merge when the gate passes: 4/5 or 5/5 from crossfire with the bot's
+   approval (or your "merge with follow-ups"), green checks, up to date (ship
+   only);
 6. release through the repo's own automation, or propose
    [`templates/release-on-merge.yml`](templates/release-on-merge.yml), which
    sets the version from the PR title and uses the PR body as release notes;
@@ -415,8 +418,8 @@ shows next to the id. `declined` (optional) holds
 findings you rejected as not-a-finding, and P2s declined after round 1 for an
 input that the reviewer invented: they go to the review record only, so name
 the ids of those P2s in `note`.
-`note` is an optional one-line verdict, and `"kind": "confirm"` marks a P2
-confirmation round. `--reviewers` lists who reviewed this round's change,
+`note` is an optional one-line verdict, and `"kind": "confirm"` marks a round
+whose reviewers only checked named fixes. `--reviewers` lists who reviewed this round's change,
 `--coverage` who reviewed everything since they last looked (coverage review),
 and `--confirmers` who only checked named fixes; the card footer shows all
 three. `--run` (optional, repeatable) is the round's run id; the
@@ -442,8 +445,12 @@ Every result lists `coverage_gaps`: round 1 reviewers that have not reviewed
 more than `new_change_lines` changed lines of this head (lockfiles excluded),
 counted from the rounds they were not in, with the commit they last reviewed
 (`since_sha`) and the base of the change at that commit (`since_base`).
-A 5/5 round with a gap is refused and posts nothing. `--accept-stale REASON`
-approves anyway and puts the gap and the reason on the card. `--base` is the
+A 5/5 round with a gap is refused and posts nothing. A 4/5 round with a gap
+is posted without its approval, with a `not approved` warning. A 4/5 round
+without a gap gets a separate approval after its card (`approval_url` in the
+result); running the same round again posts that approval if it is missing.
+`--accept-stale REASON` approves anyway and puts the gap and the reason on the
+card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
 an amended commit), the two versions of the change are compared, so a rebase
@@ -478,13 +485,8 @@ Every result also has `loop`: the open P0/P1 count of each round
 - the round lists only `--confirmers`, and the round before it left a P0/P1
   open. That makes it a fix round, and its reviewers go in `--reviewers`.
 
-A confirmation round checks named fixes. A fix that it does not confirm
-stays open (or is declined with a reason), and a new finding that it has all
-the same goes on the card. After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
-the next confirmation round, or declined with a reason. Each confirmation
-round that leaves a finding open counts toward the rethink: after
-`confirmation_rounds` such rounds (2 unless [the config](#configure) says
-otherwise) the strategists step in.
+A rethink is due only after a round that left a P0/P1 open: a round with
+only P2s open ends the review.
 The automatic rethink counts restart after a rethink or a 5/5 score.
 If the change needs review again after 5/5, that review starts a new count.
 The trend still shows the full history.
@@ -560,7 +562,7 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
 
 Records the verdict of a rethink: `continue`, `change-approach`,
 `merge-with-follow-ups` or `stop`. The strategists decide between the first
-two. The last two end the review below 5/5, so they are your decision: the
+two. The last two end the review below 4/5, so they are your decision: the
 strategists can only advise them, and the command records one of them only
 with `--by "the user"`. With another value it refuses the verdict
 (`crossfire: not recorded: …`) and posts nothing. `diagnosis` and `plan` are
