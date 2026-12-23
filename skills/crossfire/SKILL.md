@@ -288,9 +288,8 @@ ends ("How a review ends" below).
   below):
   - **Not converging:** 3 [`convergence_guard`] rounds in a row each left a
     P0/P1 open, and the third has as many as the first, or more.
-  - **P2 loop:** 2 [`confirmation_rounds`] rounds that followed a round with no
-    P0/P1 each left a finding open: a new one, or one whose fix was not
-    confirmed.
+  - **P2 loop:** 2 [`confirmation_rounds`] rounds that each followed a 4/5
+    score left a finding open, either a new one or an unconfirmed fix.
   - **Long loop:** after 4 [`checkpoint_every`] rounds of review and fixes, a
     P0/P1 is still open.
   - **Same weakness:** 2 [`same_weakness`] fix rounds on one weakness (one
@@ -305,8 +304,9 @@ ends ("How a review ends" below).
   `crossfire round` and `crossfire status` have `loop.trend` and
   `loop.rethink` (`due`, `after_round`, `reasons`), and `crossfire round`
   refuses the next round until the rethink is recorded. The last three are
-  yours to see. All counts start again after a rethink. A rethink that is due
-  after earlier rethinks runs in the same way.
+  yours to see. All counts start again after a rethink. A 5/5 score also
+  resets the three automatic counts. The next review has no P2 fixes to
+  confirm. A rethink that is due after earlier rethinks runs in the same way.
 - **How a review ends.** A review is done when its last round is 5/5 and the
   gate passes ("Score, gate and approval"). Until then it goes on: a fix round
   while a P0 or P1 is open, a P2 confirmation round while only P2s are open.

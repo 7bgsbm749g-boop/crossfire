@@ -1143,10 +1143,10 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
     """The trend of a review loop, and whether a rethink is due before its next round.
 
     A rethink is due after the latest round when that round left findings open and one of these holds,
-    counted over the rounds since the last rethink:
+    counted over the rounds since the last rethink or 5/5:
     - not converging: each of the last `convergence_guard` rounds left a P0/P1 open, and the last of them
       has no fewer than the first;
-    - P2 loop: `confirmation_rounds` rounds that followed a round with no P0/P1 each left a finding open
+    - P2 loop: `confirmation_rounds` rounds that followed a P2-only round each left a finding open
       (a new one, or one whose fix was not confirmed);
     - long loop: `checkpoint_every` rounds of review and fixes, and a P0/P1 is still open.
     The number of rethinks that already ran changes nothing: a rethink says how the review goes on, and
@@ -1159,27 +1159,30 @@ def loop_state(cards: list[dict], rethinks: list[dict], limits: dict) -> dict:
     seq = [latest[k] for k in sorted(latest)]
     seen: set[str] = set()
     rows = []
+    done = max((r["after_round"] for r in rethinks), default=0)
     for i, c in enumerate(seq):
         ids = set(c.get("open") or {})
+        # A later change can need review after approval. There is no fix to confirm across that boundary.
+        if c.get("score") == 5:
+            done = max(done, c["round"])
         rows.append({"round": c["round"], "score": c.get("score"), "p0p1": blocking(c),
                      "open": len(ids) if ids else (0 if c.get("score") == 5 else None),
                      "new": len(ids - seen),
-                     "after_clean": i > 0 and rows[i - 1]["p0p1"] == 0})
+                     "after_p2": i > 0 and rows[i - 1]["score"] == 4})
         seen |= ids
-    done = max((r["after_round"] for r in rethinks), default=0)
     live = [r for r in rows if r["round"] > done]
     reasons: list[str] = []
-    if live and live[-1]["score"] != 5:
+    if live:
         last = live[-1]
         n = lim["convergence_guard"]
         if len(live) >= n and all(r["p0p1"] for r in live[-n:]) and last["p0p1"] >= live[-n]["p0p1"]:
             reasons.append(f"not converging: {last['p0p1']} P0/P1 open after round {last['round']}, "
                            f"{live[-n]['p0p1']} after round {live[-n]['round']}")
-        noisy = [r["round"] for r in live if r["after_clean"] and r["score"] != 5]
+        noisy = [r["round"] for r in live if r["after_p2"]]
         if len(noisy) >= lim["confirmation_rounds"]:
             reasons.append("P2 loop: rounds " + ", ".join(str(k) for k in noisy)
                            + " were due to confirm fixes, and each left a finding open")
-        fix_rounds = sum(not r["after_clean"] for r in live)
+        fix_rounds = sum(not r["after_p2"] for r in live)
         if fix_rounds >= lim["checkpoint_every"] and last["p0p1"]:
             reasons.append(f"long loop: {fix_rounds} rounds of review and fixes, and a P0/P1 is still open")
     state: dict[str, Any] = {
@@ -1958,10 +1961,16 @@ def record_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if not any(c["round"] == args.after_round for c in cards):
             raise CliError(f"round {args.after_round} is not posted on this PR")
         done = next((r for r in rethinks if r["after_round"] == args.after_round), None)
-        # Why this rethink was due: the loop as it was then, without this rethink and the later ones.
-        state = loop_state([c for c in cards if c["round"] <= args.after_round],
-                           [r for r in rethinks if r["after_round"] < args.after_round], limits)
-        entry["reasons"] = state["rethink"].get("reasons") or []
+        if done:
+            # Counting rules and limits can change. Keep the published reasons
+            # while still comparing every supplied field against the card.
+            header = done["body"].replace("\r\n", "\n").partition("\n\n**Diagnosis:** ")[0]
+            why = header.partition("\n\n**Why it ran:** ")[2]
+            entry["reasons"] = why.split("; ") if why else []
+        else:
+            state = loop_state([c for c in cards if c["round"] <= args.after_round],
+                               [r for r in rethinks if r["after_round"] < args.after_round], limits)
+            entry["reasons"] = state["rethink"].get("reasons") or []
         body = render_rethink(k=args.after_round, sha=sha, by=by, verdict=data["verdict"],
                               reasons=entry["reasons"], fields=fields, prefix=auth.prefix(),
                               agreement=agreement, positions=positions)

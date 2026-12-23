@@ -274,7 +274,7 @@ agent runs any measurement that it cannot run itself.
 | `checkpoint_every` | 4 | Rounds of review and fixes after which a rethink is due if a P0/P1 is still open. There is no hard cap. |
 | `convergence_guard` | 3 | Rounds in a row with a P0/P1 open after which a rethink is due, if the last has as many as the first. |
 | `same_weakness` | 2 | Fix rounds on one weakness before a rethink. |
-| `confirmation_rounds` | 2 | Rounds after a round with no P0/P1 (P2 confirmation rounds) that may each leave a finding open, a new one or a fix that was not confirmed, before a rethink is due. |
+| `confirmation_rounds` | 2 | Rounds that each follow a 4/5 score and leave a finding open before a rethink is due. |
 | `debate_rounds` | 3 | Exchanges in a debate after which the strategists are asked what new evidence the last one brought. No number of exchanges ends a debate: only the strategists do. |
 | `review_minutes` | 30 | Minutes with no reply after which a reviewer has failed and is started again or replaced. |
 
@@ -474,6 +474,9 @@ After a P0/P1 the next round is a fix round. A P2 is fixed and confirmed in
 the next confirmation round. Each confirmation round that leaves a finding
 open counts toward the rethink: after `confirmation_rounds` such rounds (2
 unless [the config](#configure) says otherwise) the strategists step in.
+The automatic rethink counts restart after a rethink or a 5/5 score.
+If the change needs review again after 5/5, that review starts a new count.
+The trend still shows the full history.
 
 If the PR has moved on since the review, inline comments are placed with the
 reviewed commit's own diff. If GitHub still refuses them, the round is posted
