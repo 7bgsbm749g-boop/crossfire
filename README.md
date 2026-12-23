@@ -286,7 +286,7 @@ and explore findings and PR growth, see the [dashboard setup](docs/dashboard.md)
 
 `miss_watch` (default unset; needs `record_dir`): reports the bugs one reviewer
 missed, so that its review method can be improved over time. Example:
-`{"model": "Claude Opus 5.5", "min_severity": "P1", "url_file": "~/.config/crossfire/miss-webhook-url"}`.
+`{"model": "Claude Opus 5.6", "min_severity": "P1", "url_file": "~/.config/crossfire/miss-webhook-url"}`.
 When a round resolves a finding as `fixed` or `narrowed`, and that model
 reviewed the round that found it but was not a finder, crossfire POSTs one JSON
 event (`"kind": "crossfire.miss"`, with the finding, the found-at and base

@@ -7,6 +7,7 @@ const colors = {
   "GPT-6.2 Astra": "#ffc15c",
   "GPT-6.2 Sol": "#f45931",
   "Claude Fable 5.2": "#c63c4d",
+  "Claude Opus 5.6": "#6f8fc9",
   "Claude Opus 5.5": "#9f7899",
   Other: "#81869a",
   ...levels,
