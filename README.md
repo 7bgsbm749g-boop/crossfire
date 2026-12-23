@@ -401,7 +401,7 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
   "resolved": [{"id": "S0", "outcome": "fixed"}],
   "declined": [{"id": "S4", "title": "Signers file named 'conditional'", "severity": "P2",
                 "reason": "Invented input", "found_by": ["GPT-6.2 Sol"]}],
-  "note": "One real race left; the rest is polish."
+  "note": "One real race left. Declined, no real input: S4."
 }
 ```
 
