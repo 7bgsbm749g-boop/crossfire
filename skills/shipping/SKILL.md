@@ -63,8 +63,8 @@ bypassing a harness approval prompt.
    behaviour, run one more crossfire round on the changed code.
 7. **Gate.** All true on the latest head:
    - crossfire's last round is 5/5 or 4/5 and the bot approved it (no P0/P1
-     open, every round 1 reviewer reviewed the final code, and at 4/5 each
-     open P2 has an issue, linked in the PR body), or the user chose "merge
+     open, every round 1 reviewer reviewed the final code, and at 4/5 the
+     open P2s are in one follow-up issue, linked in the PR body), or the user chose "merge
      with follow-ups" at a crossfire question (each open finding has an issue,
      linked in the PR body), or crossfire was skipped by a decision
      recorded in the PR body (see "Deciding on crossfire");
@@ -99,7 +99,7 @@ bypassing a harness approval prompt.
    (a case of crossfire "Fix it"), file its issue, put it on the
    list and take it through this flow too. The work ends when the list is
    empty; crossfire's loop rules limit each PR.
-   Do not start a P2 issue filed when the review ended at 4/5: it waits for
+   Do not start the P2 issue filed when the review ended at 4/5: it waits for
    the user's request, and the report lists it. Do not start a follow-up that
    the user said to leave unfixed or to fix later, one whose fix needs the
    user's decision on a requirement, or one

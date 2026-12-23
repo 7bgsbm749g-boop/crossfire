@@ -821,7 +821,7 @@ class TestRound(Base):
         self.assertTrue(card["body"].startswith("### Confidence Score: 4/5"))    # the card keeps the threads
         self.assertEqual(len(gh.threads), 1)
         self.assertIn("**Approved at 4/5.**", approval["body"])
-        self.assertIn("(S1, S2) go to follow-up issues", approval["body"])
+        self.assertIn("(S1, S2) go to a follow-up issue", approval["body"])
         self.assertIn(res["comment_url"], approval["body"])
         self.assertEqual(ppr.parse_approval_marker(approval["body"]), (1, SHA))
         self.assertIsNone(ppr.parse_round_marker(approval["body"]))                # not a round of its own
@@ -2348,6 +2348,136 @@ class TestLocalLoop(Base):
                 ppr.cmd_config(argparse.Namespace(repo_dir="."))
         (self.user / "config.json").write_text(json.dumps({"strategists": None}), encoding="utf-8")
         self.assertIsNone(ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]["strategists"])
+
+
+class TestGrowth(Base):
+    """After a rethink, or after a P0/P1 in an earlier fix, a fix simplifies code: the tool measures how much
+    the code grew from one reviewed head to the next, and records where each finding came from."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.tmp.name) / "user"
+        self.user.mkdir()
+        self.records = Path(self.tmp.name) / "records"
+        (self.user / "config.json").write_text(json.dumps({"record_dir": str(self.records)}), encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"CROSSFIRE_CONFIG": str(self.user)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    @staticmethod
+    def files(code_added, code_removed=0):
+        return {"status": "ahead", "files": [
+            {"filename": "src/app.py", "additions": code_added, "deletions": code_removed},
+            {"filename": "tests/test_app.py", "additions": 200, "deletions": 0},
+            {"filename": "web/package-lock.json", "additions": 900, "deletions": 0}]}
+
+    def test_input_takes_origin_of_and_input_source(self):
+        inp = ppr.load_round_input({"findings": [dict(F(), origin="fix", of="S0", input_source="observed"),
+                                                 dict(F("S2"), origin="new", of=["S0"])]})
+        a, b = inp.findings
+        self.assertEqual((a.origin, a.of, a.input_source), ("fix", ["S0"], "observed"))
+        self.assertEqual((b.origin, b.of), ("new", []))
+        for bad in ({"origin": "old"}, {"origin": "fix", "of": ["bad id"]}, {"input_source": "guess"}):
+            with self.assertRaises(ppr.CliError):
+                ppr.load_round_input({"findings": [dict(F(), **bad)]})
+
+    def test_card_rows_carry_the_origin(self):
+        fs = [ppr.Finding("S5", "P1", "src/a.py", 2, "Lost write", "", ["Model A"], origin="fix", of=["S1", "S2"]),
+              ppr.Finding("S6", "P2", "src/a.py", 3, "Other path", "", origin="variant"),
+              ppr.Finding("S7", "P1", "src/b.py", 4, "New bug · in the fix of S9", "", origin="new")]
+        body = ppr.render_round_comment(k=2, sha=SHA, score=2, note="", reviewers="A", findings=fs, links={},
+                                        inline=set(), resolved=[], resolved_info={})
+        self.assertIn("· S5 · in the fix of S1, S2 · found by Model A", body)
+        self.assertEqual(ppr.parse_open(body), {"S5": "P1", "S7": "P1", "S6": "P2"})
+        self.assertEqual(ppr.parse_origins(body), {"S5": {"origin": "fix", "of": ["S1", "S2"]},
+                                                   "S6": {"origin": "variant", "of": []}})
+
+    def test_tests_and_lockfiles_are_not_code_growth(self):
+        for p in ("tests/test_x.py", "src/__tests__/a.ts", "pkg/a_test.go", "web/a.test.ts", "a.spec.js",
+                  "src/FooTest.java", "conftest.py", "test/fixtures/x.json", "src\\tests\\x.py"):
+            self.assertTrue(ppr.is_test_path(p), p)
+        for p in ("src/app.py", "bin/crossfire", "src/latest.py", "docs/testing.md", "src/contest.py", "Latest.java"):
+            self.assertFalse(ppr.is_test_path(p), p)
+        self.assertEqual(ppr.code_growth(self.files(50, 10)["files"]), {"added": 50, "removed": 10, "net": 40})
+
+    def test_a_p1_in_a_fix_asks_to_simplify_and_growth_after_it_warns(self):
+        gh = FakeGitHub()
+        self.run_round(gh, {"findings": [F("S1")]})
+        gh.head = SHA2
+        gh.compare[(SHA, SHA2)] = self.files(20)
+        r2 = self.run_round(gh, {"findings": [dict(F("S2"), origin="fix", of="S1")], "resolved": ["S1"]},
+                            k=2, head=SHA2)
+        # Round 1's P1 was a new bug: its fix may add code.
+        self.assertEqual(r2["loop"]["growth"], {"from_round": 1, "to_round": 2, "added": 20, "removed": 0, "net": 20})
+        self.assertIn("S2 (in the fix of S1)", r2["loop"]["next_fix"])
+        self.assertIn(r2["loop"]["next_fix"], r2["warnings"])
+        self.assertFalse(any("grew the code" in w for w in r2["warnings"]))
+        card = gh.reviews[-1]["body"] if "S2" in gh.reviews[-1]["body"] else gh.issue_comments[-1]["body"]
+        self.assertIn("· S2 · in the fix of S1", card)
+        gh.head = SHA3
+        gh.compare[(SHA2, SHA3)] = self.files(50, 10)
+        r3 = self.run_round(gh, {"findings": [F("S3")], "resolved": ["S2"]}, k=3, head=SHA3)
+        growth = r3["loop"]["growth"]
+        self.assertEqual((growth["net"], growth["after"]),
+                         (40, ["P0/P1 findings in an earlier fix or variants in round 2 (S2)"]))
+        grew = [w for w in r3["warnings"] if "grew the code by 40 lines (50 added, 10 removed" in w]
+        self.assertEqual(len(grew), 1, r3["warnings"])
+        self.assertNotIn("next_fix", r3["loop"])
+        rec = json.loads((self.records / "r-pr1.json").read_text(encoding="utf-8"))
+        self.assertEqual([r.get("growth", {}).get("net") for r in rec["rounds"]], [None, 20, 40])
+        by = {f["id"]: f for f in rec["findings"]}
+        self.assertEqual((by["S2"]["origin"], by["S2"]["of"]), ("fix", ["S1"]))
+        self.assertNotIn("origin", by["S1"])
+        status = ppr.cmd_status(argparse.Namespace(repo="o/r", pr=1), gh)
+        self.assertEqual(status["loop"]["growth"]["net"], 40)
+
+    def test_no_warning_when_the_fix_shrinks_the_code_or_ends_the_p0_p1(self):
+        for added, removed, findings in ((5, 30, [F("S3")]), (50, 0, [F("S3", "P2")])):
+            gh = FakeGitHub()
+            self.run_round(gh, {"findings": [dict(F("S2"), origin="variant", of="S1")]})
+            gh.head = SHA2
+            gh.compare[(SHA, SHA2)] = self.files(added, removed)
+            res = self.run_round(gh, {"findings": findings, "resolved": ["S2"]}, k=2, head=SHA2)
+            self.assertEqual(res["loop"]["growth"]["net"], added - removed)
+            self.assertFalse(any("grew the code" in w for w in res["warnings"]), res["warnings"])
+
+    def test_growth_after_a_rethink_warns(self):
+        prev = {"round": 3, "sha": SHA, "open": {"S1": "P1"}}
+        current = {"round": 4, "sha": SHA2, "open": {"S4": "P1"}}
+        grow = lambda a, b: {"added": 30, "removed": 5, "net": 25}
+        growth, warnings = ppr.fix_growth([prev], current, [{"after_round": 3}], grow)
+        self.assertEqual(growth["after"], ["the rethink after round 3"])
+        self.assertIn("grew the code by 25 lines", warnings[0])
+        self.assertEqual(ppr.fix_growth([prev], current, [{"after_round": 2}], grow)[1], [])
+        unknown, warnings = ppr.fix_growth([prev], current, [{"after_round": 3}], lambda a, b: None)
+        self.assertEqual((unknown["net"], warnings), (None, []))
+
+    def test_local_mode_measures_growth_with_git(self):
+        repo = Path(self.tmp.name) / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "tests").mkdir()
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        (repo / "src" / "app.py").write_text("a\nb\nc\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        first = git("rev-parse", "HEAD")
+        (repo / "src" / "app.py").write_text("a\nb2\nc\nd\ne\n", encoding="utf-8")
+        (repo / "tests" / "test_app.py").write_text("x\n" * 50, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "two")
+        second = git("rev-parse", "HEAD")
+        self.assertEqual(ppr.git_growth(str(repo), first, second), {"added": 3, "removed": 1, "net": 2})
+        self.assertIsNone(ppr.git_growth(str(repo), second, first))
+        record = lambda k, head, findings: ppr.cmd_record(argparse.Namespace(
+            repo="o/r", pr=None, branch="feat/x", head=head, round=k, reviewers="Model A",
+            input=self.write(f"in{k}.json", {"findings": findings}), run=[], repo_dir=str(repo),
+            confirmers="", coverage=""))
+        record(1, first, [dict(F("S1"), origin="fix", of="S0")])
+        res = record(2, second, [F("S2")])
+        self.assertEqual(res["loop"]["growth"]["net"], 2)
+        self.assertTrue(any("grew the code by 2 lines" in w for w in res["warnings"]), res["warnings"])
 
 
 class TestMain(Base):

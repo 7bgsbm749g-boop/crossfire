@@ -64,6 +64,15 @@ TITLE_RE = re.compile(r"\*\*(.+?)\*\*")
 # One open finding on a score card: "- <badge> <title> — `file:line` · <id>".
 OPEN_ROW_RE = re.compile(r'^- <img [^>]*alt="(P[0-2])"[^>]*> .*? — `[^`\n]*` · ([A-Za-z0-9][A-Za-z0-9_.\-]{0,63})(?= · |$)',
                          re.M)
+# What follows the id of an open row when the finding is in an earlier fix or is a variant.
+_ID = r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"
+ORIGIN_TAIL_RE = re.compile(rf"^ · (?:(in the fix of|variant of) ({_ID}(?:, {_ID})*)|(in an earlier fix|a variant))(?= · |$)")
+ORIGINS = ("new", "variant", "fix")
+INPUT_SOURCES = ("observed", "documented", "attacker", "invented", "n/a")
+# Paths whose lines do not count as code growth: tests, test data and snapshots.
+TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "testdata", "test_data", "fixtures", "__snapshots__"}
+TEST_FILE_RE = re.compile(r"^(test_.*|tests?\..*|.*[._-](test|tests|spec)\.[^.]+|conftest\.py)$", re.I)
+CAMEL_TEST_FILE_RE = re.compile(r"[a-z0-9](Test|Tests|Spec)\.[A-Za-z]+$")
 FOOTER_RE = re.compile(r"<sub>Round (\d+) · `[0-9a-f]{7,40}` · (.+?) · crossfire</sub>")
 # Generated files that never count as changed lines for review coverage.
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
@@ -152,6 +161,20 @@ def parse_open(body: str | None) -> dict[str, str]:
     return {m.group(2): m.group(1) for m in OPEN_ROW_RE.finditer(body or "")}
 
 
+def parse_origins(body: str | None) -> dict[str, dict]:
+    """Open findings of a score card that are in an earlier fix or are variants: id -> {origin, of}."""
+    text = body or ""
+    out: dict[str, dict] = {}
+    for m in OPEN_ROW_RE.finditer(text):
+        end = text.find("\n", m.end())
+        t = ORIGIN_TAIL_RE.match(text[m.end():end if end >= 0 else len(text)])
+        if t:
+            kind = t.group(1) or t.group(3)
+            out[m.group(2)] = {"origin": "fix" if "fix" in kind else "variant",
+                               "of": t.group(2).split(", ") if t.group(2) else []}
+    return out
+
+
 # --------------------------------------------------------------------------- input
 
 
@@ -165,6 +188,9 @@ class Finding:
     body: str
     found_by: list[str] = field(default_factory=list)
     finder_severity: dict[str, str] = field(default_factory=dict)
+    origin: str | None = None         # new / variant / fix, from the reviewer's label as checked
+    of: list[str] = field(default_factory=list)   # the earlier findings it is a variant of, or in the fix of
+    input_source: str | None = None
 
 
 @dataclass
@@ -208,6 +234,22 @@ def parse_found_by(value: Any, where: str) -> tuple[list[str], dict[str, str]]:
     return names, sev
 
 
+def parse_origin(f: dict, where: str) -> tuple[str | None, list[str], str | None]:
+    """The optional "origin", "of" and "input_source" of a finding."""
+    origin = f.get("origin")
+    if origin is not None and origin not in ORIGINS:
+        raise CliError(f"{where}.origin must be one of {', '.join(ORIGINS)}")
+    of = f.get("of") or []
+    if isinstance(of, str):
+        of = [of]
+    if not isinstance(of, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in of):
+        raise CliError(f"{where}.of must be a finding id or a list of them")
+    source = f.get("input_source")
+    if source is not None and source not in INPUT_SOURCES:
+        raise CliError(f"{where}.input_source must be one of {', '.join(INPUT_SOURCES)}")
+    return origin, list(dict.fromkeys(of)) if origin in ("variant", "fix") else [], source
+
+
 def load_round_input(data: Any) -> RoundInput:
     if not isinstance(data, dict):
         raise CliError("input must be a JSON object")
@@ -242,8 +284,9 @@ def load_round_input(data: Any) -> RoundInput:
         if not isinstance(body, str):
             raise CliError(f"{where}.body must be a string")
         found_by, finder_sev = parse_found_by(f.get("found_by", []), where)
+        origin, of, source = parse_origin(f, where)
         findings.append(Finding(fid, sev, path.strip().lstrip("/"), line,
-                                " ".join(title.split()), body.strip(), found_by, finder_sev))
+                                " ".join(title.split()), body.strip(), found_by, finder_sev, origin, of, source))
     raw_resolved = data.get("resolved", [])
     if not isinstance(raw_resolved, list):
         raise CliError("input 'resolved' must be a list of finding ids")
@@ -323,7 +366,7 @@ def review_event(score: int) -> str:
 
 def ends_review(score: int) -> bool:
     """A round with no open P0 or P1 (score 4 or 5) ends the review and is approved. Open P2s go to
-    follow-up issues."""
+    a follow-up issue."""
     return score >= 4
 
 
@@ -378,6 +421,15 @@ def found_by_text(f: Finding) -> str:
         return ""
     joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     return f"Found by {joined}"
+
+
+def origin_text(f: Finding) -> str:
+    """The open row's mark for a finding in an earlier fix or a variant; parse_origins reads it back."""
+    if f.origin == "fix":
+        return f" · in the fix of {', '.join(f.of)}" if f.of else " · in an earlier fix"
+    if f.origin == "variant":
+        return f" · variant of {', '.join(f.of)}" if f.of else " · a variant"
+    return ""
 
 
 def location(f: Finding) -> str:
@@ -488,7 +540,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             title = md_text(f.title)
             url = links.get(f.id)
             label = f"[**{title}**]({url})" if url else f"**{title}**"
-            line = f"- {badge(f.severity)} {label} — {location(f)} · {f.id}"
+            line = f"- {badge(f.severity)} {label} — {location(f)} · {f.id}{origin_text(f)}"
             if f.found_by:
                 line += " · " + found_by_text(f).replace("Found by", "found by", 1)
             if f.id not in inline and not url:
@@ -1122,8 +1174,8 @@ def round_comments(client: Client, owner: str, repo: str, pr: int, rethinks: lis
 
     def card(mk: tuple[int, str], body: str | None, url: str | None, cid: Any, when: str | None) -> dict:
         return {"round": mk[0], "sha": mk[1], "url": url, "id": cid, "score": parse_score(body),
-                "created_at": when, "open": parse_open(body), "base": parse_base_marker(body),
-                **parse_footer(body)}
+                "created_at": when, "open": parse_open(body), "origins": parse_origins(body),
+                "base": parse_base_marker(body), **parse_footer(body)}
 
     for c in client.paginate(f"/repos/{owner}/{repo}/issues/{pr}/comments"):
         mk = parse_round_marker(c.get("body"))
@@ -1357,6 +1409,126 @@ def gap_text(g: dict) -> str:
             f"(`{g['since_sha'][:7]}`; missed round{'s' if len(g['missed_rounds']) > 1 else ''} {rounds})")
 
 
+# --------------------------------------------------------------------------- code growth
+
+
+def is_test_path(name: str) -> bool:
+    parts = [p for p in name.replace("\\", "/").split("/") if p]
+    return bool(parts) and (any(p.lower() in TEST_DIRS for p in parts[:-1]) or bool(TEST_FILE_RE.match(parts[-1]))
+                            or bool(CAMEL_TEST_FILE_RE.search(parts[-1])))
+
+
+def code_growth(files: list[dict] | None) -> dict:
+    """Added and removed lines of a diff's files, tests and lockfiles not counted."""
+    code = [f for f in counted(files) if not is_test_path(f.get("filename") or "")]
+    added = sum(int(f.get("additions") or 0) for f in code)
+    removed = sum(int(f.get("deletions") or 0) for f in code)
+    return {"added": added, "removed": removed, "net": added - removed}
+
+
+def compare_growth(gh: Client, base: str, a: str, b: str) -> dict | None:
+    """Code growth from one reviewed head to the next on GitHub. None when it cannot be measured: the
+    history was rewritten between them, GitHub cut the file list off, or GitHub did not answer."""
+    try:
+        res = gh.request("GET", f"{base}/compare/{a}...{b}") or {}
+    except CliError:
+        return None
+    files = res.get("files") or []
+    if res.get("status") not in (None, "ahead", "identical") or len(files) >= COMPARE_FILE_LIMIT:
+        return None
+    return code_growth(files)
+
+
+def git_growth(repo_dir: str, a: str, b: str) -> dict | None:
+    """Code growth from one reviewed head to the next in a local clone. None when b does not descend
+    from a, or git cannot tell."""
+    git = ["git", "-C", repo_dir]
+    try:
+        if subprocess.run([*git, "merge-base", "--is-ancestor", a, b], capture_output=True, timeout=60).returncode:
+            return None
+        out = subprocess.run([*git, "diff", "--numstat", "-z", "--no-renames", a, b], capture_output=True,
+                             timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode:
+        return None
+    files = []
+    for entry in out.stdout.decode("utf-8", "replace").split("\0"):
+        parts = entry.split("\t", 2)
+        if len(parts) == 3:
+            added, removed, name = parts
+            files.append({"filename": name, "additions": int(added) if added.isdigit() else 0,
+                          "deletions": int(removed) if removed.isdigit() else 0})
+    return code_growth(files)
+
+
+def finding_origins(findings: list[Finding]) -> dict[str, dict]:
+    return {f.id: {"origin": f.origin, "of": f.of} for f in findings if f.origin in ("fix", "variant")}
+
+
+def fix_growth(cards: list[dict], current: dict, rethinks: list[dict], measure) -> tuple[dict | None, list[str]]:
+    """How much the fixes that the current round reviewed grew the code: the lines from the previous
+    round's head to this one, tests and lockfiles not counted. After a rethink, or after P0/P1 findings
+    in an earlier fix or variants, a fix simplifies or reverts code; while a P0/P1 is still open, a
+    warning says when the code grew there."""
+    earlier = [c for c in cards if c["round"] < current["round"]]
+    if not earlier:
+        return None, []
+    prev = max(earlier, key=lambda c: (c["round"], c.get("created_at") or ""))
+    if prev["sha"] == current["sha"]:
+        return None, []
+    measured = measure(prev["sha"], current["sha"])
+    growth: dict[str, Any] = {"from_round": prev["round"], "to_round": current["round"],
+                              **(measured or {"added": None, "removed": None, "net": None})}
+    after = []
+    if any(r.get("after_round") == prev["round"] for r in rethinks):
+        after.append(f"the rethink after round {prev['round']}")
+    ids = sorted(fid for fid, sev in (prev.get("open") or {}).items()
+                 if sev in ("P0", "P1") and fid in (prev.get("origins") or {}))
+    if ids:
+        after.append(f"P0/P1 findings in an earlier fix or variants in round {prev['round']} ({', '.join(ids)})")
+    if after:
+        growth["after"] = after
+    if not after or not measured or measured["net"] <= 0 or not blocking(current):
+        return growth, []
+    return growth, [f"the fixes since round {prev['round']} grew the code by {measured['net']} lines "
+                    f"({measured['added']} added, {measured['removed']} removed; tests and lockfiles not counted) "
+                    f"after {' and '.join(after)}, and a P0/P1 is still open. In the next fix, remove or revert "
+                    "code first; if a requirement needs the new code, name it in the next round's note (the skill's"
+                    " \"A finding in the previous fix\")."]
+
+
+def next_fix_note(current: dict) -> str | None:
+    """The P0/P1 findings of a round that are in an earlier fix or are variants of earlier findings."""
+    origins = current.get("origins") or {}
+    rows = []
+    for fid, sev in sorted((current.get("open") or {}).items()):
+        o = origins.get(fid)
+        if sev not in ("P0", "P1") or not o:
+            continue
+        fix = o.get("origin") == "fix"
+        of = ", ".join(o.get("of") or [])
+        rows.append(f"{fid} ({'in the fix of' if fix else 'variant of'} {of})" if of else
+                    f"{fid} ({'in an earlier fix' if fix else 'a variant'})")
+    if not rows:
+        return None
+    return (f"P0/P1 in an earlier fix or variants of earlier findings: {', '.join(rows)}. Fix them in that"
+            " earlier code: simplify or revert it, or replace it with one rule for the whole case; do not add"
+            " another guard (the skill's \"A finding in the previous fix\"). The next round reports how much"
+            " the code grew.")
+
+
+def add_growth(loop: dict, warnings: list[str], cards: list[dict], current: dict, rethinks: list[dict],
+               measure) -> None:
+    growth, grew = fix_growth(cards, current, rethinks, measure)
+    loop["growth"] = growth
+    warnings.extend(grew)
+    note = next_fix_note(current)
+    if note:
+        loop["next_fix"] = note
+        warnings.append(note)
+
+
 def read_limits(args: argparse.Namespace, warnings: list[str]) -> dict:
     """The config's limits over the built-in ones."""
     try:
@@ -1408,7 +1580,7 @@ def now_iso() -> str:
 def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k: int, sha: str,
                  score: int, reviewers: str, inp: RoundInput, sessions: list[dict], runs: list[str],
                  when: str, source: str = "crossfire", confirmers: str = "", coverage: str = "",
-                 base: str = "", methods: dict[str, str | None] | None = None) -> dict:
+                 base: str = "", methods: dict[str, str | None] | None = None, growth: dict | None = None) -> dict:
     """Add one round to a review record. Running the same round again replaces it."""
     rec = dict(rec)
     rec["repo"] = repo
@@ -1426,6 +1598,8 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
                              "resolved": inp.resolved, "recorded_at": when, "source": source}
     if base:
         entry["base"] = base
+    if growth:
+        entry["growth"] = growth
     if inp.note:
         entry["note"] = inp.note
     if runs:
@@ -1508,6 +1682,10 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
             continue
         ent.update({"claim": f.title, "body": f.body, "file": f.file, "line": f.line, "final": f.severity,
                     "outcome": "open", "last_round": k})
+        if f.origin:
+            ent.update({"origin": f.origin, "of": f.of})
+        if f.input_source:
+            ent["input_source"] = f.input_source
         ent.pop("resolved_round", None)
     for rid in inp.resolved:
         ent = findings.setdefault(rid, {"id": rid})
@@ -1568,6 +1746,8 @@ def record_file(record_dir: Any, owner: str, repo: str, pr: int | None, branch: 
 def record_cards(rec: dict) -> tuple[list[dict], list[dict]]:
     """The rounds and rethinks of a review record, in the shape `loop_state` reads from PR cards."""
     final = {f.get("id"): f.get("final") or "P2" for f in rec.get("findings") or [] if isinstance(f, dict)}
+    origins = {f["id"]: {"origin": f["origin"], "of": f.get("of") or []} for f in rec.get("findings") or []
+               if isinstance(f, dict) and f.get("id") and f.get("origin") in ("fix", "variant")}
     cards = []
     for r in rec.get("rounds") or []:
         names = lambda key: [n for n, _ in parse_reviewers(r.get(key) or "")]
@@ -1579,6 +1759,7 @@ def record_cards(rec: dict) -> tuple[list[dict], list[dict]]:
                       "created_at": r.get("recorded_at"), "base": r.get("base") or None, **old,
                       "open": {fid: (sev if isinstance(sev, dict) else final).get(fid, "P2")
                                for fid in r.get("open") or []},
+                      "origins": {fid: origins[fid] for fid in r.get("open") or [] if fid in origins},
                       "reviewed": names("reviewers"), "coverage": names("coverage"),
                       "confirmed": names("confirmers")})
     rethinks = [{"after_round": int(r.get("after_round") or 0)} for r in rec.get("rethinks") or []]
@@ -1587,7 +1768,7 @@ def record_cards(rec: dict) -> tuple[list[dict], list[dict]]:
 
 def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | None, branch: str | None,
                  sha: str, score: int, reviewers: str, inp: RoundInput, warnings: list[str],
-                 required: bool = False, misses: list[dict] | None = None) -> str | None:
+                 required: bool = False, misses: list[dict] | None = None, growth: dict | None = None) -> str | None:
     """Write the round to the config's record_dir, then report the watched model's misses.
     A failure is a warning, never a failed round."""
     try:
@@ -1604,7 +1785,7 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
             rec, repo=f"{owner}/{repo}", pr=pr, branch=branch, k=args.round, sha=sha, score=score,
             reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
             confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or "",
-            base=(getattr(args, "base", None) or "").lower(),
+            base=(getattr(args, "base", None) or "").lower(), growth=growth,
             methods={norm_model(r["name"]): r.get("method") for r in cfg.get("reviewers") or []}))
         # Connection settings come only from the user's private configuration.
         if (config_dir() / "dashboard.json").is_file():
@@ -1845,7 +2026,8 @@ def cmd_round(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     args.publication = {**res, "titles": getattr(args, "published_titles", {})}
     misses: list[dict] = []
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=None, sha=res["sha"],
-                        score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"], misses=misses)
+                        score=res["score"], reviewers=reviewers, inp=inp, warnings=res["warnings"], misses=misses,
+                        growth=(res.get("loop") or {}).get("growth"))
     if path:
         res["record"] = path
     if misses:
@@ -1865,20 +2047,28 @@ def cmd_record(args: argparse.Namespace) -> dict:
     warnings: list[str] = []
     misses: list[dict] = []
     limits = read_limits(args, warnings)
+    growth: dict = {}
+    grew: list[str] = []
     if args.branch is not None:
         # Local mode has no PR cards: the record is where the loop rules read the earlier rounds.
         cards, rethinks = local_rounds(args, owner, repo, args.branch)
-        check_round([c for c in cards if c["round"] <= args.round and (c["round"], c["sha"]) != (args.round, sha)],
-                    rethinks, limits, k=args.round,
+        earlier = [c for c in cards if c["round"] <= args.round and (c["round"], c["sha"]) != (args.round, sha)]
+        check_round(earlier, rethinks, limits, k=args.round,
                     confirm_only=bool(args.confirmers) and not args.coverage and reviewers in ("", "unknown"))
+        current = {"round": args.round, "sha": sha, "open": {f.id: f.severity for f in inp.findings},
+                   "origins": finding_origins(inp.findings)}
+        repo_dir = getattr(args, "repo_dir", None) or "."
+        add_growth(growth, grew, earlier, current, rethinks, lambda a, b: git_growth(repo_dir, a, b))
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,
-                        reviewers=reviewers, inp=inp, warnings=warnings, required=True, misses=misses)
+                        reviewers=reviewers, inp=inp, warnings=warnings, required=True, misses=misses,
+                        growth=growth.get("growth"))
     res = {"status": "recorded", "round": args.round, "sha": sha, "score": score, "record": path,
            "warnings": warnings}
     if args.branch is not None:
-        res["loop"] = loop_state(*local_rounds(args, owner, repo, args.branch), limits)
+        res["loop"] = {**loop_state(*local_rounds(args, owner, repo, args.branch), limits), **growth}
         if res["loop"]["rethink"]["due"]:
             warnings.append(rethink_text(res["loop"]))
+        warnings.extend(grew)
     if misses:
         res["miss_events"] = misses
     return res
@@ -2077,6 +2267,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
             threads = finding_threads(gh, owner, repo, args.pr)
             args.published_titles = {fid: info["title"] for fid, info in threads.items()}
             loop = loop_state(cards, rethinks, limits)
+            add_growth(loop, warnings, cards, c, rethinks, lambda a, b: compare_growth(gh, base, a, b))
             gaps = coverage_gaps(gh, base, cards, limits["new_change_lines"])
             res = {"status": "exists", "auth": auth.mode, "round": k, "sha": sha,
                    "score": c["score"], "comment_url": c["url"],
@@ -2123,13 +2314,14 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     # new_change_lines changed lines. Until then (or until the user accepts the gap), a 5/5 round is
     # refused and a 4/5 round is posted without its approval.
     current = {"round": k, "sha": sha, "created_at": "\uffff", "score": score, "base": round_base or None,
-               "open": {f.id: f.severity for f in inp.findings},
+               "open": {f.id: f.severity for f in inp.findings}, "origins": finding_origins(inp.findings),
                "reviewed": [n for n, _ in parse_reviewers(reviewers)],
                "coverage": [n for n, _ in parse_reviewers(coverage)]}
     gaps = coverage_gaps(gh, base, cards, limits["new_change_lines"], current)
     loop = loop_state([c for c in cards if (c["round"], c["sha"]) != (k, sha)] + [current], rethinks, limits)
     if loop["rethink"]["due"]:
         warnings.append(rethink_text(loop))
+    add_growth(loop, warnings, cards, current, rethinks, lambda a, b: compare_growth(gh, base, a, b))
     coverage_note = ""
     approve = ends_review(score)
     if gaps and ends_review(score):
@@ -2429,7 +2621,7 @@ def approve_round(gh: Client, base: str, pr: int, k: int, sha: str, card_url: st
     """The approval of a round that ends the review with only P2s open (4/5): its own review, after the
     score card. It returns the approval's link, or None when GitHub refuses it (your own PR)."""
     body = (auth.prefix() + f"**Approved at 4/5.** No P0 or P1 is open. The open P2 findings"
-            f" ({', '.join(p2s) or 'see the score card'}) go to follow-up issues and do not hold the merge."
+            f" ({', '.join(p2s) or 'see the score card'}) go to a follow-up issue and do not hold the merge."
             + (f" Score card: {card_url}" if card_url else "") + "\n" + approval_marker(k, sha))
     try:
         res = gh.request("POST", f"{base}/pulls/{pr}/reviews",
@@ -2499,6 +2691,9 @@ def cmd_status(args: argparse.Namespace, client: Client | None = None) -> dict:
     loop = loop_state(rounds, rethinks, limits)
     if loop["rethink"]["due"]:
         warnings.append(rethink_text(loop))
+    if latest:
+        add_growth(loop, warnings, rounds, latest, rethinks,
+                   lambda a, b: compare_growth(client, f"/repos/{owner}/{repo}", a, b))
     return {
         "auth": mode,
         "findings": [{"id": t["id"], "url": t["url"], "resolved": t["resolved"], "outdated": t["outdated"],

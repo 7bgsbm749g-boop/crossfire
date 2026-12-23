@@ -64,7 +64,9 @@ the user's `~/.config/crossfire/config.json`, then the repo's
   when the changed code uses that code (a P0 there stays a P0, and a bug that
   the change makes reachable is rated as the change's own). A P2 does not
   block the merge: a round with only P2s open is 4/5, and the review ends
-  there with an issue for each open P2 (step 5, "End at 4/5").
+  there. The open P2s go to one follow-up issue (step 5, "End at 4/5"). While
+  a P0/P1 is open, a fix round changes code for a P2 only in three cases ("P2s
+  never start a round").
 - **Not a finding**: a preference between designs that both work and meet the
   requirements, style, theory, "what if", unsupported versions or setups,
   out-of-scope paths, and process rules applied to old code. Drop these. A
@@ -122,8 +124,8 @@ The score is computed from the open findings, never chosen by a model:
 
 - **Fix rounds** continue while a P0 or P1 is open (score 1-3).
 - **The review ends at 4/5 or 5/5.** When no P0 or P1 is open, the review is
-  done. Each P2 that is still open gets a follow-up issue, and the PR merges
-  ("End at 4/5", step 5). Do not run more rounds for P2s.
+  done. The P2s that are still open go to one follow-up issue, and the PR
+  merges ("End at 4/5", step 5). Do not run more rounds for P2s.
 - **Approval.** The bot approves the round that ends the review. At 5/5 the
   approval is that round's score comment. At 4/5 it is a separate approval
   after the score card, which names the open P2s.
@@ -284,7 +286,18 @@ ends ("How a review ends" below).
   correction and keep every other rule.
 - **A finding in the previous fix.** If a P0/P1 is in code that the previous
   round's fix added, do not add another guard: simplify or revert the previous
-  fix (your own code, never a requirement).
+  fix (your own code, never a requirement). Do the same for a P0/P1 that is a
+  variant of a fixed finding (replace the special cases with one rule for the
+  whole case), and for the first fix after a rethink. Such a fix removes at
+  least as many code lines in that part as it adds (tests not counted),
+  unless a requirement needs more: then name the requirement in the next
+  round's `note`. In the records, the code grew in 76 of 81 fix rounds, and
+  rethinks whose plans grew the code did not clear the P0/P1s; the three that
+  did not grow it cleared them in the next round. The command helps:
+  `loop.next_fix` names the P0/P1s in an earlier fix and the variants (from
+  each finding's `origin`, step 4), and `loop.growth` gives the code lines
+  added and removed from the last round's head to this one. While a P0/P1 is
+  open, it warns when the code grew after such findings or after a rethink.
 - **A variant** of a fixed finding (the same code or rule, a new input that
   gets past it) is P2 unless it has a real input (see "Real input").
 - **A rethink, not a question.** Do not ask the user whether to continue. When
@@ -318,15 +331,27 @@ ends ("How a review ends" below).
   sets no rule that ends it later. If a verdict, a plan or a debate reply has
   such a rule (a last round, a number of rounds, "stop if the next round finds
   a P1"), that part has no force: build the rest of the plan and go on.
-- **P2s never start a round.** Fix a P2 together with the P0/P1 fixes of a
-  fix round: the next fix round reviews it. When only P2s are open, the
-  review ends ("End at 4/5"): each open P2 gets an issue.
+- **P2s never start a round, and a fix round fixes the P0/P1s.** Each fix is
+  code that the next round reviews, and the larger the fix round, the more
+  often that round finds a new P0/P1 in it: in the records, after 12% of the
+  fix rounds that added up to 30 code lines, and after about 70% of those
+  that added more than 80. So while a P0/P1 is open, a fix round changes code
+  for the P0/P1 findings. It changes code for a P2 only when:
+  - the change only deletes code, or only edits a text, a docs sentence or a
+    test;
+  - the fix of a P0/P1 ends the P2 too;
+  - the P2 would lose, corrupt or leak user data.
+
+  Every other real P2 stays open: `deferred` in the ledger (step 3), on each
+  card, and in the brief of each later round as open, not to be reported
+  again. When no P0/P1 is open, the review ends ("End at 4/5"), and the open
+  P2s go to one follow-up issue.
 - **Fix it; do not leave it for the user.** A finding that is left as a
   follow-up costs the user a new request later. The fix costs you little now.
-  So fix in this review every real P0/P1 finding, and every P2 found while a
-  P0/P1 is still open, that is in this change's code or in code that the
-  changed code uses. A P2 that is open when the review reaches 4/5 goes to an
-  issue ("End at 4/5"):
+  So fix in this review every real P0/P1 finding that is in this change's
+  code or in code that the changed code uses, and each P2 that the rule
+  above lets you fix. The other P2s go to the follow-up issue at 4/5 ("End
+  at 4/5"). Fix these findings:
   - also when the fix is large or needs a new design (for a P2, see "A P2 gets
     no new mechanism" below). The coverage rule
     (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
@@ -405,8 +430,8 @@ ends ("How a review ends" below).
 
   That is also so when the user chose to merge with follow-ups: that choice
   moves the fixes out of this change, and they stay yours. Four kinds wait
-  for the user in each flow: a P2 that went to an issue at 4/5 (it waits in
-  the issue list until the user asks for it), a finding that the user said to leave unfixed or
+  for the user in each flow: the P2s in the follow-up issue of a review that
+  ended at 4/5 (it waits in the issue list until the user asks for it), a finding that the user said to leave unfixed or
   to fix later, one whose fix needs the user's decision on a requirement, and
   one whose fix needs access that you do not have (another repository,
   production, third-party code). Say which findings wait, and for what, in the
@@ -461,6 +486,7 @@ Done means: <the realistic boundary from step 1, one line>
 This round: <n> new real bugs · <n> variants of earlier findings · <n> in an earlier
   round's fix · <n> with invented inputs (P0/P1 open: <n>)
 Trend: <loop.trend from the round's result: P0/P1 per round: r1 <n>, r2 <n>, ...>
+Fix size: <loop.growth: +<added> -<removed> code lines since round <K>, or "not measured">
 Requirements: all kept / narrowed with the user's yes: <ids and what users lose> / past a bound: <what is not done; the Bounds line says why>
 Bounds: none / <each known bound in one line: what cannot be done, and what the change does there>
 Converging on: <what the fixes are moving toward, one line>
@@ -561,7 +587,7 @@ Which way do you want to finish?
 > Fix all three in fix round 7, merge if it ends at 4/5 or 5/5
   Fix F52, F53 and F54. GPT-6.3 Astra, which found them, re-checks them and
   reviews the changed code; it can report new findings. If the round has no
-  P0/P1 open, the bot approves, each P2 still open gets an issue, I merge when
+  P0/P1 open, the bot approves, the P2s still open go to a follow-up issue, I merge when
   CI is green and release v0.82.0. If it finds a new P0/P1, the review goes on
   with the next fix round.
 > Stop here
@@ -782,6 +808,8 @@ with every test or probe you ran on a finding. A rethink reads them.
   why the big fix is the only one. In a blind check of 15 large crossfire
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
+- **A P2 while a P0/P1 is open:** defer it, unless one of the three cases
+  of "P2s never start a round" holds.
 - **A P2 that only a new mechanism ends, or a late P2 with an invented
   input:** "A P2 gets no new mechanism" and "A late P2 needs a real input"
   ("Fix it") say if you decline it.
@@ -794,7 +822,8 @@ with every test or probe you ran on a finding. A rethink reads them.
   does not belong in this change is a follow-up with an issue ("Fix it").
 
 Keep a ledger: id, final severity, outcome (`fixed` / `disagree` / `declined` /
-`narrowed` with the user's yes / `open`), evidence, and the finders with the
+`narrowed` with the user's yes / `deferred`: a P2 that waits for the follow-up
+issue / `open`), evidence, and the finders with the
 severity each one gave. A finding from CI or from you has no reviewer finder;
 note its source. Never guess usage numbers.
 
@@ -806,6 +835,9 @@ a variant or a bug in the fix of round K), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
 If a P0/P1 is in code that the previous round's fix added, simplify or revert that fix. Do not add a guard.
+Such a fix, or the fix of a variant, removes at least as many code lines in that part as it adds,
+unless a requirement needs more: then name it in your report.
+Change no code for a P2 that is not listed.
 If only a new mechanism ends a P2 (a queue, a quota, a background job, a reservation, a cache, a
 setting, a stored field), leave it unfixed, go on with the other findings, and report it.
 Do not make guessing code cleverer (more rules, more words, more special cases): remove what the
@@ -838,6 +870,13 @@ to the reviewed commit.
    `"resolved": [{"id": "S1", "outcome": "fixed"}]` (`fixed`, `declined`,
    `disagree` or `narrowed`). A `narrowed` entry also needs `"narrowed": "<what
    users lose; where the user agreed>"`; the card shows it with a ⚠️ mark.
+   Give each finding first reported after round 1 its `"origin"` (`new`,
+   `variant` or `fix`) and `"of"` (the earlier ids) as you checked them in
+   step 3, and its `"input_source"` when the reviewer gave one. The card marks
+   a finding in an earlier fix or a variant ("in the fix of S3"); the result's
+   `loop.next_fix` names those that are P0/P1, and `loop.growth` the code
+   lines that the fixes added and removed since the last round. A deferred P2
+   stays in `"findings"`.
    Put findings you declined as not-a-finding, and new P2s declined for their
    invented input ("A late P2 needs a real input"), under `"declined"`
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
@@ -938,7 +977,9 @@ ledger (`fixed:` / `disagree:` / `declined:` with evidence), the same base diff
 command, and the diff since the last round. Tell the reviewer: check only the
 open ids, the reasons for P1 preferences declined this round and the changed
 code. Mark each old id `resolved` or `still open:
-<reason>`; new findings only in changed code. For each new finding it adds
+<reason>`; new findings only in changed code. The ids under `deferred:` are
+open P2s that wait for a follow-up issue: skip them, and do not report them
+again. For each new finding it adds
 `"origin"`: `new` (a separate bug), `variant` (an earlier finding's weakness
 with a new input) or `fix` (a bug in an earlier round's fix), and `"of"`: that
 earlier id. Also check that each fix keeps
@@ -984,28 +1025,30 @@ another round for them: a pushed fix is code that no reviewer saw.
    gap), run the coverage review first ("Coverage review" above). Its round
    ends the review if it adds no P0/P1. If it adds a P0/P1, the next round is a
    fix round.
-2. File one GitHub issue for each open P2 ("Fix it" says what the issue
-   holds: id, severity, what goes wrong for users, file:line and a link to its
-   thread or card). In local mode there is no issue: list each open P2 in
-   the report.
-3. Reply in the thread of each P2 with its issue link
-   (`crossfire reply ... --resolve`). A P2 that has no thread gets its issue
-   link in the PR body only.
-4. Link all the issues in the PR body under "Follow-ups (P2, after the
-   merge)" and in the report. The bot's approval of the 4/5 round names the
-   open P2s; the PR merges with the gate of the shipping skill.
+2. File one GitHub issue for all the open P2s of the PR: "Follow-ups from
+   the review of #N (P2)", with a checklist of one item per P2 (id, severity,
+   what goes wrong for users, file:line and a link to its thread or card). If
+   this PR already has such an issue (the review ended at 4/5 before, and a
+   later change reopened it), add the new P2s to it. In local mode there is no
+   issue: list each open P2 in the report.
+3. Reply in the thread of each P2 with the issue link
+   (`crossfire reply ... --resolve`). A P2 that has no thread is in the
+   checklist only.
+4. Link the issue in the PR body under "Follow-ups (P2, after the merge)" and
+   in the report. The bot's approval of the 4/5 round names the open P2s; the
+   PR merges with the gate of the shipping skill.
 
-These issues wait for the user: no flow starts them without a request.
+This issue waits for the user: no flow starts it without a request.
 If you want to decline a P2 instead (it is wrong, past a known bound, or
 "A late P2 needs a real input" or "A P2 gets no new mechanism" declines it),
-reply with the reason and resolve its thread. A P2 declined in this way gets
-no issue.
+reply with the reason and resolve its thread. A P2 declined in this way is
+not in the issue.
 
 ## 6. Stop and report
 
 Done: the last round is 4/5 or 5/5 on the current head (in PR mode the bot
-approved it), every round 1 reviewer reviewed the final code (coverage), each
-P2 still open has its issue ("End at 4/5"), and you have no P0/P1 concern of
+approved it), every round 1 reviewer reviewed the final code (coverage), the
+P2s still open are in the follow-up issue ("End at 4/5"), and you have no P0/P1 concern of
 your own. In local mode nothing checks coverage for you: count
 it per reviewer before you stop, by the rule of step 5 ("Who reviews it",
 item 4).

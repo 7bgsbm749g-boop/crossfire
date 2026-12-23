@@ -78,6 +78,10 @@ Answer in this order:
    job, a setting), unless the request needs the mechanism or the P2 would be a P0/P1 if this change
    had caused it. A plan that adds rules for cases past the bound is not an answer. If a real input
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
+   Give the code lines (tests not counted) that the plan removes and adds in the part that the
+   findings come back to. The plan removes at least as many as it adds there, unless it names the
+   user's requirement that needs more. Plans that grew that part have not ended loops; plans that
+   did not grow it have.
 5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
    one-line reason), or evidence that a bound is wrong. Inside the bound, decline what the rules for a
    late P2 (above) decline.
@@ -101,7 +105,7 @@ Your reply is the report: nobody reads files you leave behind. Reply in plain En
 about 1,200 words, with each measurement and its command, and end with only this JSON:
 {"verdict":"continue|change-approach|merge-with-follow-ups|stop",
  "diagnosis":"what keeps the loop going and why, including any bound",
- "plan":"which objections to decline and why, what to delete or build if needed, the rule past any bound, and the next round",
+ "plan":"which objections to decline and why, what to delete or build if needed, the code lines it removes and adds in that part, the rule past any bound, and the next round",
  "narrows":"a requirement that the plan takes away from and that needs the user's yes, and what users lose; empty if none (a part of the request that is past a bound, where the plan takes the safe side, is in diagnosis and plan, not here)"}
 ```
 
@@ -161,7 +165,9 @@ preferences as declined with the evidence in the ledger (step 3).
   PR body, the `Known bounds` line of the briefs), and push back on the
   findings past it. Write the plan's acceptance test first, if it names one.
   Before the next round, check that what the plan deletes is gone
-  (`git diff --stat <base>`). The
+  (`git diff --stat <base>`) and that the part did not grow more than the
+  plan says. The next round's `loop.growth` gives the code lines, and warns
+  if the code grew while a P0/P1 is still open. The
   next round has coverage reviews of the new code from the whole round 1 panel
   (step 5), together with the finders' re-check of the fix round that was due.
 - `merge-with-follow-ups` or `stop`: the strategists advise to end the review
