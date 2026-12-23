@@ -327,9 +327,20 @@ ends ("How a review ends" below).
     (step 5, rule 4) then says who reviews it: each round 1 reviewer that is
     over the line limit, and the whole round 1 panel for a new design. The
     size check (step 3) still applies: look for the smaller fix first;
-  - also when no source shows its input. For guessing code, "Best-effort
+  - also when no source shows its input (for a P2 from round 2 on, see "A late
+    P2 needs a real input" below). For guessing code, "Best-effort
     guesses" still applies: remove what the wrong guess exposes, or refuse
     the unsure input. Do not add a rule.
+
+  **A late P2 needs a real input.** A P2 that is first reported in round 2 or
+  later, and whose input is invented ("Real input"), gets no change: decline
+  it, and say in its thread that no source shows the input and what happens if
+  it occurs. Reviewers can invent such inputs without end, and each fix gives
+  them new code to do it on. Check the label first: an input of a kind that
+  real use produces is real, also when the reviewer marked it as invented. Fix
+  the P2 all the same if the input would lose or leak user data. A finding
+  that depends on no input (a text, a docs sentence, a missing test) is not
+  meant here.
 
   **A P2 gets no new mechanism**, unless the user's request needs it. A
   mechanism is a part that runs by itself, makes work wait or keeps state, and
@@ -946,8 +957,9 @@ and why: the card shows the note.
 (score 4):
 1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
    wrong, because it is past a known bound, because only a new mechanism ends
-   it ("Fix it"), or as a follow-up that "Fix it" allows (with its issue); say
-   why in its thread and resolve the thread. Push the fixes.
+   it or it is a late P2 with no real input (both "Fix it"), or as a follow-up
+   that "Fix it" allows (with its issue); say why in its thread and resolve the
+   thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
    ("Who reviews it" above), applied to the fixed P2s: every model that is the
    only finder of a fixed P2 is included, and each remaining P2 goes to the

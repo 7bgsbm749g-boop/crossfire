@@ -72,7 +72,9 @@ next step (see [Roadmap](#roadmap)).
    mechanism that your request does not need, such as a queue, a quota or a
    background job: those bring bugs of their own. If nothing simpler ends the
    P2, the agent declines it and writes down what the software does and what
-   that costs. A serious bug in older code still gets its full fix. A finding
+   that costs. A serious bug in older code still gets its full fix. From round
+   2 on, a new P2 that needs an input which only the reviewer made up is
+   declined too, unless that input would lose or leak user data. A finding
    becomes a follow-up issue only when you decide so, or when the fix does not
    belong in the change. With the shipping skill the agent then fixes each
    follow-up in its own PR, without a new request from you.
