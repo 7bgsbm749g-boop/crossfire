@@ -332,15 +332,16 @@ ends ("How a review ends" below).
     the unsure input. Do not add a rule.
 
   **A P2 gets no new mechanism**, unless the user's request needs it. A
-  mechanism is a part that the change did not have in round 1, such as a queue,
-  a quota, a background job, a reservation, a cache, a setting or a stored
-  field. It has bugs of its own, also P1s, and the next rounds find them.
-  Correct, simplify or remove code instead. A size check on a message, a
-  payload or a stored value is a correction. If only a new mechanism ends the
-  P2, decline it: say in its thread and in the report what the software does
-  without the mechanism and what that costs. That is an answer to one finding
-  and sets no bound. Check the severity first: a finding that is a P0 or P1 by
-  the definitions gets its full fix, whatever the size.
+  mechanism is a part that runs, waits or keeps state and that the change did
+  not have in round 1: a queue, a quota, a background job, a reservation, a
+  cache, a setting, a stored field. It has bugs of its own, also P1s, and the
+  next rounds find them. Correct, simplify or remove code instead. A test, a
+  text and a check of a value or a size are corrections. If only a new
+  mechanism ends the P2, decline it: say in its thread and in the report what
+  the software does without the mechanism and what that costs. That is an
+  answer to one finding and sets no bound. Check the severity first: a finding
+  that is a P0 or P1 by the definitions, or that would be one if this change
+  had caused it, gets its full fix, whatever the size.
 
   A real finding leaves this change as a follow-up only when:
   - the user chose it (in the request, or as the answer to a question);
@@ -469,7 +470,8 @@ Answer in this order:
 4. The way out, at a bound. Start from the smallest thing: that part removed, or as it was before the change.
    Add back only what a real input needs. Give one design that meets the user's request inside the
    bound, with one simple rule for everything past it, on the side where an error costs least, and
-   say what such an error costs. Say what is deleted. A plan that adds rules for cases past the
+   say what such an error costs. Say what is deleted. A P2 gets no new mechanism (a queue, a quota, a
+   job, a setting) that the request does not need. A plan that adds rules for cases past the
    bound is not an answer. If a real input shows that a bound is too narrow, the plan may add what
    that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
 5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
@@ -938,6 +940,8 @@ with every test or probe you ran on a finding. A rethink reads them.
   why the big fix is the only one. In a blind check of 15 large crossfire
   fixes, most findings were worth fixing, but 3 fixes held 63% of the added
   code and a much smaller fix would have ended the same harm.
+- **A P2 that only a new mechanism ends:** decline it, also when the size check
+  would keep the fix ("Fix it").
 - **Disagree:** say why with evidence (file:line, test, output). Not for P0.
 - **Past a bound:** decline with the bound as the reason ("The bounds of the
   problem"). From round 2, check the signs of a bound before you fix: a part
@@ -958,10 +962,10 @@ brief carries the requirements, the ledger (each finding marked as a new bug,
 a variant or a bug in an earlier fix), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
-If a finding is in code that an earlier fix added, simplify or revert that fix. Do not add a guard.
-For a P2, add no new mechanism that the user's request does not need (a queue, a quota, a background
-job, a reservation, a cache, a setting, a stored field). If nothing else ends it, leave it unfixed,
-go on with the other findings, and report it.
+If a P0/P1 is in code that the previous round's fix added, simplify or revert that fix. Do not add a guard.
+For a P2 that is not marked "full fix", add no new mechanism that the user's request does not need (a
+queue, a quota, a background job, a reservation, a cache, a setting, a stored field). If nothing else
+ends it, leave it unfixed, go on with the other findings, and report it.
 Do not make guessing code cleverer (more rules, more words, more special cases): remove what the
 wrong guess exposes, or refuse the unsure input and say so.
 Stop and report, without a commit, if the fix of one finding adds more than about 100 code lines,
@@ -1128,8 +1132,8 @@ and why: the card shows the note.
 (score 4):
 1. Fix each open P2 (smallest fix). Decline one only with evidence that it is
    wrong, because it is past a known bound, because only a new mechanism ends
-   it ("Fix it"), or as a follow-up that "Fix it" allows (with its issue); say why in
-   its thread and resolve the thread. Push the fixes.
+   it ("Fix it"), or as a follow-up that "Fix it" allows (with its issue); say
+   why in its thread and resolve the thread. Push the fixes.
 2. If you fixed any P2, pick the reviewers the same way as for a fix round
    ("Who reviews it" above), applied to the fixed P2s: every model that is the
    only finder of a fixed P2 is included, and each remaining P2 goes to the
@@ -1162,9 +1166,10 @@ and why: the card shows the note.
    finding goes under `"declined"` with the reason. Do not change this brief,
    and do not add a wider review to a confirmation round.
 4. If a P2 is still open, fix it once more and confirm once more, or decline it
-   for a reason in item 1. Do not decline a real finding to end the loop. After 2 [`confirmation_rounds`] confirmation rounds that each left a
-   finding open, a rethink is due ("Rules that stop runaway loops"): the
-   command says so and refuses the next round.
+   for a reason in item 1. Do not decline a real finding for any other reason
+   to end the loop. After 2 [`confirmation_rounds`] confirmation rounds that
+   each left a finding open, a rethink is due ("Rules that stop runaway
+   loops"): the command says so and refuses the next round.
 5. If you declined every remaining P2 and the head is still the one that
    the last round reviewed, no reviewer is needed: mirror a round on that
    head with those ids under `resolved` and a note that gives the reason for
