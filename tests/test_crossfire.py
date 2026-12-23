@@ -2229,13 +2229,19 @@ class TestLocalLoop(Base):
             input=self.write(name, {"verdict": "continue", "diagnosis": "A real bug.", "plan": plan})),
             ppr.Auth(gh, "app", "bot[bot]"))
         self.assertEqual(run("first.json", "Go on.")["status"], "posted")
+        # The published reason can predate the current counting rules.
+        why = "P2 loop: rounds 4, 6 were due to confirm fixes, and each left a finding open"
+        comment = gh.issue_comments[-1]
+        comment["body"] = comment["body"].replace("**Diagnosis:**", f"**Why it ran:** {why}\n\n**Diagnosis:**")
         path.unlink()                                                     # as if the record write had failed
         other = run("other.json", "Rewrite the matcher.")                 # the same verdict, another plan
         self.assertEqual((other["status"], other["verdict"]), ("exists", "continue"))
         self.assertTrue(any("differs from that card" in w for w in other["warnings"]))
         self.assertFalse(path.exists())
-        self.assertEqual(run("first.json", "Go on.")["status"], "exists")
-        self.assertEqual([r["plan"] for r in json.loads(path.read_text(encoding="utf-8"))["rethinks"]], ["Go on."])
+        retry = run("first.json", "Go on.")
+        self.assertEqual((retry["status"], retry["warnings"]), ("exists", []))
+        saved = json.loads(path.read_text(encoding="utf-8"))["rethinks"]
+        self.assertEqual([(r["plan"], r["reasons"]) for r in saved], [("Go on.", [why])])
 
     def test_strategist_config(self):
         cfg = ppr.cmd_config(argparse.Namespace(repo_dir="."))["config"]

@@ -1961,10 +1961,16 @@ def record_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
         if not any(c["round"] == args.after_round for c in cards):
             raise CliError(f"round {args.after_round} is not posted on this PR")
         done = next((r for r in rethinks if r["after_round"] == args.after_round), None)
-        # Why this rethink was due: the loop as it was then, without this rethink and the later ones.
-        state = loop_state([c for c in cards if c["round"] <= args.after_round],
-                           [r for r in rethinks if r["after_round"] < args.after_round], limits)
-        entry["reasons"] = state["rethink"].get("reasons") or []
+        if done:
+            # Counting rules and limits can change. Keep the published reasons
+            # while still comparing every supplied field against the card.
+            header = done["body"].replace("\r\n", "\n").partition("\n\n**Diagnosis:** ")[0]
+            why = header.partition("\n\n**Why it ran:** ")[2]
+            entry["reasons"] = why.split("; ") if why else []
+        else:
+            state = loop_state([c for c in cards if c["round"] <= args.after_round],
+                               [r for r in rethinks if r["after_round"] < args.after_round], limits)
+            entry["reasons"] = state["rethink"].get("reasons") or []
         body = render_rethink(k=args.after_round, sha=sha, by=by, verdict=data["verdict"],
                               reasons=entry["reasons"], fields=fields, prefix=auth.prefix(),
                               agreement=agreement, positions=positions)
