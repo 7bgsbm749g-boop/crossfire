@@ -1752,6 +1752,26 @@ class TestLoop(Base):
         cards = trail((1, 4, 12, 16), (2, 0, 8, 7), (4, 0, 4, 4), (5, 0, 2, 1))
         self.assertEqual(self.due(cards)["after_round"], 5)
 
+    def test_reviews_after_approval_do_not_confirm_previous_fixes(self):
+        cards = trail((1, 2, 3, 5), (2, 0, 3, 3), (3, 0, 0, 0),
+                      (4, 0, 2, 2), (5, 0, 0, 0), (6, 0, 1, 1))
+        state = ppr.loop_state(cards, [], self.LIMITS)
+        self.assertFalse(state["rethink"]["due"], state["rethink"])
+        self.assertEqual(len(state["rounds"]), 6)
+        ppr.check_round(cards, [], self.LIMITS, k=7, confirm_only=True)
+        cards.extend([card(7, p2=1), card(8, p2=1)])
+        self.assertFalse(self.due(cards[:7])["due"])
+        self.assertIn("rounds 7, 8", self.due(cards)["reasons"][0])
+
+    def test_approval_resets_confirmation_and_fix_counts(self):
+        noisy = trail((1, 0, 1, 1), (2, 0, 1, 1), (3, 0, 0, 0),
+                      (4, 0, 1, 1), (5, 0, 1, 1))
+        self.assertFalse(self.due(noisy)["due"])
+        fixes = trail((1, 2, 0, 2), (2, 1, 0, 0), (3, 0, 0, 0),
+                      (4, 5, 0, 5), (5, 4, 0, 0), (6, 3, 0, 0), (7, 2, 0, 0))
+        self.assertFalse(self.due(fixes[:6])["due"])
+        self.assertIn("long loop: 4 rounds", self.due(fixes)["reasons"][0])
+
     def test_not_converging_is_caught_after_round_3(self):
         # Open P1 per round: 1, 2, 1, 3, 4.
         cards = trail((1, 1, 10, 11), (2, 2, 6, 6), (3, 1, 5, 4), (4, 3, 1, 4), (5, 4, 2, 5))
