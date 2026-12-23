@@ -23,13 +23,16 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2556,6 +2559,61 @@ def cmd_config(args: argparse.Namespace) -> dict:
     return {"config": cfg, "sources": sources}
 
 
+PROBE_PROMPT = b"Reply with only the word: ready\n"
+
+
+def probe_command(command: list[str], cwd: str, timeout: float) -> tuple[str, str]:
+    """Ask one runner for a one-word reply: ("ready", "") or ("failed", why)."""
+    exe = shutil.which(command[0])
+    if not exe:
+        return "failed", f"{command[0]} is not installed"
+    # Files, not pipes: a child that outlives its parent would keep a pipe open and block the read.
+    with tempfile.TemporaryFile() as inp, tempfile.TemporaryFile() as out:
+        inp.write(PROBE_PROMPT)
+        inp.seek(0)
+        try:
+            proc = subprocess.Popen([exe, *command[1:]], stdin=inp, stdout=out, stderr=subprocess.STDOUT, cwd=cwd,
+                                    start_new_session=os.name != "nt")
+        except OSError as e:
+            return "failed", str(e)
+        try:
+            code = proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        out.seek(0)
+        lines = [x.strip() for x in out.read().decode("utf-8", "replace").splitlines() if x.strip()]
+    # The runner can print its own notes and the prompt: only a line that is the reply counts.
+    if code == 0 and any(x.strip(".!*`\"'").lower() == "ready" for x in lines):
+        return "ready", ""
+    # Buffered output can end up after the error: prefer the last line that names one.
+    lines = [x for x in lines if re.search(r"error|limit", x, re.I)] or lines
+    said = f": {lines[-1][:300]}" if lines else ""
+    return "failed", (f"no reply in {timeout:g} s" if code is None else f"exit code {code}, no \"ready\"") + said
+
+
+def cmd_probe(args: argparse.Namespace) -> dict:
+    """Say which configured models answer now, before a round or a rethink waits for them."""
+    cfg = cmd_config(args)["config"]
+    entries = [(role[:-1], r) for role in ("reviewers", "strategists") if args.only in (None, role)
+               for r in cfg.get(role) or []]
+    commands = {tuple(r["command"]) for _, r in entries if r.get("command")}
+    results = {}
+    if commands:
+        with ThreadPoolExecutor(len(commands)) as pool:
+            results = dict(zip(commands, pool.map(
+                lambda c: probe_command(list(c), str(Path(args.repo_dir).resolve()), args.timeout), commands)))
+    models = []
+    for role, r in entries:
+        status, why = results[tuple(r["command"])] if r.get("command") else ("unknown", "no \"command\" runner to probe")
+        models.append({"name": r["name"], "role": role, "status": status, **({"reason": why} if why else {})})
+    return {"models": models}
+
+
 def cmd_tokens(args: argparse.Namespace) -> dict:
     for r in args.run:
         if not RUN_RE.match(r):
@@ -2632,6 +2690,11 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("config", help="print the reviewer config: defaults, then user, then repo")
     c.add_argument("--repo-dir", default=".", help="folder inside the repo under review (default: .)")
 
+    pb = sub.add_parser("probe", help="ask each configured model for a one-word reply: which ones can run now")
+    pb.add_argument("--repo-dir", default=".", help="folder inside the repo under review (default: .)")
+    pb.add_argument("--only", choices=("reviewers", "strategists"), help="probe one list (default: both)")
+    pb.add_argument("--timeout", type=float, default=90, help="seconds to wait for a reply (default: 90)")
+
     s = sub.add_parser("status", help="show finding threads, rounds, the latest score and review coverage")
     s.add_argument("--repo", required=True)
     s.add_argument("--pr", required=True, type=int)
@@ -2643,7 +2706,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         result = {"round": cmd_round, "reply": cmd_reply, "status": cmd_status, "tokens": cmd_tokens,
-                  "config": cmd_config, "record": cmd_record, "rethink": cmd_rethink}[args.command](args)
+                  "config": cmd_config, "record": cmd_record, "rethink": cmd_rethink,
+                  "probe": cmd_probe}[args.command](args)
     except CliError as e:
         print(f"crossfire: {e}", file=sys.stderr)
         return 1
