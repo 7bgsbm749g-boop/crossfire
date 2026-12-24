@@ -49,7 +49,7 @@ The request, in the user's own words: <the task or issue, and each message about
 Requirements that the implementer works to: <one per line, each marked: from the user / from a finding / from a plan or a fix>
 The loop: <loop.trend> · why the rethink is due: <loop.rethink.reasons, or your reason> · <the kind and score of each round>
 Known bounds: <each bound that is already set, in one line, or "none">
-Rules for a late P2: <the skill's texts "Real input" and "A late P2 needs a real input", copied whole>
+Rules for P2s: <the skill's texts "P2s never start a round, and a fix round fixes the P0/P1s", "Real input" and "A late P2 needs a real input", copied whole>
 Rethinks so far: <"none", or for each one: after which round, by whom, the verdict, what was built after it, and the lines that it added and removed>
 Evidence: <folder> holds each round's raw reviewer replies, briefs and ledgers, and the probes.
 Real data to test against: <path, or "none">
@@ -80,11 +80,12 @@ Answer in this order:
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
    Give the code lines (tests and docs not counted) that the plan removes and adds in the part that
    the findings come back to. The plan removes at least as many as it adds there, unless it names
-   the user's requirement that needs more. After 10 recorded rethinks, the 7 fixes that grew the code
-   did not clear the P0/P1s in the next round; the 3 that did not grow it did.
-5. For each remaining finding, mark it inside the bound (fix it), past the bound (push back; give the
-   one-line reason), or evidence that a bound is wrong. Inside the bound, decline what the rules for a
-   late P2 (above) decline.
+   the user's requirement that needs more. After 11 recorded rethinks, none of the 7 fixes that grew
+   the code cleared the P0/P1s in the next round; 3 of the 4 that did not grow it did.
+5. For each remaining finding, mark it inside the bound, past the bound (push back; give the one-line
+   reason), or evidence that a bound is wrong. Inside the bound, fix each P0/P1. For a P2, the rules
+   for P2s (above) decide: fix it, defer it to the follow-up issue, or decline it. A small fix is no
+   reason to fix a P2 that they defer.
 6. If the request itself is past the bound: say which part of it can be done, and what would make
    the rest possible (other data, or a requirement that the user changes). Say if one side is clearly
    the safe one. If none is, the user must choose: that goes in "narrows".
@@ -158,7 +159,9 @@ If you have evidence that a claim in it is wrong, send it to both strategists
 once; they decide.
 For either verdict, apply the P0 and P1 dispute rules first. Record agreed
 preferences as declined with the evidence in the ledger (step 3).
-- `continue`: fix any real bugs. If only preferences remain, keep the code as
+A plan is no exception to "P2s never start a round, and a fix round fixes the
+P0/P1s": if it tells you to fix a P2 that this rule defers, defer that P2.
+- `continue`: fix the real bugs that this rule lets you fix. If only preferences remain, keep the code as
   it is. Run the round due from the last score (step 5).
 - `change-approach`: build the plan, in the order of "The bounds of the
   problem": delete what is past the bound, write the bound down (the docs, the
