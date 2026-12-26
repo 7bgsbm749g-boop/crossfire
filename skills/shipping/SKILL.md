@@ -1,6 +1,6 @@
 ---
 name: shipping
-description: Use when the user says "ship", "ship it", "ship this", "slip", "slip it" or "slip this". Ship takes the work to a merged, released PR; slip takes it to a PR that is ready for the user to merge. This skill is not Claude Code's built-in /ship command; call this skill, never that command.
+description: Use when the user says "ship", "ship it", "ship this", "slip", "slip it" or "slip this". Ship merges the work and then releases it once; slip takes it to a PR that is ready for the user to merge. This skill is not Claude Code's built-in /ship command; call this skill, never that command.
 ---
 
 # Ship
@@ -11,8 +11,8 @@ Your updates and final message go unread until long after you stop.
 
 ## Pick the flow
 
-- **ship** ("ship", "ship it", "ship this"): finish, prove, file, review, merge,
-  release.
+- **ship** ("ship", "ship it", "ship this"): finish, prove, file, review and
+  merge, then release once, when every PR of this ship is merged.
 - **slip** ("slip", "slip it", "slip this"): the same, but stop at a PR that is
   ready to merge. Never merge, never enable auto-merge, never enter a merge
   queue, never push to the default branch. Disable existing auto-merge and leave
@@ -26,9 +26,10 @@ The request grants:
 - Commit and push to this task's branch; rebase, fix conflicts, and
   `--force-with-lease` on this task's branch only.
 - File the PR.
-- Ship only: merge once the gate passes, then release.
-- The same for each follow-up of this task (step 10): its own branch and PR,
-  and for ship its merge and release.
+- Ship only: merge once the gate passes, and release once, when every PR of
+  this ship is merged.
+- The same for each follow-up of this task (step 9): its own branch and PR,
+  and for ship its merge.
 - The test methods that proof needs, without asking first, including computer
   use, browser automation, simulators, devices, running the app or a dev server,
   and screenshots. This replaces project rules that say to ask before a test
@@ -75,15 +76,16 @@ bypassing a harness approval prompt.
 8. **Ship: merge.** Use the method the repo uses (check allowed methods and
    recent merges). Respect branch protection; never `--admin`. If the repo uses
    a merge queue or auto-merge, stay until GitHub reports the PR merged.
-   **Slip: do not merge.** Leave the PR open and unmerged, skip step 9 and
-   go on with step 10.
-9. **Ship: release.** See "Releasing".
-10. **Follow-ups.** A follow-up issue that this flow filed is part of the task,
+   When the ship has several PRs, take each one through the gate and merge
+   them in order, a stack from the bottom up. Do not release between them.
+   **Slip: do not merge.** Leave the PR open and unmerged. Step 10 does not
+   run.
+9. **Follow-ups.** A follow-up issue that this flow filed is part of the task,
    not a new request (crossfire, "Fix it"). Keep a list of these issues and
    take each one through this same flow, from step 2, as its own PR: one PR
    for each issue, one after the other.
-   - Ship: after the release, from the updated default branch. Merge and
-     release it like this one.
+   - Ship: after the merge, from the updated default branch. Merge it like
+     this one. The release comes after them.
    - Slip: a PR whose base is this task's branch, or the PR of the follow-up
      before it when both change the same code. Take it to "ready to merge".
      Merge and release nothing.
@@ -106,9 +108,10 @@ bypassing a harness approval prompt.
    whose fix is outside the permissions above (another repository,
    production, third-party code). The user's choice to merge with follow-ups
    is not such a decision: those follow-ups are fixed here.
+10. **Ship: release.** Once, for all PRs of this ship. See "Releasing".
 11. **Report.** In T3 Code, call `unwatch_pull_request` first. Then report: PR link, final
-   head, merge commit and release (ship), the proof, crossfire rounds and
-   reviewers, **every P0 found** (even if fixed, and any action it still needs
+   head, merge commit and the release with the PRs that it contains (ship), the
+   proof, crossfire rounds and reviewers, **every P0 found** (even if fixed, and any action it still needs
    outside the code), decisions you made, each bound that the review set
    (what cannot be decided or done, what the change does there, and what that
    costs), and the follow-ups: each issue with
@@ -173,23 +176,33 @@ Follow the PR rules in the user's global instructions (`CLAUDE.md`,
 
 ## Releasing (ship only)
 
+Merging and releasing are separate steps. A ship makes one release, after its
+last merge. It never makes one release for each PR.
+
 1. Read the repo's release rules before anything else: `AGENTS.md`, any private
    policy that the user's global instructions name for this repo, and
    `.github/workflows`. Those rules win.
-2. **The repo has release automation** (for example, a workflow that assigns a
-   version after merge or a scheduled release): let it run. Confirm it started
-   for this merge and report what it will release and when. Do not release by
-   hand on top of it.
-3. **The repo has none:** propose the standard workflow from the
-   `crossfire` repo, `templates/release-on-merge.yml`. It sets the version
-   from the merged PR's title against the last tag (`feat` → minor, `fix` and
-   others → patch, `!` → major) and uses the PR body as release notes. Add it in
-   a separate small PR and take that PR through this same flow. If the repo's
-   rules require approval for workflow changes, ask first. Until it exists,
-   release this merge by hand with the same rule (`git tag`, `gh release create`
-   with the PR body as notes).
-4. Versions are chosen at merge, never in the PR, so parallel PRs do not
+2. **Wait for every PR of this ship:** the PR or the stack of this task, each
+   other PR that the user named, and the follow-ups of step 9. A follow-up that
+   waits for the user does not hold the release. If one of the other PRs cannot
+   merge, do not release without it: ask the user.
+3. **Release once, in the way that the repo has:**
+   - a workflow or a script that someone starts: start it once, on the default
+     branch;
+   - automation that releases each merge by itself: let it run, and do not
+     release by hand on top of it;
+   - nothing: release by hand with `git tag` and `gh release create`. The titles
+     of the merged PRs set the version against the last tag (one `!` → major,
+     else one `feat` → minor, else patch), and the notes list those PRs.
+
+   Stay until the release is published. If it fails, fix the cause and run the
+   same release again.
+4. **Do not add release automation**, and do not make a repo release on each
+   merge, unless the user asks for it.
+5. Versions are chosen at the release, never in a PR, so parallel PRs do not
    collide.
+6. A release contains everything on the default branch, also merged work of
+   others that was not released yet. Name all PRs that it contains in the report.
 
 ## Asking the user
 

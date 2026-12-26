@@ -367,7 +367,7 @@ resolution always use your own `gh` login.
 
 ## The shipping skill
 
-Say **"ship it"** to take the current work to a merged, released PR, or **"slip
+Say **"ship it"** to merge the current work and release it, or **"slip
 it"** to stop at a PR that is ready for you to merge. The agent then works
 without asking, except when it truly needs you:
 
@@ -380,12 +380,13 @@ without asking, except when it truly needs you:
 5. merge when the gate passes: 4/5 or 5/5 from crossfire with the bot's
    approval (or your "merge with follow-ups"), green checks, up to date (ship
    only);
-6. release through the repo's own automation, or propose
-   [`templates/release-on-merge.yml`](templates/release-on-merge.yml), which
-   sets the version from the PR title and uses the PR body as release notes;
-7. take each follow-up issue that the review left through the same steps as
+6. take each follow-up issue that the review left through the same steps as
    its own PR, without a new request. The ones that wait for your decision
-   are named in the report.
+   are named in the report;
+7. release once, when every PR of the ship is merged (ship only). The agent uses
+   the release workflow or script that the repo has, or tags the release by
+   hand. It never releases each PR separately and adds no release automation
+   unless you ask for it.
 
 ## Command reference
 
