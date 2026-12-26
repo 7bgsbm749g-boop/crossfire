@@ -424,8 +424,8 @@ ends ("How a review ends" below).
   cases its details go in the issue. Link the issues in the PR body and the
   report. A follow-up with no issue is lost after the merge.
   **A follow-up is still your work.** What you do next depends on the flow:
-  - The shipping skill, ship: after the merge and the release, fix each
-    follow-up in its own change, without a new request (its step
+  - The shipping skill, ship: after the merge and before the release, fix
+    each follow-up in its own change, without a new request (its step
     "Follow-ups").
   - The shipping skill, slip: nothing merges. Prepare each fix now, as its
     own PR on top of this change's branch, and take it to ready to merge.
@@ -537,8 +537,8 @@ Each option:
   what you do with them next; and the release, if shipping.
 - What you do next with the findings that stay open depends on the flow
   ("Fix it"). Promise only what this flow does:
-  - ship: you fix each one after the merge and the release, in its own
-    change, with no new request;
+  - ship: you fix each one after the merge and before the release, in its
+    own change, with no new request;
   - slip: nothing merges, and you prepare each fix now as a PR on top of this
     branch;
   - crossfire alone: each issue waits for the user's request, unless the user
