@@ -80,8 +80,8 @@ Answer in this order:
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
    Give the code lines (tests and docs not counted) that the plan removes and adds in the part that
    the findings come back to. The plan removes at least as many as it adds there, unless it names
-   the user's requirement that needs more. After 11 recorded rethinks, none of the 7 fixes that grew
-   the code cleared the P0/P1s in the next round; 3 of the 4 that did not grow it did.
+   the user's requirement that needs more. After 18 recorded rethinks, none of the 8 fixes that grew
+   the code cleared the P0/P1s in the next round; 6 of the 10 that did not grow it did.
 5. For each remaining finding, mark it inside the bound, past the bound (push back; give the one-line
    reason), or evidence that a bound is wrong. Inside the bound, fix each P0/P1. For a P2, the rules
    for P2s (above) decide: fix it, defer it to the follow-up issue, or decline it. A small fix is no

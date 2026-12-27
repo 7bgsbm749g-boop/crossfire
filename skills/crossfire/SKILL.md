@@ -147,8 +147,9 @@ worked, or adding a cap on what users can do, only to end a finding.
   body and the user's messages ask for, decisions the user made in this
   conversation, and decisions from earlier PRs that this change touches. Every
   brief carries them. They change only when the user changes them. A finding,
-  a fix, a plan or a rethink adds no requirement: mark where each line of the
-  list comes from.
+  a fix, a plan or a rethink adds no requirement, and neither does PR text
+  that you wrote, unless the user asked for that part or agreed to it: mark
+  where each line of the list comes from.
 - **A fix keeps every requirement.** Do not limit, remove, disable, gate or make
   optional a required behaviour to end a finding, and do not turn a case that
   worked into a refusal. Fix the fault itself:
@@ -173,7 +174,8 @@ worked, or adding a cap on what users can do, only to end a finding.
   lose.
 - **Narrow only your own code.** "Simplify", "revert", "delete" and "narrow" in
   the rules below apply to code that review rounds added (guards, locks,
-  caches, flags, special cases), never to behaviour the user asked for.
+  caches, flags, special cases) and to extras ("Is the part needed?", step 3),
+  never to behaviour the user asked for.
 
 ## The bounds of the problem
 
@@ -286,22 +288,20 @@ ends ("How a review ends" below).
   correction and keep every other rule.
 - **A finding in the previous fix.** If a P0/P1 is in code that the previous
   round's fix added, do not add another guard: simplify or revert the previous
-  fix (your own code, never a requirement). First check that the user's
-  request needs the part at all: if it is an extra that you added (an option,
-  a file, a mode), remove it, or use what the project already has. Do the same
-  for a P0/P1 that is a variant of a fixed finding (replace the special cases
-  with one rule for the whole case), and for the first fix after a rethink.
-  Such a fix removes at least as many code lines in that part as it adds (tests
-  and docs not counted), unless a requirement needs more: then name the
-  requirement in the next round's `note`. In the records, the code grew in 76
-  of 81 fix rounds. After 11 recorded rethinks, none of the 7 fixes that grew
-  the code cleared the P0/P1s in the next round, and 3 of the 4 that did not
-  grow it did. The command helps: `loop.next_fix` names the P0/P1s in an
-  earlier fix and the variants (from each finding's `origin`, step 4), and
-  `loop.growth` gives the code lines added and removed from the last round's
-  head to this one (not measured when a rebase or a merge of the base branch
-  came between). While a P0/P1 is open, it warns when the code grew after such
-  findings or after a rethink.
+  fix (your own code, never a requirement). Do the same for a P0/P1 that is a
+  variant of a fixed finding (replace the special cases with one rule for the
+  whole case), and for the first fix after a rethink. Such a fix removes at
+  least as many code lines in that part as it adds (tests and docs not
+  counted), unless a requirement needs more: then name the requirement in the
+  next round's `note`. In the records, the code grew in 76 of 81 fix rounds.
+  After 18 recorded rethinks, none of the 8 fixes that grew the code cleared
+  the P0/P1s in the next round, and 6 of the 10 that did not grow it did. The
+  command helps: `loop.next_fix` names the P0/P1s in an earlier fix and the
+  variants (from each finding's `origin`, step 4) and the open P2s that a fix
+  round leaves open, and `loop.growth` gives the code lines added and removed
+  from the last round's head to this one (not measured when a rebase or a merge
+  of the base branch came between). While a P0/P1 is open, it warns when the
+  code grew after such findings or after a rethink.
 - **A variant** of a fixed finding (the same code or rule, a new input that
   gets past it) is P2 unless it has a real input (see "Real input").
 - **A rethink, not a question.** Do not ask the user whether to continue. When
@@ -758,7 +758,8 @@ P1 = reachable path this change adds or touches where the user gets a wrong resu
      success after a failed write); or user-data loss that needs an earlier failure; or the worst
      result in developer-only code. Also P1: a fix in this change that limits, removes, gates or
      refuses a behaviour in Requirements, or turns a case that worked into a refusal, unless the
-     ledger says the user approved it or a known bound covers it.
+     ledger says the user approved it, a known bound covers it, or the ledger says "extra removed"
+     and the Request does not ask for that part.
 P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
@@ -801,6 +802,17 @@ them, and the same-weakness count uses them.
 and your ledger in one folder outside the repo (the loop's evidence folder),
 with every test or probe you ran on a finding. A rethink reads them.
 
+- **Is the part needed?** Ask this for each P0/P1 before you fix it, from round
+  1 on. An extra is a separate part (an option, a mode, a file) that you added
+  in this change, that the user did not ask for or agree to, and that the
+  request is met without. Do not repair an extra: remove it, or use what the
+  project already has. Take it out of the docs and the PR body, write "extra
+  removed: <the part>, not in the request" in the ledger, and say so in the
+  next round's `note`. These are not extras, so repair them: a case or an input
+  of a feature that the user asked for, a guard that ended an earlier P0/P1 in
+  a needed part, a part that the user wrote, and each part where you are not
+  sure. In two recorded reviews, an extra that was repaired got a new P0/P1 in
+  each round, until a rethink decided to remove it.
 - **Agree:** the most direct fix that keeps every requirement (see "Keep what
   the user asked for"); among those, the smallest. Add one focused test that
   fails without the fix when the intent needs it (always for a P0).
@@ -838,6 +850,8 @@ brief carries the requirements, the ledger (each finding marked as a new bug,
 a variant or a bug in the fix of round K), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
+If a P0/P1 is in a separate part (an option, a mode, a file) that this change added and that no
+requirement needs, do not repair it: go on with the other findings, and report it.
 If a P0/P1 is in code that the previous round's fix added, simplify or revert that fix. Do not add a guard.
 Such a fix, or the fix of a variant, removes at least as many code lines in that part as it adds,
 unless a requirement needs more: then name it in your report.
@@ -878,9 +892,9 @@ to the reviewed commit.
    `variant` or `fix`) and `"of"` (the earlier ids) as you checked them in
    step 3, and its `"input_source"` when the reviewer gave one. The card marks
    a finding in an earlier fix or a variant ("in the fix of S3"); the result's
-   `loop.next_fix` names those that are P0/P1, and `loop.growth` the code
-   lines that the fixes added and removed since the last round. A deferred P2
-   stays in `"findings"`.
+   `loop.next_fix` names those that are P0/P1 and the P2s that the next fix
+   round leaves open, and `loop.growth` the code lines that the fixes added and
+   removed since the last round. A deferred P2 stays in `"findings"`.
    Put findings you declined as not-a-finding, and new P2s declined for their
    invented input ("A late P2 needs a real input"), under `"declined"`
    (`id`, `title`, `severity`, `reason`, `found_by`): they are recorded but not
@@ -987,8 +1001,8 @@ again. For each new finding it adds
 `"origin"`: `new` (a separate bug), `variant` (an earlier finding's weakness
 with a new input) or `fix` (a bug in an earlier round's fix), and `"of"`: that
 earlier id. Also check that each fix keeps
-every requirement: a fix that narrows one is a new P1 finding, unless the ledger
-says the user approved it or a known bound covers it.
+every requirement: a fix that narrows one is a new P1 finding, with the same
+exceptions as in the round 1 brief.
 
 **Coverage review.** One review by a round 1 reviewer of all the code that
 changed since it last reviewed, so that the final code is reviewed by the whole
