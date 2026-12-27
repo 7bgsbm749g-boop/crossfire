@@ -2435,6 +2435,14 @@ class TestGrowth(Base):
         status = ppr.cmd_status(argparse.Namespace(repo="o/r", pr=1), gh)
         self.assertEqual(status["loop"]["growth"]["net"], 40)
 
+    def test_open_p2s_are_named_only_while_a_p0_p1_is_open(self):
+        res = self.run_round(FakeGitHub(), {"findings": [F("S1"), F("S2", "P2"), F("S3", "P2")]})
+        self.assertIn("Leave these P2s open in the next fix round: S2, S3.", res["loop"]["next_fix"])
+        self.assertIn(res["loop"]["next_fix"], res["warnings"])
+        self.assertNotIn("earlier fix", res["loop"]["next_fix"])
+        res = self.run_round(FakeGitHub(), {"findings": [F("S2", "P2")]})
+        self.assertNotIn("next_fix", res["loop"])
+
     def test_no_warning_when_the_fix_shrinks_the_code_or_ends_the_p0_p1(self):
         for added, removed, findings in ((5, 30, [F("S3")]), (50, 0, [F("S3", "P2")])):
             gh = FakeGitHub()

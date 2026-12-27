@@ -67,8 +67,9 @@ next step (see [Roadmap](#roadmap)).
    real ones with the most direct change that keeps your requirements, and
    disputes the rest with evidence. A fix may not limit, remove or refuse
    something you asked for unless you agree; reviewers report such a fix as a
-   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A real
-   P0/P1 is fixed in this review, also when it is in older code that the
+   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A P0/P1 in
+   an extra that the agent added and that your request does not need is ended by
+   removing the extra. Every other real P0/P1 is fixed in this review, also when it is in older code that the
    change uses or when the fix is large. While a P0/P1 is open, a fix round
    changes code only for the P0/P1s, and for a P2 only when the change only
    deletes code or edits a text or a test, when a P0/P1 fix ends it too, or
@@ -510,9 +511,10 @@ with the round. The numbers are `null` when they cannot be measured: the
 history was rewritten between the two heads, or a merge or a new base brought
 in lines that are not the fixes' own. `loop.next_fix` names the P0/P1s of this
 round that are in an earlier fix or are variants: their fix simplifies or
-reverts that code. While a P0/P1 is open, the result warns when the code
-grew after such findings or after a rethink (`growth.after` says which). A
-warning refuses nothing.
+reverts that code. While a P0/P1 is open, it also names the open P2s, which
+the next fix round leaves open, and the exceptions. The result then also
+warns when the code grew after such findings or after a rethink
+(`growth.after` says which). A warning refuses nothing.
 If the change needs review again after 5/5, that review starts a new count.
 The trend still shows the full history.
 

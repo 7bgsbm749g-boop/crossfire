@@ -1516,7 +1516,10 @@ def fix_growth(cards: list[dict], current: dict, rethinks: list[dict], measure) 
 
 
 def next_fix_note(current: dict) -> str | None:
-    """The P0/P1 findings of a round that are in an earlier fix or are variants of earlier findings."""
+    """What the next fix round changes: the P0/P1 findings in an earlier fix or that are variants of earlier
+    findings, and the open P2s that it leaves open."""
+    if not blocking(current):
+        return None
     origins = current.get("origins") or {}
     rows = []
     for fid, sev in sorted((current.get("open") or {}).items()):
@@ -1527,12 +1530,18 @@ def next_fix_note(current: dict) -> str | None:
         of = ", ".join(o.get("of") or [])
         rows.append(f"{fid} ({'in the fix of' if fix else 'variant of'} {of})" if of else
                     f"{fid} ({'in an earlier fix' if fix else 'a variant'})")
-    if not rows:
-        return None
-    return (f"P0/P1 in an earlier fix or variants of earlier findings: {', '.join(rows)}. Fix them in that"
-            " earlier code: simplify or revert it, or replace it with one rule for the whole case; do not add"
-            " another guard (the skill's \"A finding in the previous fix\"). The next round reports how much"
-            " the code grew.")
+    notes = []
+    if rows:
+        notes.append(f"P0/P1 in an earlier fix or variants of earlier findings: {', '.join(rows)}. Fix them in that"
+                     " earlier code: simplify or revert it, or replace it with one rule for the whole case; do not"
+                     " add another guard (the skill's \"A finding in the previous fix\"). The next round reports how"
+                     " much the code grew.")
+    p2s = [fid for fid, sev in (current.get("open") or {}).items() if sev == "P2"]
+    if p2s:
+        notes.append(f"Leave these P2s open in the next fix round: {', '.join(p2s)}. Change code for one only if the"
+                     " change only deletes code or edits a text or a test, if a P0/P1 fix ends it too, or if it would"
+                     " lose, corrupt or leak user data (the skill's \"P2s never start a round\").")
+    return " ".join(notes) or None
 
 
 def add_growth(loop: dict, warnings: list[str], cards: list[dict], current: dict, rethinks: list[dict],
