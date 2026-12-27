@@ -147,8 +147,9 @@ worked, or adding a cap on what users can do, only to end a finding.
   body and the user's messages ask for, decisions the user made in this
   conversation, and decisions from earlier PRs that this change touches. Every
   brief carries them. They change only when the user changes them. A finding,
-  a fix, a plan or a rethink adds no requirement: mark where each line of the
-  list comes from.
+  a fix, a plan or a rethink adds no requirement, and neither does PR text
+  that you wrote, unless the user asked for that part or agreed to it: mark
+  where each line of the list comes from.
 - **A fix keeps every requirement.** Do not limit, remove, disable, gate or make
   optional a required behaviour to end a finding, and do not turn a case that
   worked into a refusal. Fix the fault itself:
@@ -757,7 +758,8 @@ P1 = reachable path this change adds or touches where the user gets a wrong resu
      success after a failed write); or user-data loss that needs an earlier failure; or the worst
      result in developer-only code. Also P1: a fix in this change that limits, removes, gates or
      refuses a behaviour in Requirements, or turns a case that worked into a refusal, unless the
-     ledger says the user approved it or a known bound covers it.
+     ledger says the user approved it, a known bound covers it, or the ledger says "extra removed"
+     and the Request does not ask for that part.
 P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
@@ -801,15 +803,16 @@ and your ledger in one folder outside the repo (the loop's evidence folder),
 with every test or probe you ran on a finding. A rethink reads them.
 
 - **Is the part needed?** Ask this for each P0/P1 before you fix it, from round
-  1 on: does the user's request need the part that it is in? An extra is a part
-  that you added in this change, that the user did not agree to, and that the
-  request is met without: an option, a mode, a file, one more case that the
-  feature covers. That your own PR text or plan names it does not make it a
-  requirement. Do not repair an extra.
-  Remove it, or use what the project already has. Say so in the round's `note`,
-  and take it out of the docs and the PR body. A guard that ended an earlier
-  P0/P1 in a needed part is not an extra. In the records, extras that were
-  repaired got a new P0/P1 round after round, until a rethink removed them.
+  1 on. An extra is a separate part (an option, a mode, a file) that you added
+  in this change, that the user did not ask for or agree to, and that the
+  request is met without. Do not repair an extra: remove it, or use what the
+  project already has. Take it out of the docs and the PR body, write "extra
+  removed: <the part>, not in the request" in the ledger, and say so in the
+  next round's `note`. These are not extras, so repair them: a case or an input
+  of a feature that the user asked for, a guard that ended an earlier P0/P1 in
+  a needed part, a part that the user wrote, and each part where you are not
+  sure. In two recorded reviews, an extra that was repaired got a new P0/P1 in
+  each round, until a rethink decided to remove it.
 - **Agree:** the most direct fix that keeps every requirement (see "Keep what
   the user asked for"); among those, the smallest. Add one focused test that
   fails without the fix when the intent needs it (always for a P0).
@@ -847,7 +850,8 @@ brief carries the requirements, the ledger (each finding marked as a new bug,
 a variant or a bug in the fix of round K), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
-If the request is met without the part that a P0/P1 is in, stop and report that: do not repair the part.
+If a P0/P1 is in a separate part (an option, a mode, a file) that this change added and that no
+requirement needs, do not repair it: go on with the other findings, and report it.
 If a P0/P1 is in code that the previous round's fix added, simplify or revert that fix. Do not add a guard.
 Such a fix, or the fix of a variant, removes at least as many code lines in that part as it adds,
 unless a requirement needs more: then name it in your report.
@@ -997,8 +1001,8 @@ again. For each new finding it adds
 `"origin"`: `new` (a separate bug), `variant` (an earlier finding's weakness
 with a new input) or `fix` (a bug in an earlier round's fix), and `"of"`: that
 earlier id. Also check that each fix keeps
-every requirement: a fix that narrows one is a new P1 finding, unless the ledger
-says the user approved it or a known bound covers it.
+every requirement: a fix that narrows one is a new P1 finding, with the same
+exceptions as in the round 1 brief.
 
 **Coverage review.** One review by a round 1 reviewer of all the code that
 changed since it last reviewed, so that the final code is reviewed by the whole
