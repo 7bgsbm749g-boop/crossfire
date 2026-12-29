@@ -68,11 +68,12 @@ next step (see [Roadmap](#roadmap)).
    disputes the rest with evidence. A fix may not limit, remove or refuse
    something you asked for unless you agree; reviewers report such a fix as a
    P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A P0/P1 in
-   an extra (an option, a mode or a file that the agent added, and that you did
-   not ask for or agree to) is ended by removing the extra, and the agent says
-   so. Every other real P0/P1 is fixed in this review, also when it is in older
-   code that the change uses or when the fix is large. While a P0/P1 is open, a
-   fix round changes code only for the P0/P1s, and for a P2 only when the change only
+   an extra (an option, a mode, a file or a separate behaviour that the agent
+   added, that you did not ask for or agree to, and that your request is met
+   without) is ended by removing the extra, and the agent says so. Every other
+   real P0/P1 is fixed in this review, also when it is in older code that the
+   change uses or when the fix is large. While a P0/P1 is open, a fix round
+   changes code only for the P0/P1s, and for a P2 only when the change only
    deletes code or edits a text or a test, when a P0/P1 fix ends it too, or
    when it would lose, corrupt or leak user data. Every other P2 stays open
    and waits for the follow-up issue: large fix rounds are where the next
