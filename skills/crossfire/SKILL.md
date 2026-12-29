@@ -759,7 +759,8 @@ P1 = reachable path this change adds or touches where the user gets a wrong resu
      result in developer-only code. Also P1: a fix in this change that limits, removes, gates or
      refuses a behaviour in Requirements, or turns a case that worked into a refusal, unless the
      ledger says the user approved it, a known bound covers it, or the ledger says "extra removed"
-     and the Request does not ask for that part.
+     and the part is not in the Request or the Requirements, nor a case of something that they ask for,
+     nor a check that protects the user, their data or a needed part, nor written by the user.
 P2 = real bug that is not reachable (needs an earlier failure, a narrow timing window, a second person,
      an unsupported setup, or deliberate misuse); a wrong display that loses nothing and misleads no
      action and that a reload or retry fixes; a safe refusal (declines, says so, does nothing wrong);
@@ -803,16 +804,22 @@ and your ledger in one folder outside the repo (the loop's evidence folder),
 with every test or probe you ran on a finding. A rethink reads them.
 
 - **Is the part needed?** Ask this for each P0/P1 before you fix it, from round
-  1 on. An extra is a separate part (an option, a mode, a file) that you added
-  in this change, that the user did not ask for or agree to, and that the
-  request is met without. Do not repair an extra: remove it, or use what the
-  project already has. Take it out of the docs and the PR body, write "extra
-  removed: <the part>, not in the request" in the ledger, and say so in the
-  next round's `note`. These are not extras, so repair them: a case or an input
-  of a feature that the user asked for, a guard that ended an earlier P0/P1 in
-  a needed part, a part that the user wrote, and each part where you are not
-  sure. In two recorded reviews, an extra that was repaired got a new P0/P1 in
-  each round, until a rethink decided to remove it.
+  1 on. An extra is a separate part that you added in this change, that the user
+  did not ask for or agree to, and that the request is met without: an option, a
+  mode, a file, or a behaviour that can be taken out while everything that the
+  user asked for still works (the user asked for tabs; tabs that come back after
+  the window closed are an extra). A part that your brief or PR text calls your
+  own decision is one, if it fits this. Do not repair an extra: remove it, or
+  use what the project already has, with no loss of user data. Take it out of
+  the docs and the PR body, write "extra removed: <the part>, not in the
+  request" in the ledger, and say so in the next round's `note`.
+  These are not extras. Do not remove them; the other rules of this skill say
+  how to fix them: a case or an input of a feature that the user asked for; a
+  check, a limit or a refusal that protects the user, their data or a needed
+  part, from your first version or from a fix (a check inside an extra goes with
+  the extra); a part that the user wrote; each part where you are not sure. In
+  three recorded reviews, an extra that was repaired got a new P0/P1 in each
+  round, until a rethink removed it.
 - **Agree:** the most direct fix that keeps every requirement (see "Keep what
   the user asked for"); among those, the smallest. Add one focused test that
   fails without the fix when the intent needs it (always for a P0).
@@ -850,8 +857,9 @@ brief carries the requirements, the ledger (each finding marked as a new bug,
 a variant or a bug in the fix of round K), and these lines:
 ```
 Fix only the listed findings, each with the most direct change that keeps every requirement.
-If a P0/P1 is in a separate part (an option, a mode, a file) that this change added and that no
-requirement needs, do not repair it: go on with the other findings, and report it.
+If a P0/P1 is in a separate part (an option, a mode, a file, a behaviour) that this change added and that
+every requirement works without, do not repair it: go on with the other findings, and report it. But fix it
+if the part is a check that protects the user, their data or a needed part, or if you are not sure.
 If a P0/P1 is in code that the previous round's fix added, simplify or revert that fix. Do not add a guard.
 Such a fix, or the fix of a variant, removes at least as many code lines in that part as it adds,
 unless a requirement needs more: then name it in your report.
