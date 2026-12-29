@@ -9,6 +9,7 @@ const colors = {
   "Claude Fable 5.2": "#c63c4d",
   "Claude Opus 5.6": "#6f8fc9",
   "Claude Opus 5.5": "#9f7899",
+  "Gemini Neon": "#4db8a4",
   Other: "#81869a",
   ...levels,
 };
@@ -63,7 +64,7 @@ for (const [index, level] of Object.keys(levels).entries()) {
 }
 
 const definitions = {
-  all: "P0–P2 findings, counted once on their first day. Declined and disputed findings are excluded. Models share credit equally.",
+  all: "P0–P2 findings, counted once on their first day (including real P2s tracked for follow-up). Declined and disputed findings are excluded. Models share credit equally.",
   fixed: "Findings recorded as fixed or narrowed with approval.",
   convergence:
     "New P0 or P1 findings on lines added or changed since the previous review. A match flags a possible problem in a fix. It does not establish cause. Missing or rebased comparisons are excluded.",
@@ -462,7 +463,7 @@ function confidenceSummary() {
 }
 
 function scoreDefinition() {
-  const scale = "5 = no open findings. 4 = P2 only. 3 = one P1. 2 = multiple P1s. 1 = any P0.";
+  const scale = "5 = no unresolved in-scope findings (real P2s tracked in a follow-up issue, declined as a new mechanism, or documented as a known bound do not block 5/5). 4 = unhandled P2s only. 3 = one P1. 2 = multiple P1s. 1 = any P0.";
   if (scope) return "Each round uses its recorded score. Daily shows the last score of each day. Cumulative carries it forward. " + scale;
   return "Average latest score and share at 5/5 for PRs grouped by their first scored review date. Cumulative shows running averages, counting each PR once. By round compares only PRs that reached that round. The model filter includes PRs the model reviewed. By model draws one line per model over the PRs it reviewed, so a PR reviewed by several models counts in each line. " + scale;
 }

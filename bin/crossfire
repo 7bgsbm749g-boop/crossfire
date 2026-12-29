@@ -200,15 +200,19 @@ class RoundInput:
     findings: list[Finding]
     resolved: list[str]
     note: str
-    outcomes: dict[str, str] = field(default_factory=dict)   # resolved id -> fixed / declined / disagree / narrowed
-    declined: list[dict] = field(default_factory=list)       # declined, never mirrored; record only
+    outcomes: dict[str, str] = field(default_factory=dict)       # resolved id -> fixed / declined / disagree / narrowed / tracked
+    declined: list[dict] = field(default_factory=list)           # declined, never mirrored; record only
     kind: str = "fix"
-    reviews: list[dict] = field(default_factory=list)        # optional per-reviewer details; record only
-    narrowed: dict[str, str] = field(default_factory=dict)   # resolved id -> what users lose (user approved)
+    reviews: list[dict] = field(default_factory=list)            # optional per-reviewer details; record only
+    narrowed: dict[str, str] = field(default_factory=dict)       # resolved id -> what users lose (user approved)
+    tracked_issues: dict[str, str] = field(default_factory=dict) # resolved id -> follow-up issue link or local note
+    tracked: list[dict] = field(default_factory=list)            # newly-reported P2s tracked to a follow-up issue
+    notes: list[dict] = field(default_factory=list)              # non-scoring doubts, questions, invented inputs, prose/test notes
 
 
-OUTCOMES = ("fixed", "declined", "disagree", "narrowed")
+OUTCOMES = ("fixed", "declined", "disagree", "narrowed", "tracked")
 KINDS = ("fix", "confirm", "coverage")
+ISSUE_REF_RE = re.compile(r"(?:#\d+|https?://\S+)")
 
 
 def parse_found_by(value: Any, where: str) -> tuple[list[str], dict[str, str]]:
@@ -295,9 +299,11 @@ def load_round_input(data: Any) -> RoundInput:
     resolved: list[str] = []
     outcomes: dict[str, str] = {}
     narrowed: dict[str, str] = {}
+    tracked_issues: dict[str, str] = {}
     for r in raw_resolved:
         outcome = None
         lost = ""
+        issue = ""
         if isinstance(r, dict):
             outcome = r.get("outcome")
             if outcome is not None and outcome not in OUTCOMES:
@@ -307,6 +313,11 @@ def load_round_input(data: Any) -> RoundInput:
                 if not lost:
                     raise CliError("a 'narrowed' outcome needs \"narrowed\": what users lose, and where "
                                    "the user agreed to it")
+            if outcome == "tracked":
+                issue = " ".join(str(r.get("issue") or "").split())
+                if not issue:
+                    raise CliError("a 'tracked' outcome needs \"issue\": the follow-up issue link or #N "
+                                   "(or a local follow-up note)")
             r = r.get("id")
         if not isinstance(r, str) or not ID_RE.match(r):
             raise CliError("input 'resolved' must be a list of finding ids")
@@ -317,6 +328,8 @@ def load_round_input(data: Any) -> RoundInput:
             outcomes[r] = outcome
         if lost:
             narrowed[r] = lost
+        if issue:
+            tracked_issues[r] = issue
     note = data.get("note") or ""
     if not isinstance(note, str):
         raise CliError("input 'note' must be a string")
@@ -334,6 +347,84 @@ def load_round_input(data: Any) -> RoundInput:
         declined.append({"id": d["id"], "title": " ".join(str(d.get("title") or "").split()),
                          "severity": d.get("severity"), "reason": " ".join(str(d.get("reason") or "").split()),
                          "found_by": names, "finder_severity": finder_sev})
+    tracked = []
+    seen_tracked: set[str] = set()
+    raw_tracked = data.get("tracked", [])
+    if not isinstance(raw_tracked, list):
+        raise CliError("input 'tracked' must be a list")
+    for i, t in enumerate(raw_tracked):
+        where = f"tracked[{i}]"
+        if not isinstance(t, dict) or not isinstance(t.get("id"), str) or not ID_RE.match(t["id"]):
+            raise CliError(f"{where} needs an id that matches {ID_RE.pattern}")
+        tid = t["id"]
+        if tid in seen or tid in resolved or tid in seen_tracked:
+            raise CliError(f"duplicate finding id {tid}")
+        seen_tracked.add(tid)
+        sev = t.get("severity", "P2")
+        if sev != "P2":
+            raise CliError(f"{where}.severity must be P2: only P2 findings can be tracked without blocking 5/5")
+        title = t.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise CliError(f"{where}.title must be a non-empty string")
+        issue = " ".join(str(t.get("issue") or "").split())
+        if not issue:
+            raise CliError(f"{where}.issue must name the follow-up issue link or #N (or a local follow-up note)")
+        path = t.get("file")
+        if path is not None and not isinstance(path, str):
+            raise CliError(f"{where}.file must be a string or null")
+        line = t.get("line")
+        if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
+            raise CliError(f"{where}.line must be a positive integer or null")
+        body = t.get("body", "")
+        if not isinstance(body, str):
+            raise CliError(f"{where}.body must be a string")
+        names, finder_sev = parse_found_by(t.get("found_by", []), where)
+        origin, of, source = parse_origin(t, where)
+        tracked.append({"id": tid, "severity": "P2", "title": " ".join(title.split()), "issue": issue,
+                        "file": path.strip().lstrip("/") if path and path.strip() else None, "line": line,
+                        "body": body.strip(), "found_by": names, "finder_severity": finder_sev,
+                        "origin": origin, "of": of, "input_source": source})
+    notes = []
+    raw_notes = data.get("notes", [])
+    if not isinstance(raw_notes, list):
+        raise CliError("input 'notes' must be a list")
+    for i, n in enumerate(raw_notes):
+        where = f"notes[{i}]"
+        if isinstance(n, str):
+            text = " ".join(n.split())
+            if not text:
+                raise CliError(f"{where} must be a non-empty string or object")
+            notes.append({"title": text})
+            continue
+        if not isinstance(n, dict):
+            raise CliError(f"{where} must be a string or object")
+        title = " ".join(str(n.get("title") or "").split())
+        body = str(n.get("body") or "").strip() if n.get("body") is not None else ""
+        if not (title or body):
+            raise CliError(f"{where} needs a non-empty 'title' or 'body'")
+        entry: dict[str, Any] = {}
+        if title:
+            entry["title"] = title
+        if body:
+            entry["body"] = body
+        if n.get("file") is not None:
+            if not isinstance(n["file"], str):
+                raise CliError(f"{where}.file must be a string")
+            if n["file"].strip():
+                entry["file"] = n["file"].strip().lstrip("/")
+        if n.get("line") is not None:
+            if isinstance(n["line"], bool) or not isinstance(n["line"], int) or n["line"] < 1:
+                raise CliError(f"{where}.line must be a positive integer or null")
+            entry["line"] = n["line"]
+        if n.get("kind") is not None:
+            if not isinstance(n["kind"], str) or not n["kind"].strip():
+                raise CliError(f"{where}.kind must be a non-empty string")
+            entry["kind"] = " ".join(n["kind"].split())
+        if n.get("found_by") is not None:
+            names, _ = parse_found_by(n["found_by"], where)
+            if names:
+                entry["found_by"] = names
+        notes.append(entry)
     kind = data.get("kind") or "fix"
     if kind not in KINDS:
         raise CliError(f"input 'kind' must be one of {', '.join(KINDS)}")
@@ -341,7 +432,24 @@ def load_round_input(data: Any) -> RoundInput:
     if not isinstance(reviews, list) or not all(isinstance(r, dict) and isinstance(r.get("model"), str)
                                                 for r in reviews):
         raise CliError("input 'reviews' must be a list of objects with a \"model\"")
-    return RoundInput(findings, resolved, " ".join(note.split()), outcomes, declined, kind, reviews, narrowed)
+    return RoundInput(findings, resolved, " ".join(note.split()), outcomes, declined, kind, reviews, narrowed,
+                      tracked_issues, tracked, notes)
+
+
+def check_tracked(inp: RoundInput, earlier_cards: list[dict], *, pr_mode: bool) -> None:
+    """Only P2 findings can be tracked without blocking 5/5; PR mode requires an issue link or #N."""
+    action = "not posted" if pr_mode else "not recorded"
+    prev_sev: dict[str, str] = {}
+    for c in sorted(earlier_cards, key=lambda c: (c["round"], c.get("created_at") or "")):
+        prev_sev.update(c.get("open") or {})
+    for rid, issue in inp.tracked_issues.items():
+        if prev_sev.get(rid) in ("P0", "P1"):
+            raise CliError(f"{action}: only P2 findings can be resolved as tracked; {rid} is {prev_sev[rid]}")
+        if pr_mode and not ISSUE_REF_RE.search(issue):
+            raise CliError(f"{action}: tracked P2 {rid} needs a GitHub issue link or #N in \"issue\"")
+    for t in inp.tracked:
+        if pr_mode and not ISSUE_REF_RE.search(t["issue"]):
+            raise CliError(f"{action}: tracked P2 {t['id']} needs a GitHub issue link or #N in \"issue\"")
 
 
 # --------------------------------------------------------------------------- scoring
@@ -367,9 +475,10 @@ def review_event(score: int) -> str:
 
 
 def ends_review(score: int) -> bool:
-    """A round with no open P0 or P1 (score 4 or 5) ends the review and is approved. Open P2s go to
-    a follow-up issue."""
-    return score >= 4
+    """Only a clean 5/5 round (zero open/unresolved in-scope findings) ends the review and is approved.
+    Real low-severity P2s explicitly tracked in a follow-up issue, declined as a new mechanism, or
+    documented as a known bound do not stay open."""
+    return score == 5
 
 
 # --------------------------------------------------------------------------- diff
@@ -514,11 +623,17 @@ def fit_details(blocks: dict[str, str], room: int) -> dict[str, str]:
     return out
 
 
+def format_ref(s: str) -> str:
+    """Keep bare URLs clickable without escaping underscores; escape plain markdown text."""
+    return s.replace("<!--", "&lt;!--") if re.fullmatch(r"https?://\S+", s) else md_text(s)
+
+
 def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: str,
                          findings: list[Finding], links: dict[str, str], inline: set[str],
                          resolved: list[str], resolved_info: dict[str, dict],
                          prefix: str = "", confirmers: str = "", coverage: str = "",
                          coverage_note: str = "", narrowed: dict[str, str] | None = None,
+                         tracked_issues: dict[str, str] | None = None, tracked: list[dict] | None = None,
                          base: str = "", refused: set[str] | None = None, unlisted: set[str] | None = None,
                          room: int | None = None) -> str:
     """The score card of a round. A finding that has no thread has its details on the card; `room` is
@@ -561,11 +676,34 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
             title = info.get("title")
             label = f"{rid} · {md_text(title)}" if title else rid
             lost = (narrowed or {}).get(rid)
-            mark = "⚠️" if lost else "✅"
+            issue = (tracked_issues or {}).get(rid)
+            mark = "⚠️" if lost else "📌" if issue else "✅"
             row = f"- {mark} [{label}]({info['url']})" if info.get("url") else f"- {mark} {label}"
             if lost:
                 row += f" — **narrowed with the user's approval:** {md_text(lost)}"
+            elif issue:
+                row += f" — **tracked:** {format_ref(issue)}"
             rows.append(row)
+        out.append("\n".join(rows))
+    if tracked:
+        rows = ["#### Tracked for follow-up (P2)", ""]
+        for t in tracked:
+            loc = (f"`{t['file']}:{t['line']}`" if t.get("file") and t.get("line")
+                   else f"`{t['file']}`" if t.get("file") else "")
+            line = f"- 📌 **{md_text(t['title'])}**"
+            if loc:
+                line += f" — {loc}"
+            line += f" · {t['id']}"
+            if t.get("origin") == "fix":
+                line += f" · in the fix of {', '.join(t['of'])}" if t.get("of") else " · in an earlier fix"
+            elif t.get("origin") == "variant":
+                line += f" · variant of {', '.join(t['of'])}" if t.get("of") else " · a variant"
+            if t.get("found_by"):
+                names = [md_text(m) for m in t["found_by"]]
+                joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+                line += f" · found by {joined}"
+            line += f" — **tracked:** {format_ref(t['issue'])}"
+            rows.append(line)
         out.append("\n".join(rows))
     if coverage_note:
         out.append(coverage_note)
@@ -576,7 +714,7 @@ def render_round_comment(*, k: int, sha: str, score: int, note: str, reviewers: 
 
 RETHINK_VERDICTS = {"continue": "continue", "change-approach": "change approach",
                     "merge-with-follow-ups": "merge with follow-ups", "stop": "stop"}
-# The verdicts that end a review below 4/5. Only the user gives one.
+# The verdicts that end a review below 5/5. Only the user gives one.
 END_VERDICTS = ("merge-with-follow-ups", "stop")
 THE_USER = "the user"
 # How the strategists of one rethink came to its verdict.
@@ -659,12 +797,42 @@ def _codex_model(lines: list[bytes], sid: str) -> str | None:
     return None
 
 
+def _antigravity_display_model(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    m = re.fullmatch(r"gemini-(?:\d+(?:\.\d+)?-)?(neon|carbon|helium|hydrogen)(?:-(?:low|medium|high|xhigh|max))?",
+                     text, re.I)
+    if m:
+        return f"Gemini {m.group(1).title()}"
+    m = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:-(?:low|medium|high|xhigh|max))?",
+                     text, re.I)
+    if m:
+        family, major, minor = m.groups()
+        return f"Claude {family.title()} {major}" + (f".{minor}" if minor else "")
+    return None
+
+
+def _antigravity_model(lines: list[bytes]) -> str | None:
+    for line in reversed(lines):
+        event = json.loads(line)
+        if event.get("type") == "USER_INPUT":
+            break
+        if event.get("type") != "PLANNER_RESPONSE":
+            continue
+        return _antigravity_display_model(event.get("model"))
+    return None
+
+
 def implementing_model() -> str | None:
     """Use only the active session's own metadata. Never search by repo, recency or reviewer."""
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
     codex = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")
-    sid = claude or codex
-    if not sid or (claude and codex) or not SESSION_ID_RE.fullmatch(sid):
+    agy = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    if sum(bool(x) for x in (claude, codex, agy)) != 1:
+        return None
+    sid = claude or codex or agy
+    if not sid or not SESSION_ID_RE.fullmatch(sid):
         return None
     if codex and os.environ.get("CODEX_SESSION_ID") not in (None, "", codex):
         return None
@@ -673,18 +841,30 @@ def implementing_model() -> str | None:
         codex_home, claude_home = session_homes()
         if claude:
             paths = claude_home.glob(f"projects/*/{sid}.jsonl")
-        else:
+            path = next(paths, None)
+            if path is None or next(paths, None) is not None or not path.is_file():
+                return None
+        elif codex:
             paths = codex_home.glob(f"sessions/*/*/*/rollout-*-{sid}.jsonl")
-        path = next(paths, None)
-        if path is None or next(paths, None) is not None or not path.is_file():
-            return None
+            path = next(paths, None)
+            if path is None or next(paths, None) is not None or not path.is_file():
+                return None
+        else:
+            app_dir = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+            if not app_dir:
+                return None
+            logs = Path(app_dir) / "brain" / sid / ".system_generated" / "logs"
+            path = next((logs / name for name in ("transcript.jsonl", "transcript_full.jsonl")
+                         if (logs / name).is_file()), None)
+            if path is None:
+                return None
         # Read at most the last MiB. Stop on incomplete records instead of using a stale model.
         limit = 1024 * 1024
         with path.open("rb") as fh:
             size = fh.seek(0, os.SEEK_END)
             fh.seek(max(0, size - limit))
             lines = fh.read(limit).splitlines()
-        return _claude_model(lines, sid) if claude else _codex_model(lines, sid)
+        return _claude_model(lines, sid) if claude else _codex_model(lines, sid) if codex else _antigravity_model(lines)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
         return None
 
@@ -704,9 +884,38 @@ def run_marker(run_id: str) -> str:
     return f"Crossfire run: {run_id}"
 
 
+def _env_dir(var: str, default: Path) -> Path | None:
+    if var in os.environ:
+        return Path(os.environ[var]).expanduser() if os.environ[var] else None
+    return default
+
+
 def session_roots() -> list[tuple[str, Path]]:
     codex, claude = session_homes()
-    return [("codex", codex / "sessions"), ("codex", codex / "archived_sessions"), ("claude", claude / "projects")]
+    roots: list[tuple[str, Path]] = [
+        ("codex", codex / "sessions"),
+        ("codex", codex / "archived_sessions"),
+        ("claude", claude / "projects"),
+    ]
+    home = Path.home()
+    candidates: list[Path] = []
+    app_dir = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    if app_dir:
+        candidates.append(Path(app_dir).expanduser() / "brain")
+    t3_home = _env_dir("T3CODE_HOME", home / ".t3")
+    if t3_home:
+        candidates.append(t3_home / "userdata" / "providers" / "antigravity")
+    gemini_home = _env_dir("GEMINI_HOME", home / ".gemini")
+    if gemini_home:
+        candidates.append(gemini_home / "antigravity-cli" / "brain")
+        candidates.append(gemini_home / "antigravity" / "brain")
+    seen: set[str] = set()
+    for p in candidates:
+        key = str(p.resolve()) if p.exists() else str(p)
+        if key not in seen:
+            seen.add(key)
+            roots.append(("antigravity", p))
+    return roots
 
 
 def _texts(content: Any) -> list[str]:
@@ -732,6 +941,9 @@ def _first_user_texts(lines: list[str], kind: str, limit: int = 3) -> list[str]:
             pl = o.get("payload") or {}
             if o.get("type") == "response_item" and pl.get("type") == "message" and pl.get("role") == "user":
                 found.append("\n".join(_texts(pl.get("content"))))
+        elif kind == "antigravity":
+            if o.get("type") == "USER_INPUT" and isinstance(o.get("content"), str):
+                found.append(o["content"])
         else:
             if o.get("type") == "queue-operation" and isinstance(o.get("content"), str):
                 found.append(o["content"])
@@ -744,7 +956,7 @@ def _first_user_texts(lines: list[str], kind: str, limit: int = 3) -> list[str]:
 
 
 def session_usage(path: Path, kind: str) -> dict[str, Any]:
-    """Token totals of one Codex or Claude session file."""
+    """Token totals of one Codex, Claude or Antigravity session file."""
     tot = dict.fromkeys(TOKEN_KEYS, 0)
     model = None
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -768,6 +980,21 @@ def session_usage(path: Path, kind: str) -> dict[str, Any]:
                 tot["cache_read"] = cached
                 tot["cache_write"] = int(last.get("cache_write_input_tokens") or 0)
                 tot["output"] = int(last.get("output_tokens") or 0)
+        elif kind == "antigravity":
+            for ln in fh:
+                if '"PLANNER_RESPONSE"' not in ln:
+                    continue
+                try:
+                    o = json.loads(ln)
+                except ValueError:
+                    continue
+                if o.get("type") != "PLANNER_RESPONSE":
+                    continue
+                model = o.get("model") or model
+                tot["input"] += int(o.get("input_tokens") or 0)
+                tot["cache_read"] += int(o.get("cache_read_tokens") or 0)
+                tot["cache_write"] += int(o.get("cache_write_tokens") or 0)
+                tot["output"] += int(o.get("output_tokens") or 0)
         else:
             seen: dict[str, dict] = {}
             for i, ln in enumerate(fh):
@@ -789,21 +1016,41 @@ def session_usage(path: Path, kind: str) -> dict[str, Any]:
     return {"file": str(path), "kind": kind, "model": model, **tot}
 
 
+def _session_files(kind: str, root: Path):
+    if kind != "antigravity":
+        yield from root.rglob("*.jsonl")
+        return
+    # Targeted patterns avoid walking unrelated files in Antigravity app data.
+    for pattern in ("*/.system_generated/logs/transcript*.jsonl",
+                    "*/antigravity-acp/brain/*/.system_generated/logs/transcript*.jsonl"):
+        for path in root.glob(pattern):
+            if path.name not in ("transcript_full.jsonl", "transcript.jsonl"):
+                continue
+            if path.name == "transcript.jsonl" and path.with_name("transcript_full.jsonl").is_file():
+                continue
+            yield path
+
+
 def find_run_sessions(run_ids: list[str], since_hours: float = 72.0) -> list[dict[str, Any]]:
     """Reviewer sessions whose brief carries one of the run markers, with their token totals."""
     markers = [run_marker(r) for r in run_ids]
     cutoff = time.time() - since_hours * 3600
     out = []
+    seen_files: set[str] = set()
     for kind, root in session_roots():
         if not root.is_dir():
             continue
-        for path in root.rglob("*.jsonl"):
+        for path in _session_files(kind, root):
+            resolved = str(path.resolve())
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
             try:
                 if path.stat().st_mtime < cutoff:
                     continue
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     head = []
-                    for _, ln in zip(range(200), fh):
+                    for _, ln in zip(range(5 if kind == "antigravity" else 200), fh):
                         head.append(ln)
             except OSError:
                 continue
@@ -1582,6 +1829,11 @@ def norm_model(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
+def match_model_key(name: str) -> str:
+    """Normalize display names and raw provider model ids (including Antigravity effort suffixes)."""
+    return norm_model(_antigravity_display_model(name) or name)
+
+
 def parse_reviewers(text: str) -> list[tuple[str, str | None]]:
     """'GPT-6.2 Sol (high), Claude Fable 5.2' -> [('GPT-6.2 Sol', 'high'), ('Claude Fable 5.2', None)]."""
     out = []
@@ -1626,6 +1878,10 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
         entry["base"] = base
     if growth:
         entry["growth"] = growth
+    if inp.tracked:
+        entry["tracked"] = [t["id"] for t in inp.tracked]
+    if inp.notes:
+        entry["notes"] = inp.notes
     if inp.note:
         entry["note"] = inp.note
     if runs:
@@ -1635,7 +1891,7 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
     by_model: dict[str, dict[str, int]] = {}
     briefed: dict[str, str | None] = {}
     for sess in sessions:
-        key = norm_model(sess.get("model") or "")
+        key = match_model_key(sess.get("model") or "")
         tot = by_model.setdefault(key, dict.fromkeys(TOKEN_KEYS, 0))
         for t in TOKEN_KEYS:
             tot[t] += int(sess.get(t) or 0)
@@ -1656,7 +1912,7 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
         review = {"round": k, "kind": r.get("kind") or inp.kind, "model": model, "options": opts}
         # Which review method the reviewer followed: stated in the input, else read from its brief,
         # else the config's. None means no method; a missing key means unknown.
-        key = norm_model(model)
+        key = match_model_key(model)
         if "method" in r:
             method = r["method"]
         elif key in briefed:
@@ -1672,14 +1928,14 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
         for t in ("start", "end"):
             if r.get(t):
                 review[t] = r[t]
-        tokens = r.get("tokens") or by_model.pop(norm_model(model), None)
+        tokens = r.get("tokens") or by_model.pop(key, None)
         if tokens:
             review["tokens"] = tokens
         review["source"] = source
         reviews.append(review)
     if by_model:
         entry["unmatched_sessions"] = [{"model": s.get("model"), **{t: s.get(t) for t in TOKEN_KEYS}}
-                                       for s in sessions if norm_model(s.get("model") or "") in by_model]
+                                       for s in sessions if match_model_key(s.get("model") or "") in by_model]
     rounds.append(entry)
     rounds.sort(key=lambda r: (r.get("round") or 0, r.get("recorded_at") or ""))
     rec["rounds"] = rounds
@@ -1720,7 +1976,27 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
         ent["outcome"] = inp.outcomes.get(rid) or (ent["outcome"] if ent.get("outcome") in OUTCOMES else "resolved")
         if rid in inp.narrowed:
             ent["narrowed"] = inp.narrowed[rid]
+        if rid in inp.tracked_issues:
+            ent["issue"] = inp.tracked_issues[rid]
         ent["resolved_round"] = k
+    for t in inp.tracked:
+        ent = findings.setdefault(t["id"], {"id": t["id"], "first_round": k})
+        ent["first_round"] = min(k, ent.get("first_round") or k)
+        add_finders(ent, t["found_by"], t["finder_severity"])
+        if max(ent.get("resolved_round") or 0, ent.get("last_round") or 0) > k:
+            continue
+        ent.update({"claim": t["title"], "final": "P2", "outcome": "tracked", "issue": t["issue"],
+                    "last_round": k, "resolved_round": k})
+        if t.get("body"):
+            ent["body"] = t["body"]
+        if t.get("file"):
+            ent["file"] = t["file"]
+        if t.get("line") is not None:
+            ent["line"] = t["line"]
+        if t.get("origin"):
+            ent.update({"origin": t["origin"], "of": t["of"]})
+        if t.get("input_source"):
+            ent["input_source"] = t["input_source"]
     for d in inp.declined:
         ent = findings.setdefault(d["id"], {"id": d["id"], "first_round": k})
         if max(ent.get("resolved_round") or 0, ent.get("last_round") or 0) > k:
@@ -1812,7 +2088,7 @@ def record_round(args: argparse.Namespace, *, owner: str, repo: str, pr: int | N
             reviewers=reviewers, inp=inp, sessions=sessions, runs=runs, when=now_iso(),
             confirmers=getattr(args, "confirmers", "") or "", coverage=getattr(args, "coverage", "") or "",
             base=(getattr(args, "base", None) or "").lower(), growth=growth,
-            methods={norm_model(r["name"]): r.get("method") for r in cfg.get("reviewers") or []}))
+            methods={match_model_key(r["name"]): r.get("method") for r in cfg.get("reviewers") or []}))
         # Connection settings come only from the user's private configuration.
         if (config_dir() / "dashboard.json").is_file():
             try:
@@ -2081,10 +2357,19 @@ def cmd_record(args: argparse.Namespace) -> dict:
         earlier = [c for c in cards if c["round"] <= args.round and (c["round"], c["sha"]) != (args.round, sha)]
         check_round(earlier, rethinks, limits, k=args.round,
                     confirm_only=bool(args.confirmers) and not args.coverage and reviewers in ("", "unknown"))
+        check_tracked(inp, earlier, pr_mode=False)
         current = {"round": args.round, "sha": sha, "open": {f.id: f.severity for f in inp.findings},
                    "origins": finding_origins(inp.findings), "base": (getattr(args, "base", None) or "").lower()}
         repo_dir = getattr(args, "repo_dir", None) or "."
         add_growth(growth, grew, earlier, current, rethinks, lambda a, b: git_growth(repo_dir, a, b))
+    else:
+        cfg = cmd_config(argparse.Namespace(repo_dir=getattr(args, "repo_dir", None) or "."))["config"]
+        if cfg.get("record_dir"):
+            existing_path = record_file(cfg["record_dir"], owner, repo, args.pr, None)
+            if existing_path.is_file():
+                cards, _ = record_cards(_load_json(existing_path))
+                earlier = [c for c in cards if c["round"] <= args.round and (c["round"], c["sha"]) != (args.round, sha)]
+                check_tracked(inp, earlier, pr_mode=False)
     path = record_round(args, owner=owner, repo=repo, pr=args.pr, branch=args.branch, sha=sha, score=score,
                         reviewers=reviewers, inp=inp, warnings=warnings, required=True, misses=misses,
                         growth=growth.get("growth"))
@@ -2164,7 +2449,7 @@ def record_rethink(args: argparse.Namespace, auth: Auth | None = None) -> dict:
     def new_verdict() -> None:
         """A verdict that is not recorded yet for this round. One that ends the review is the user's."""
         if data["verdict"] in END_VERDICTS and by.lower() != THE_USER:
-            raise CliError(f"not recorded: only the user ends a review below 4/5. \"{data['verdict']}\" from the"
+            raise CliError(f"not recorded: only the user ends a review below 5/5. \"{data['verdict']}\" from the"
                            " strategists is advice: start no fix, ask the user, and record the user's decision with"
                            f" --by \"{THE_USER}\" (the strategists' sides go in 'positions').")
 
@@ -2299,22 +2584,6 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
                    "score": c["score"], "comment_url": c["url"],
                    "findings": [{"id": f.id, "url": (threads.get(f.id) or {}).get("url")} for f in inp.findings],
                    "coverage_gaps": gaps, "loop": loop, "warnings": warnings}
-            if c["score"] == 4:
-                # A 4/5 round posted before 4/5 ended a review, or one whose approval was interrupted.
-                latest = max(x["round"] for x in cards) == k and (pull.get("head") or {}).get("sha") in (None, sha)
-                reviews = gh.paginate(f"{base}/pulls/{args.pr}/reviews")
-                approval = next((r for r in reviews if r.get("state") == "APPROVED"
-                                 and parse_approval_marker(r.get("body")) == (k, sha)), None)
-                if approval:
-                    res["approval_url"] = approval.get("html_url")
-                elif not latest:
-                    warnings.append(f"round {k} is not the latest round on the PR head: it is not approved")
-                elif gaps:
-                    warnings.append("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
-                                    + ". Run a coverage review first (the skill's \"Coverage review\").")
-                else:
-                    res["approval_url"] = approve_round(gh, base, args.pr, k, sha, c["url"],
-                                                        sorted(c.get("open") or {}), auth, warnings)
             if loop["rethink"]["due"]:
                 warnings.append(rethink_text(loop))
             return res
@@ -2324,9 +2593,11 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     confirmers = getattr(args, "confirmers", "") or ""
     coverage = getattr(args, "coverage", "") or ""
 
-    # Loop rules: no round while a rethink is due, and no confirmation in place of a fix round.
-    check_round([c for c in cards if c["round"] <= k], rethinks, limits, k=k,
+    # Loop rules: no round while a rethink is due, no confirmation in place of a fix round, and only P2s tracked.
+    earlier = [c for c in cards if c["round"] <= k]
+    check_round(earlier, rethinks, limits, k=k,
                 confirm_only=bool(confirmers) and not coverage and reviewers in ("", "unknown"))
+    check_tracked(inp, earlier, pr_mode=True)
 
     # The base of the change at this head: with it, a later rebase does not count as changed lines.
     round_base = (getattr(args, "base", None) or args.pr_base or "").lower()
@@ -2338,7 +2609,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
 
     # Review coverage: every round 1 reviewer must have reviewed the final code, except at most
     # new_change_lines changed lines. Until then (or until the user accepts the gap), a 5/5 round is
-    # refused and a 4/5 round is posted without its approval.
+    # refused and posts nothing.
     current = {"round": k, "sha": sha, "created_at": "\uffff", "score": score, "base": round_base or None,
                "open": {f.id: f.severity for f in inp.findings}, "origins": finding_origins(inp.findings),
                "reviewed": [n for n, _ in parse_reviewers(reviewers)],
@@ -2349,23 +2620,16 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         warnings.append(rethink_text(loop))
     add_growth(loop, warnings, cards, current, rethinks, lambda a, b: compare_growth(gh, base, a, b))
     coverage_note = ""
-    approve = ends_review(score)
     if gaps and ends_review(score):
         reason = " ".join((getattr(args, "accept_stale", None) or "").split())
-        if not reason and score == 4:
-            approve = False
-            warnings.append("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
-                            + ". Run a coverage review with each of them (the skill's \"Coverage review\"):"
-                            " its round ends the review.")
-        elif not reason:
+        if not reason:
             raise CliError("not approved: " + "; ".join(gap_text(g).replace("`", "") for g in gaps)
                            + ". Run a coverage review with each of them on the code that changed since"
                            " that commit (the skill's \"Coverage review\" gives the brief, also for a"
                            " rebased branch) and list them in --coverage, or pass --accept-stale REASON if"
                            " the user agrees to approve without it.")
-        if reason:
-            coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
-                             + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
+        coverage_note = ("**Approved without a final review by every round 1 reviewer.** "
+                         + "; ".join(gap_text(g) for g in gaps) + f". Reason: {md_text(reason)}")
     # A review for this round may exist from an interrupted earlier run. Any other pending review is
     # left over, and so is this round's when the round is now clean (an approval has no comments):
     # GitHub accepts no other review from the account while one is there. One that crossfire wrote is
@@ -2418,6 +2682,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         body = render_round_comment(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers,
                                     findings=inp.findings, links=links, inline=inline,
                                     resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(), narrowed=inp.narrowed,
+                                    tracked_issues=inp.tracked_issues, tracked=inp.tracked,
                                     confirmers=confirmers, coverage=coverage, coverage_note=coverage_note, base=round_base)
         body += "\n" + review_marker(k, sha)
         payload = {"commit_id": sha, "event": "APPROVE", "comments": [], "body": body}
@@ -2439,6 +2704,7 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         return {
             "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score, "event": event,
             "comment_url": url, "review_url": url, "findings": [],
+            **({"tracked": [t["id"] for t in inp.tracked]} if inp.tracked else {}),
             "resolved": inp.resolved, "dismissed_reviews": [], "coverage_gaps": gaps, "loop": loop,
             "warnings": warnings,
         }
@@ -2467,7 +2733,8 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
     dismissed = dismiss_approvals(gh, base, args.pr, k, reviews, auth)
     card = dict(k=k, sha=sha, score=score, note=inp.note, reviewers=reviewers, findings=inp.findings,
                 links=links, inline=inline, resolved=inp.resolved, resolved_info=threads, prefix=auth.prefix(),
-                narrowed=inp.narrowed, confirmers=confirmers, coverage=coverage, coverage_note=coverage_note,
+                narrowed=inp.narrowed, tracked_issues=inp.tracked_issues, tracked=inp.tracked,
+                confirmers=confirmers, coverage=coverage, coverage_note=coverage_note,
                 base=round_base, unlisted=unlisted)
     if pending is not None:
         comments = gh.paginate(f"{base}/pulls/{args.pr}/reviews/{pending['id']}/comments")
@@ -2534,15 +2801,14 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
                     links[fid] = now[fid]["url"]
                     inline.add(fid)
             url = (res or {}).get("html_url") or pending.get("html_url")
-            approval = approve_round(gh, base, args.pr, k, sha, url, [f.id for f in inp.findings], auth,
-                                     warnings) if approve else None
             return {
                 "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
-                "event": "APPROVE" if approval else "COMMENT", **({"approval_url": approval} if approval else {}),
+                "event": "COMMENT",
                 "comment_url": url, "review_url": url,
                 "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id), "inline": f.id in inline,
                               "new_thread": f.id in inline and f.id in {n.id for n in new}}
                              for f in inp.findings],
+                **({"tracked": [t["id"] for t in inp.tracked]} if inp.tracked else {}),
                 "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
                 "warnings": warnings,
             }
@@ -2560,16 +2826,14 @@ def post_round(args: argparse.Namespace, auth: Auth | None, owner: str, repo: st
         warnings.append(f"card refused ({e.api_message}); posted without the details of the findings")
         comment = gh.request("POST", f"{base}/issues/{args.pr}/comments",
                              {"body": render_round_comment(**card, refused=refused, room=0)})
-    approval = approve_round(gh, base, args.pr, k, sha, comment.get("html_url"), [f.id for f in inp.findings],
-                             auth, warnings) if approve else None
     return {
         "status": "posted", "auth": auth.mode, "round": k, "sha": sha, "score": score,
-        **({"approval_url": approval} if approval else {}),
-        "event": "APPROVE" if approval else event if (review_url or existing_review) else "NONE",
+        "event": event if (review_url or existing_review) else "NONE",
         "comment_url": comment.get("html_url"), "review_url": review_url,
         "findings": [{"id": f.id, "severity": f.severity, "url": links.get(f.id),
                       "inline": f.id in inline, "new_thread": f.id in {n.id for n in new}}
                      for f in inp.findings],
+        **({"tracked": [t["id"] for t in inp.tracked]} if inp.tracked else {}),
         "resolved": inp.resolved, "dismissed_reviews": dismissed, "coverage_gaps": gaps, "loop": loop,
         "warnings": warnings,
     }
@@ -2640,24 +2904,6 @@ NOT_READ = "GitHub did not show it again, so crossfire cannot tell who wrote it"
 NOT_LISTED = "it has %d comments and GitHub's list of them has %d, so crossfire cannot tell who wrote all of them"
 DRAFT_HELP = ("crossfire deletes its own pending review at the start of the next run; a review with text"
               " that it did not write must be submitted or discarded on the PR page")
-
-
-def approve_round(gh: Client, base: str, pr: int, k: int, sha: str, card_url: str | None, p2s: list[str],
-                  auth: Auth, warnings: list[str]) -> str | None:
-    """The approval of a round that ends the review with only P2s open (4/5): its own review, after the
-    score card. It returns the approval's link, or None when GitHub refuses it (your own PR)."""
-    body = (auth.prefix() + f"**Approved at 4/5.** No P0 or P1 is open. The open P2 findings"
-            f" ({', '.join(p2s) or 'see the score card'}) go to a follow-up issue and do not hold the merge."
-            + (f" Score card: {card_url}" if card_url else "") + "\n" + approval_marker(k, sha))
-    try:
-        res = gh.request("POST", f"{base}/pulls/{pr}/reviews",
-                         {"commit_id": sha, "event": "APPROVE", "comments": [], "body": body})
-    except ApiError as e:
-        if e.status != 422:
-            raise
-        warnings.append(f"approval refused ({e.api_message}); the 4/5 round is posted without it")
-        return None
-    return (res or {}).get("html_url")
 
 
 def dismiss_approvals(gh: Client, base: str, pr: int, k: int, reviews: list[dict], auth: Auth) -> list[int]:

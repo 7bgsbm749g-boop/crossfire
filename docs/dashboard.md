@@ -70,9 +70,12 @@ names and finding identifiers stay in the private index and transfer queue.
 
 ## Confidence
 
-Crossfire scores each round from its open findings. Any P0 gives 1/5,
-multiple P1s give 2/5, one P1 gives 3/5, P2s alone give 4/5, and no open
-findings gives 5/5. The score can fall when a later review finds a new bug.
+Crossfire scores each round from its open (unresolved) findings. Any P0 gives
+1/5, multiple P1s give 2/5, one P1 gives 3/5, unhandled P2s alone give 4/5, and
+no open findings gives 5/5 (real low-severity P2s that are explicitly tracked
+in a follow-up issue, declined as a new mechanism, or documented as a known
+bound count as resolved/tracked rather than holding the score at 4/5). The
+score can fall when a later review finds a new bug.
 
 Confidence compares the first and latest recorded scores for the same PRs.
 The headline shows the mean latest score. At 5/5 is the share whose latest

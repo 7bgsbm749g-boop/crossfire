@@ -63,12 +63,13 @@ bypassing a harness approval prompt.
    If the base branch moves, rebase and re-run checks; if a rebase changes
    behaviour, run one more crossfire round on the changed code.
 7. **Gate.** All true on the latest head:
-   - crossfire's last round is 5/5 or 4/5 and the bot approved it (no P0/P1
-     open, every round 1 reviewer reviewed the final code, and at 4/5 the
-     open P2s are in one follow-up issue, linked in the PR body), or the user chose "merge
-     with follow-ups" at a crossfire question (each open finding has an issue,
-     linked in the PR body), or crossfire was skipped by a decision
-     recorded in the PR body (see "Deciding on crossfire");
+   - crossfire's last round is **5/5** and the bot approved it (0 unresolved
+     in-scope bugs, every round 1 reviewer reviewed the final code, and any
+     genuinely real P2s tracked for follow-up are in one follow-up issue linked
+     in the PR body), or the user chose "merge with follow-ups" at a crossfire
+     question (each open finding has an issue, linked in the PR body), or
+     crossfire was skipped by a decision recorded in the PR body (see
+     "Deciding on crossfire");
    - your proof covers every change in the diff;
    - required checks are green;
    - no human review still requests changes;
@@ -101,8 +102,9 @@ bypassing a harness approval prompt.
    (a case of crossfire "Fix it"), file its issue, put it on the
    list and take it through this flow too. The work ends when the list is
    empty; crossfire's loop rules limit each PR.
-   Do not start the P2 issue filed when the review ended at 4/5: it waits for
-   the user's request, and the report lists it. Do not start a follow-up that
+   Do not start the P2 follow-up issue filed for tracked P2s on a 5/5 review:
+   it waits for the user's request, and the report lists it. Do not start a
+   follow-up that
    the user said to leave unfixed or to fix later, one whose fix needs the
    user's decision on a requirement, or one
    whose fix is outside the permissions above (another repository,
@@ -217,7 +219,7 @@ Ask only when:
 - the gate cannot pass and you cannot fix that yourself;
 - crossfire asks: a disputed P0, a disputed P1 after two replies, strategists
   that did not agree after their debate, strategists that advise to end the
-  review below 4/5, or a fix or a rethink plan that narrows a requirement. A
+  review below 5/5, or a fix or a rethink plan that narrows a requirement. A
   loop that does not converge is not a reason to ask, and not a reason to
   stop: crossfire checks the bounds of the problem, runs a rethink, and the
   review goes on. When the user's request is past a bound and one side is

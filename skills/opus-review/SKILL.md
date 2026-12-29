@@ -75,19 +75,33 @@ to find it. If nothing makes the assumption true, you have a candidate bug.
 
 ## 4. Check every promise
 
-List every promise: each requirement in the brief, and each "always", "never",
-"every", "only", "once", "at most" or "within" in the change's docs, comments
-and commit messages. Write the list down. The review is not done until you
-have checked each one:
+List every behavioural promise: each requirement in the brief, every API,
+protocol or security contract, and each "always", "never", "every", "only",
+"once", "at most" or "within" in the change's specs, code comments and commit
+messages. Write the list down. The review is not done until you have checked
+each one against the **production code**:
 
-- Read it exactly as written. Never narrow it to fit the code (by adding a
+- Read it exactly as written. Never narrow it to fit buggy code (by adding a
   condition such as "usually", "in most cases" or "for each X"). If the code
-  meets it only after you reword it, you have a candidate bug.
-- Pick the inputs at its edges: each part of an "or" on its own, the exact
-  boundary value, a value just past each threshold, and a restart, upgrade or
-  rollback between two steps.
+  meets a requirement or contract only after you reword it, you have a
+  candidate bug in the **code** (report the code defect, not the text).
+- Pick the inputs at its edges to find bugs in the production code: each part
+  of an "or" on its own, the exact boundary value, a value just past each
+  threshold, and a restart, upgrade or rollback between two steps.
 - Trace the code with each input, or run a small experiment. If one input
   breaks the promise, you have a candidate bug.
+- **Do not check high-level README or summary prose like a formal
+  specification.** Only report a docs finding when the docs are actively wrong
+  or would cause a user failure (wrong setting, flag, or command; reversed
+  default; missing required step). If summary prose is accurate in normal use
+  and merely omits an edge-case caveat or phrasing qualifier, put it in
+  `notes` at most, never in `findings`.
+- **Do not mutate verified-correct production code to invent test-coverage
+  findings.** Only report a missing test in `findings` when a P0/P1 fix or new
+  user-facing behaviour has no regression test at all, or its test passes on
+  the broken code it claims to prove. Once production code is verified correct
+  and covered by a regression test, extra branch, constant or clock test ideas
+  belong in `notes` at most, never in `findings` (especially in round 2+).
 
 A comment that explains why a choice is safe is a claim to check, not proof.
 
@@ -100,20 +114,30 @@ A comment that explains why a choice is safe is a claim to check, not proof.
   about the paths that they do not cover.
 - Drop a candidate only when a line of code that you cite prevents it.
 
-## 6. Say everything you think of
+## 6. Say everything you think of — in the right bucket
 
-- Report every bug, doubt and open question that you thought of during the
-  review: small, rare, unlikely, old or "probably handled" ones too. There is
-  no limit on the number of findings. Hold nothing back. Each finding is
-  checked before anyone acts on it; one that you leave out can never be.
-- A question that you asked and did not settle is a finding. Write what you
-  checked and what is still open.
+- Hold nothing back: report every confirmed bug, and still write down every
+  unsettled doubt and open question so nothing is silently dropped. There is
+  no limit on the number of items. Each one is checked before anyone acts on
+  it; one that you leave out can never be.
+- **Put confirmed bugs in `findings`:** real bugs triggered by real inputs
+  (observed, documented, normal user actions, or an in-scope attacker),
+  actively wrong docs, or a P0/P1 fix or new user-facing behaviour missing a
+  regression test.
+- **Put non-scoring items in `notes`:** first try to settle each doubt from the
+  code. If a doubt or open question still has no concrete trigger or path, or
+  relies on an invented input (content or state no source or code path shows,
+  with no user-data loss, corruption or leak), or is a test-hardening idea on
+  verified-correct code or a README summary caveat, write it in `notes` (with
+  what you checked and what is still open) instead of `findings`.
 - Before you reply, go back over all your notes from the review and add each
-  bug, doubt and question that is not in your reply yet.
+  bug to `findings` and each unsettled doubt or question to `notes`.
 - For each finding, give: the trigger (who does what, step by step), the wrong
   result, the file and line, and the smallest fix that ends the harm. If the
-  only fix you can see is large, say so, and give the smallest change that
-  ends the harm and keeps what the user asked for.
+  only fix you can see is large, or would require a new mechanism for a P2
+  (cache, backoff map, timer, queue, background job, setting), say so, and
+  give the smallest change that ends the harm and keeps what the user asked
+  for.
 
 ## Severity: do not rate real bugs too low
 

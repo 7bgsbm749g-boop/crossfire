@@ -38,12 +38,15 @@ approval you can trust. And the review behind it is stronger:
   finding against the code, relabels its severity by written rules, and fixes or
   disputes it with evidence. The score is computed from the open findings, never
   chosen by a model.
-- **Loops that end.** Rules stop runaway review loops: fixes of fixes, chasing
-  invented inputs, and variants of one weakness. When a loop stops
+- **Loops that end cleanly at 5/5.** Rules stop runaway review loops: fixes of
+  fixes, chasing invented inputs, test-mutation fuzzing on verified code,
+  README prose nitpicking, and variants of one weakness. When a loop stops
   converging, two strong models study it and decide how it goes on. A review
-  ends when no P0 or P1 is open (4/5 or 5/5): open P2s become follow-up
-  issues and do not hold the merge. Only you end a review below that. You get a plain status card
-  after every round, not a question.
+  merges at **5/5** (0 unresolved in-scope bugs): genuinely real low-severity
+  P2s explicitly tracked in a follow-up issue, declined as a new mechanism, or
+  documented as a known bound count as resolved/tracked rather than holding
+  the score at 4/5 forever. Only you end a review below 5/5. You get a plain
+  status card after every round, not a question.
 - **Configurable.** Choose the reviewers, their models, reasoning levels and
   when each one runs, per user or per repo (see [Configure](#configure)).
 - **Open source** (MIT) and **no per-review fee.** It runs on the model
@@ -61,38 +64,40 @@ next step (see [Roadmap](#roadmap)).
 1. **Scope.** The agent finds the base of your branch, states the goal of the
    change, your requirements, what already works, and what "done" means.
 2. **Round 1.** The reviewers get the same brief and diff, in parallel, and
-   reply with JSON findings (id, severity, file, line, claim, evidence, and where
-   the triggering input comes from).
-3. **Answer.** The implementer checks each finding, merges duplicates, fixes the
-   real ones with the most direct change that keeps your requirements, and
-   disputes the rest with evidence. A fix may not limit, remove or refuse
-   something you asked for unless you agree; reviewers report such a fix as a
-   P1, and an agreed narrowing shows on the PR card with a ⚠️ mark. A P0/P1 in
-   an extra (an option, a mode, a file or a separate behaviour that the agent
-   added, that you did not ask for or agree to, and that your request is met
-   without) is ended by removing the extra, and the agent says so. Every other
-   real P0/P1 is fixed in this review, also when it is in older code that the
-   change uses or when the fix is large. While a P0/P1 is open, a fix round
-   changes code only for the P0/P1s, and for a P2 only when the change only
-   deletes code or edits a text or a test, when a P0/P1 fix ends it too, or
-   when it would lose, corrupt or leak user data. Every other P2 stays open
-   and waits for the follow-up issue: large fix rounds are where the next
-   P0/P1 comes from. A P0/P1 in the code of an earlier fix, or a variant of an
-   earlier finding, is fixed by simplifying or reverting that fix, with no
-   more code lines than it removes, unless a requirement needs more. A P2 gets no new
-   mechanism that your request does not need, such as a queue, a quota or a
-   background job: those bring bugs of their own. If nothing simpler ends the
-   P2, the agent declines it and writes down what the software does and what
-   that costs. A serious bug in older code still gets its full fix. After
-   round 1, a new P2 that needs an input which only the reviewer made up is
-   declined too, and so is such a new case of an older P2 that is fixed. That
-   does not apply when a reviewer rated it P0 or P1, or when the input would
-   lose, corrupt or leak user data. A finding
-   becomes a follow-up issue when you decide so, when the fix does not
-   belong in the change, or when it is a P2 that is still open when the review
-   ends at 4/5. With the shipping skill the agent then fixes each follow-up in
-   its own PR, without a new request from you, except the P2 issue of a 4/5
-   merge: it waits until you ask for it.
+   reply with JSON findings (id, severity, file, line, claim, evidence, and
+   where the triggering input comes from) plus non-scoring `notes` for
+   unsettled doubts, invented-input remarks, test-hardening ideas on verified
+   code, and prose caveats.
+3. **Answer.** The implementer checks each finding and reviewer `note`, merges
+   duplicates, fixes the real ones with the most direct change that keeps your
+   requirements, and disputes the rest with evidence. A fix may not limit,
+   remove or refuse something you asked for unless you agree; reviewers report
+   such a fix as a P1, and an agreed narrowing shows on the PR card with a ⚠️
+   mark. A P0/P1 in an extra (an option, a mode, a file or a separate
+   behaviour that the agent added, that you did not ask for or agree to, and
+   that your request is met without) is ended by removing the extra, and the
+   agent says so. Every other real P0/P1 is fixed in this review, also when it
+   is in older code that the change uses or when the fix is large. While a
+   P0/P1 is open, a fix round changes code only for the P0/P1s, and for a P2
+   only when the change only deletes code or edits an error/status text,
+   actively wrong docs, or a missing regression test for a P0/P1 fix or new
+   behaviour, when a P0/P1 fix ends it too, or when it would lose, corrupt or
+   leak user data. Every other genuinely real P2 stays deferred while P0/P1s
+   are open: large fix rounds are where the next P0/P1 comes from. A P0/P1 in
+   the code of an earlier fix, or a variant of an earlier finding, is fixed by
+   simplifying or reverting that fix, with no more code lines than it removes,
+   unless a requirement needs more. At triage from round 1 on, four P2 noise
+   classes are declined or routed to non-scoring `notes`: test-mutation
+   coverage gaps on verified-correct code, invented inputs and unsettled doubts
+   (unless user data could be lost, corrupted or leaked, or a reviewer rated it
+   P0/P1), README summary prose caveats that are not actively wrong, and P2s
+   that only a new mechanism (such as a queue, quota, cache, backoff map,
+   timer, or background job) would end. A serious bug in older code still gets
+   its full fix. Once no P0/P1 is open, remaining genuinely real P2s are
+   explicitly tracked in one follow-up issue so the review finishes cleanly at
+   **5/5**. With the shipping skill the agent fixes non-P2 follow-ups in their
+   own PRs, without a new request from you, while the tracked P2 issue waits
+   until you ask for it.
 4. **Mirror.** In PR mode the round is pushed and posted: one score card per
    round, inline threads for new findings, replies in each thread, fixed
    threads resolved.
@@ -111,8 +116,10 @@ next step (see [Roadmap](#roadmap)).
    bound, the agent builds the part that can be done and tells you at once
    what cannot be done, and why.
 6. **Next round.** Each fixed P0/P1 is re-checked by a model that found it,
-   on the code that changed. When only P2s are left (4/5), there is no next
-   round: the open P2s go to one follow-up issue, and the review ends.
+   on the code that changed. When no P0/P1 is left, there is no next code-fix
+   round: remaining genuinely real P2s are tracked in one follow-up issue (and
+   noisy or new-mechanism P2s are declined), and the round closes cleanly at
+   **5/5**.
 7. **Coverage.** A round 1 reviewer that has not seen more than 200 changed
    lines (it sat out rounds while the fixes grew) gets one coverage review of
    everything since it last looked, run alongside the next round. The bot
@@ -146,11 +153,12 @@ next step (see [Roadmap](#roadmap)).
    strategists cannot agree, when the plan takes away something you asked for
    (at a bound: only when it must choose between two things that you asked
    for and neither is the safe one),
-   or when the strategists advise to end the review below 4/5. The strategists
+   or when the strategists advise to end the review below 5/5. The strategists
    do not decide when a review ends, and they set no rule for that. No number
    of rounds or of rethinks ends a review: it goes on until no P0/P1 is open.
-9. **Done** at 4/5 or 5/5 (the bot approves; at 4/5 the open P2s go to one
-   follow-up issue). Only you end a review below 4/5: you choose to merge with
+9. **Done** at **5/5** (0 unresolved in-scope bugs; the bot approves; any
+   genuinely real low-severity P2s are tracked in one follow-up issue linked on
+   the 5/5 card). Only you end a review below 5/5: you choose to merge with
    follow-ups, or to stop.
 
 After every round the agent shows you a status card: the goal, the state before
@@ -164,16 +172,18 @@ added and removed, the known bounds, any rethink, and what happens next.
 | --- | --- | --- |
 | <img src="assets/badges/p0.svg" height="18" alt="P0"> | A reachable security hole (a named attacker gains something past a defence the project has), a secret leak, loss or corruption of user data, or a crash. | yes |
 | <img src="assets/badges/p1.svg" height="18" alt="P1"> | A reachable path the change adds or touches where users get a wrong result they rely on. | yes |
-| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, a docs sentence, a missing test, a real bug in older code that the change uses (a bug there that the change makes reachable is rated as the change's own). | no: at 4/5 it goes to the follow-up issue |
+| <img src="assets/badges/p2.svg" height="18" alt="P2"> | A real but unreachable bug, a safe refusal, a wrong message or display a retry fixes, actively wrong docs, a P0/P1 fix or new user-facing behaviour with no regression test at all, or a real bug in older code that the change uses (a bug there that the change makes reachable is rated as the change's own). | tracked in a follow-up issue (or declined if new mechanism / known bound) so the review finishes at 5/5 |
 
-A P0 or P1 needs a real input: one seen in real use, documented, or one an
-attacker would send. A reviewer's invented input caps a finding at P2. The full
-rules are in [`skills/crossfire/SKILL.md`](skills/crossfire/SKILL.md).
+A scoring finding needs a real input: one seen in real use, documented, a
+sequence of normal user actions, or one an attacker would send. Invented inputs
+and unsettled doubts go to non-scoring `notes` from round 1 on (unless user
+data could be lost, corrupted or leaked). The full rules are in
+[`skills/crossfire/SKILL.md`](skills/crossfire/SKILL.md).
 
 | Open findings | Score | Review |
 | --- | --- | --- |
-| none | 5/5 | Approved |
-| P2 only | 4/5 | Approved (the open P2s go to one follow-up issue) |
+| none (0 unresolved; real P2s may be tracked in a follow-up issue) | 5/5 | Approved |
+| unhandled P2 only | 4/5 | Comment (not approved until tracked or resolved) |
 | one P1 | 3/5 | Comment |
 | two or more P1 | 2/5 | Comment |
 | any P0 | 1/5 | Comment |
@@ -380,9 +390,9 @@ without asking, except when it truly needs you:
 3. run crossfire in PR mode (or skip it, with a reason, for docs-only changes
    and similar);
 4. babysit CI and human reviews;
-5. merge when the gate passes: 4/5 or 5/5 from crossfire with the bot's
-   approval (or your "merge with follow-ups"), green checks, up to date (ship
-   only);
+5. merge when the gate passes: **5/5** from crossfire with the bot's approval
+   (0 unresolved in-scope bugs; any tracked P2s linked in a follow-up issue),
+   or your "merge with follow-ups", green checks, up to date (ship only);
 6. take each follow-up issue that the review left through the same steps as
    its own PR, without a new request. The ones that wait for your decision
    are named in the report;
@@ -413,9 +423,14 @@ crossfire round --repo OWNER/REPO --pr 12 --head "$(git rev-parse HEAD)" \
      "found_by": [{"model": "GPT-6.2 Sol", "severity": "P0"}, "Claude Fable 5.2"],
      "origin": "fix", "of": ["S0"], "input_source": "observed"}
   ],
-  "resolved": [{"id": "S0", "outcome": "fixed"}],
+  "resolved": [{"id": "S0", "outcome": "fixed"}, {"id": "S2", "outcome": "tracked", "issue": "#42"}],
+  "tracked": [{"id": "S5", "severity": "P2", "file": "src/app.py", "line": 88,
+               "title": "Retry backoff skips jitter on cold start", "issue": "#42",
+               "found_by": ["GPT-6.3 Astra"]}],
   "declined": [{"id": "S4", "title": "Signers file named 'conditional'", "severity": "P2",
-                "reason": "Invented input", "found_by": ["GPT-6.2 Sol"]}],
+                "reason": "Invented input", "found_by": ["GPT-6.3 Astra"]}],
+  "notes": [{"file": "src/app.py", "line": 12, "title": "Check whether caller retries on 503",
+             "kind": "doubt", "found_by": ["Claude Opus 5.6"]}],
   "note": "One real race left. Declined, no real input: S4."
 }
 ```
@@ -428,13 +443,22 @@ bug in an earlier round's fix), and `of` names those earlier ids. The card
 marks a finding in an earlier fix or a variant (`· in the fix of S0`), and the
 review record keeps `origin`, `of` and `input_source` (`observed`,
 `documented`, `attacker`, `invented` or `n/a`). `resolved` lists the ids closed since the last round, as plain ids or
-with an outcome (`fixed`, `declined`, `disagree`, `narrowed`). A `narrowed`
+with an outcome (`fixed`, `declined`, `disagree`, `narrowed`, `tracked`). A `narrowed`
 outcome is a fix that took away part of what the user asked for, with the
 user's agreement; it needs `"narrowed": "<what users lose>"`, which the card
-shows next to the id. `declined` (optional) holds
-findings you rejected as not-a-finding, and P2s declined after round 1 for an
-input that the reviewer invented: they go to the review record only, so name
-the ids of those P2s in `note`.
+shows next to the id. A `tracked` outcome (P2 only) closes a carried-over P2
+that was moved to a follow-up issue; it needs `"issue": "<issue link or #N>"`
+(or a local tracking note in `record` mode), and the card marks it with 📌.
+`tracked` (optional) holds newly-reported real P2s tracked directly in a
+follow-up issue (also P2 only, with required `"issue"`): they appear under
+"Tracked for follow-up (P2)" on the card and in the review record without
+holding the score at 4/5. `crossfire` refuses `tracked` on any P0 or P1.
+`declined` (optional) holds findings rejected at triage (not-a-finding,
+invented input or unsettled doubt, needs a new mechanism, past a known bound):
+they go to the review record only, so name the ids of declined P2s in `note`.
+`notes` (optional) holds non-scoring observations (unsettled doubts,
+invented-input remarks, test-hardening ideas, prose caveats) in the review
+record only; they never affect the score.
 `note` is an optional one-line verdict, and `"kind": "confirm"` marks a round
 whose reviewers only checked named fixes. `--reviewers` lists who reviewed this round's change,
 `--coverage` who reviewed everything since they last looked (coverage review),
@@ -462,12 +486,9 @@ Every result lists `coverage_gaps`: round 1 reviewers that have not reviewed
 more than `new_change_lines` changed lines of this head (lockfiles excluded),
 counted from the rounds they were not in, with the commit they last reviewed
 (`since_sha`) and the base of the change at that commit (`since_base`).
-A 5/5 round with a gap is refused and posts nothing. A 4/5 round with a gap
-is posted without its approval, with a `not approved` warning. A 4/5 round
-without a gap gets a separate approval after its card (`approval_url` in the
-result); running the same round again posts that approval if it is missing.
-`--accept-stale REASON` approves anyway and puts the gap and the reason on the
-card. `--base` is the
+A 5/5 round with a gap is refused and posts nothing. A 4/5 round is posted as a
+comment without approval. `--accept-stale REASON` approves a 5/5 round anyway
+and puts the gap and the reason on the card. `--base` is the
 base of the change at that head (default: the PR's base) and goes on the card
 as a hidden marker. When history was rewritten between two rounds (a rebase,
 an amended commit), the two versions of the change are compared, so a rebase
@@ -503,7 +524,7 @@ Every result also has `loop`: the open P0/P1 count of each round
   open. That makes it a fix round, and its reviewers go in `--reviewers`.
 
 A rethink is due only after a round that left a P0/P1 open: a round with
-only P2s open ends the review.
+no P0/P1 open triggers no rethink.
 The automatic rethink counts restart after a rethink or a 5/5 score.
 
 `loop.growth` gives the code lines that the fixes added and removed from the
@@ -591,7 +612,7 @@ crossfire rethink --repo OWNER/REPO (--pr 12 | --branch feat/x) --after-round 3 
 
 Records the verdict of a rethink: `continue`, `change-approach`,
 `merge-with-follow-ups` or `stop`. The strategists decide between the first
-two. The last two end the review below 4/5, so they are your decision: the
+two. The last two end the review below 5/5, so they are your decision: the
 strategists can only advise them, and the command records one of them only
 with `--by "the user"`. With another value it refuses the verdict
 (`crossfire: not recorded: …`) and posts nothing. `diagnosis` and `plan` are
@@ -624,10 +645,10 @@ Put only the reply text in the file. Crossfire posts from your signed-in `gh`
 account and uses the login GitHub returns. If it cannot read the login, it
 stops before posting. With `--resolve`, it resolves the thread after posting.
 
-Crossfire reads the implementing model from the current Claude Code or Codex
-session log. If it cannot identify the model, the note says “Implementing
-agent”. Reviewer names stay on the findings and score cards. The old
-`--model` and `--user` options are no longer accepted.
+Crossfire reads the implementing model from the current Claude Code, Codex or
+Antigravity session log. If it cannot identify the model, the note says
+“Implementing agent”. Reviewer names stay on the findings and score cards. The
+old `--model` and `--user` options are no longer accepted.
 
 ### `status`
 
@@ -667,9 +688,9 @@ crossfire tokens --run myapp-pr52-r2-7f3a [--run ...] [--since-hours 72]
 ```
 
 Finds the reviewer sessions whose brief starts with `Crossfire run: <id>` in the
-local Codex and Claude Code session logs, and prints each session's model and
-token counts. `round` and `record` use the same lookup for `--run`; nothing
-about tokens is posted.
+local Codex, Claude Code and Antigravity session logs, and prints each
+session's model and token counts. `round` and `record` use the same lookup for
+`--run`; nothing about tokens is posted.
 
 ### Environment
 

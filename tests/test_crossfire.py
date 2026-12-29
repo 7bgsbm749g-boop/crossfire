@@ -803,8 +803,8 @@ class TestRound(Base):
             self.run_round(gh, {"findings": [F(body="long " * 400)]}, k=2)
         self.assertEqual((len(gh.posts("/issues/1/comments")) - tries, len(gh.issue_comments)), (1, 1))
 
-    def test_approve_at_4_and_5(self):
-        for sevs, events in ((["P2"], ["APPROVE", "COMMENT"]), ([], ["APPROVE"]), (["P1"], ["COMMENT"]),
+    def test_approve_only_at_5(self):
+        for sevs, events in ((["P2"], ["COMMENT"]), ([], ["APPROVE"]), (["P1"], ["COMMENT"]),
                              (["P1", "P1"], ["COMMENT"]), (["P0"], ["COMMENT"]), (["P2", "P1"], ["COMMENT"])):
             gh = FakeGitHub()
             res = self.run_round(gh, {"findings": [F(f"S{i}", s) for i, s in enumerate(sevs)]})
@@ -812,60 +812,74 @@ class TestRound(Base):
             self.assertEqual(sorted(posted), events, sevs)
             self.assertEqual(res["event"], "APPROVE" if "APPROVE" in events else "COMMENT", sevs)
 
-    def test_a_p2_only_round_is_approved_after_its_card(self):
+    def test_a_p2_only_round_is_not_approved_until_tracked_or_resolved(self):
         gh = FakeGitHub()
-        res = self.run_round(gh, {"findings": [F("S1", "P2"), F("S2", "P2", line=50)], "note": "Only P2s."})
-        self.assertEqual((res["score"], res["event"]), (4, "APPROVE"))
-        card, approval = gh.reviews
-        self.assertEqual((card["state"], approval["state"]), ("COMMENTED", "APPROVED"))
-        self.assertTrue(card["body"].startswith("### Confidence Score: 4/5"))    # the card keeps the threads
-        self.assertEqual(len(gh.threads), 1)
-        self.assertIn("**Approved at 4/5.**", approval["body"])
-        self.assertIn("(S1, S2) go to a follow-up issue", approval["body"])
-        self.assertIn(res["comment_url"], approval["body"])
-        self.assertEqual(ppr.parse_approval_marker(approval["body"]), (1, SHA))
-        self.assertIsNone(ppr.parse_round_marker(approval["body"]))                # not a round of its own
-        self.assertEqual(res["approval_url"], approval["html_url"])
-        self.assertEqual(len(ppr.round_comments(gh, "o", "r", 1)), 1)
-        # A later round with a P1 open takes the approval back.
-        res = self.run_round(gh, {"findings": [F("S3", "P1")]}, k=2, head=SHA2)
-        self.assertEqual(res["event"], "COMMENT")
-        self.assertEqual(gh.dismissals[0][0], approval["id"])
+        res = self.run_round(gh, {"findings": [F("S1", "P2"), F("S2", "P2", line=50)], "note": "Unhandled P2s."})
+        self.assertEqual((res["score"], res["event"]), (4, "COMMENT"))
+        self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED"])
+        self.assertTrue(gh.reviews[0]["body"].startswith("### Confidence Score: 4/5"))
+        self.assertNotIn("approval_url", res)
+        # Disposing of the P2s (tracking them in a follow-up issue) reaches 5/5 Approved.
+        res2 = self.run_round(gh, {
+            "findings": [],
+            "resolved": [{"id": "S1", "outcome": "tracked", "issue": "#42"},
+                         {"id": "S2", "outcome": "tracked", "issue": "https://github.com/o/r/issues/42"}],
+            "tracked": [{"id": "S3", "severity": "P2", "file": "src/app.py", "line": 10,
+                         "title": "Minor stale hint", "issue": "#42", "found_by": ["Gemini Neon"]}],
+            "notes": [{"file": "src/app.py", "line": 4, "title": "Unsettled doubt about edge case", "kind": "doubt"}],
+            "note": "All P2s tracked in #42.",
+        }, k=2, head=SHA)
+        self.assertEqual((res2["score"], res2["event"], res2["tracked"]), (5, "APPROVE", ["S3"]))
+        approval = gh.reviews[-1]
+        self.assertEqual(approval["state"], "APPROVED")
+        self.assertTrue(approval["body"].startswith("### Confidence Score: 5/5"))
+        self.assertIn("No open findings.", approval["body"])
+        self.assertIn("- 📌 [S1 · Null deref]", approval["body"])
+        self.assertIn("**tracked:** #42", approval["body"])
+        self.assertIn("**tracked:** https://github.com/o/r/issues/42", approval["body"])
+        self.assertIn("#### Tracked for follow-up (P2)", approval["body"])
+        self.assertIn("- 📌 **Minor stale hint** — `src/app.py:10` · S3 · found by Gemini Neon — **tracked:** #42",
+                      approval["body"])
+        self.assertEqual(ppr.parse_open(approval["body"]), {})
+        # A later round with a P1 open dismisses the approval (and also legacy 4/5 approval markers).
+        gh.reviews.append({"id": 999, "state": "APPROVED", "body": "Old 4/5\n" + ppr.approval_marker(1, SHA),
+                           "user": {"login": "bot[bot]"}})
+        res3 = self.run_round(gh, {"findings": [F("S4", "P1")]}, k=3, head=SHA2)
+        self.assertEqual(res3["event"], "COMMENT")
+        self.assertEqual(set(res3["dismissed_reviews"]), {approval["id"], 999})
 
-    def test_a_p2_only_round_with_no_new_thread_is_approved(self):
+    def test_a_p2_only_round_with_no_new_thread_posts_plain_comment(self):
         gh = FakeGitHub()
         self.run_round(gh, {"findings": [F("S1", "P1"), F("S2", "P2")]})
         res = self.run_round(gh, {"findings": [F("S2", "P2")], "resolved": ["S1"]}, k=2, head=SHA2)
-        self.assertEqual((res["score"], res["event"]), (4, "APPROVE"))
-        self.assertEqual(len(gh.issue_comments), 1)                              # the card is a comment
-        self.assertEqual(gh.reviews[-1]["state"], "APPROVED")
-        self.assertIn(gh.issue_comments[0]["html_url"], gh.reviews[-1]["body"])
+        self.assertEqual((res["score"], res["event"]), (4, "NONE"))
+        self.assertEqual(len(gh.issue_comments), 1)
+        self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED"])
 
-    def test_a_refused_approval_at_4_still_posts_the_round(self):
+    def test_tracked_rules_block_p0_p1_and_require_real_issue_in_pr_mode(self):
         gh = FakeGitHub()
-        gh.refuse_approve = True
-        res = self.run_round(gh, {"findings": [F("S1", "P2")]})
-        self.assertEqual((res["status"], res["score"], res["event"]), ("posted", 4, "COMMENT"))
-        self.assertNotIn("approval_url", res)
-        self.assertTrue(any("approval refused" in w for w in res["warnings"]))
-
-    def test_a_4_of_5_round_posted_again_gets_its_approval_once(self):
-        gh = FakeGitHub()
-        data = {"findings": [F("S1", "P2")]}
-        self.run_round(gh, data)
-        gh.reviews = [r for r in gh.reviews if r["state"] != "APPROVED"]         # posted before 4/5 was approved
-        again = self.run_round(gh, data)
-        self.assertEqual(again["status"], "exists")
-        self.assertEqual([r["state"] for r in gh.reviews], ["COMMENTED", "APPROVED"])
-        self.assertEqual(again["approval_url"], gh.reviews[-1]["html_url"])
-        self.assertEqual(self.run_round(gh, data)["approval_url"], again["approval_url"])
-        self.assertEqual(len(gh.reviews), 2)
-        # An older round is never approved: a later round is on the PR.
-        self.run_round(gh, {"findings": [F("S2", "P1")]}, k=2, head=SHA2)
-        gh.head = SHA2
-        old = self.run_round(gh, data)
-        self.assertNotIn("approval_url", old)
-        self.assertTrue(any("not the latest round" in w for w in old["warnings"]))
+        self.run_round(gh, {"findings": [F("S1", "P1"), F("S2", "P2")]})
+        # Cannot track a P0 or P1 via resolved outcome.
+        with self.assertRaisesRegex(ppr.CliError, "only P2 findings can be resolved as tracked; S1 is P1"):
+            self.run_round(gh, {"findings": [], "resolved": [{"id": "S1", "outcome": "tracked", "issue": "#42"}]},
+                           k=2, head=SHA2)
+        # Cannot track a P0 or P1 via top-level tracked.
+        with self.assertRaisesRegex(ppr.CliError, "severity must be P2"):
+            self.run_round(gh, {"findings": [], "tracked": [{"id": "S9", "severity": "P1", "title": "Bug", "issue": "#42"}]},
+                           k=2, head=SHA2)
+        # PR mode requires an issue ref (#N or URL), not a vague string.
+        with self.assertRaisesRegex(ppr.CliError, "needs a GitHub issue link or #N"):
+            self.run_round(gh, {"findings": [], "resolved": [{"id": "S2", "outcome": "tracked", "issue": "later"}]},
+                           k=2, head=SHA2)
+        with self.assertRaisesRegex(ppr.CliError, "needs a GitHub issue link or #N"):
+            self.run_round(gh, {"findings": [], "tracked": [{"id": "S9", "title": "Small", "issue": "todo"}]},
+                           k=2, head=SHA2)
+        # If S1 is downgraded to P2 in round 2, round 3 can track it cleanly.
+        self.run_round(gh, {"findings": [F("S1", "P2"), F("S2", "P2")]}, k=2, head=SHA2)
+        res = self.run_round(gh, {"findings": [], "resolved": [
+            {"id": "S1", "outcome": "tracked", "issue": "#42"},
+            {"id": "S2", "outcome": "tracked", "issue": "#42"}]}, k=3, head=SHA2)
+        self.assertEqual((res["score"], res["event"]), (5, "APPROVE"))
 
     def test_clean_round_score_comment_is_the_approval(self):
         gh = FakeGitHub()
@@ -955,7 +969,9 @@ class TestReplyAndStatus(Base):
         self.enter_patch(mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.tmp.name,
                                                       "CODEX_HOME": self.tmp.name,
                                                       "CLAUDE_CODE_SESSION_ID": "",
-                                                      "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}))
+                                                      "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": "",
+                                                      "ANTIGRAVITY_CONVERSATION_ID": "",
+                                                      "ANTIGRAVITY_APP_DATA_DIR": ""}))
         self.argv = ["reply", "--repo", "o/r", "--pr", "1", "--finding", "S1",
                      "--body-file", self.write("b.md", "Fixed in abc.\n")]
 
@@ -1024,6 +1040,25 @@ class TestReplyAndStatus(Base):
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event) + "\n")
             self.assertEqual(ppr.implementing_model(), expected)
+
+    def test_antigravity_implementing_model(self):
+        os.environ["ANTIGRAVITY_CONVERSATION_ID"] = self.sid
+        os.environ["ANTIGRAVITY_APP_DATA_DIR"] = self.tmp.name
+        path = Path(self.tmp.name) / "brain" / self.sid / ".system_generated" / "logs" / "transcript.jsonl"
+        path.parent.mkdir(parents=True)
+        events = [{"type": "USER_INPUT", "content": "hi"},
+                  {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high"},
+                  {"type": "USER_INPUT", "content": "next"}]
+        for event, expected in zip(events, [None, "Gemini Neon", None]):
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event) + "\n")
+            self.assertEqual(ppr.implementing_model(), expected)
+        # Ambiguous when combined with Claude session id.
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh"}) + "\n")
+        self.assertEqual(ppr.implementing_model(), "Gemini Neon")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = self.sid
+        self.assertIsNone(ppr.implementing_model())
 
     def test_reply_without_resolve(self):
         os.environ.update(ANTHROPIC_MODEL="claude-opus-4-8", USER="other-project")
@@ -1149,7 +1184,10 @@ class TestTokens(Base):
         super().setUp()
         self.codex = Path(self.tmp.name) / "codex"
         self.claude = Path(self.tmp.name) / "claude"
-        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "CLAUDE_CONFIG_DIR": str(self.claude)})
+        self.t3 = Path(self.tmp.name) / "t3"
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "CLAUDE_CONFIG_DIR": str(self.claude),
+                                           "T3CODE_HOME": str(self.t3), "GEMINI_HOME": "",
+                                           "ANTIGRAVITY_APP_DATA_DIR": ""})
         env.start()
         self.addCleanup(env.stop)
 
@@ -1186,10 +1224,26 @@ class TestTokens(Base):
 
     def test_find_and_sum(self):
         self.make_sessions()
+        # Antigravity session: compact transcript truncates the run marker, full transcript keeps it.
+        ag_logs = self.t3 / "userdata/providers/antigravity/abc/antigravity-acp/brain/conv1/.system_generated/logs"
+        brief = f"<t3_code_instructions>...</t3_code_instructions>\n{ppr.run_marker('myapp-pr52-r2-7f3a')}\nReview only."
+        self.jl(ag_logs / "transcript.jsonl", [
+            {"type": "USER_INPUT", "content": "<t3_code_instructions>...", "truncated_fields": ["content"]},
+            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+             "input_tokens": 999_999, "cache_read_tokens": 0, "output_tokens": 999_999},
+        ])
+        self.jl(ag_logs / "transcript_full.jsonl", [
+            {"type": "USER_INPUT", "content": brief},
+            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+             "input_tokens": 1_000, "cache_read_tokens": 20_000, "output_tokens": 300},
+            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+             "input_tokens": 500, "cache_read_tokens": 30_000, "output_tokens": 200},
+        ])
         sessions = ppr.find_run_sessions(["myapp-pr52-r2-7f3a"])
-        self.assertEqual(sorted(s["model"] for s in sessions), ["claude-fable-5-2", "gpt-6.2-astra"])
-        self.assertEqual(ppr.sum_usage(sessions), {"input": 50_015, "cache_read": 3_250_000,
-                                                   "cache_write": 40_005, "output": 30_800})
+        self.assertEqual(sorted(s["model"] for s in sessions),
+                         ["claude-fable-5-2", "gemini-4-neon-high", "gpt-6.2-astra"])
+        self.assertEqual(ppr.sum_usage(sessions), {"input": 51_515, "cache_read": 3_300_000,
+                                                   "cache_write": 40_005, "output": 31_300})
         self.assertEqual(ppr.find_run_sessions(["other-run-id"]), [])
 
     def test_round_has_no_tokens_line(self):
@@ -1332,14 +1386,16 @@ class TestRecord(Base):
                          [("GPT-6.2 Sol", "high"), ("Claude Fable 5.2", None)])
         inp = ppr.load_round_input({"findings": []})
         rec = ppr.merge_record({}, repo="o/r", pr=1, branch=None, k=1, sha=SHA, score=5,
-                               reviewers="GPT-6.2 Sol (high), Claude Fable 5.2 (max)", inp=inp,
+                               reviewers="GPT-6.2 Sol (high), Claude Fable 5.2 (max), Gemini Neon (high)", inp=inp,
                                sessions=[{"model": "gpt-6.2-sol", "input": 5, "output": 1},
                                          {"model": "claude-fable-5-2", "input": 2, "cache_read": 9},
+                                         {"model": "gemini-4-neon-high", "input": 7, "cache_read": 11, "output": 3},
                                          {"model": "other-model", "input": 1}],
                                runs=["x-r1-abcd"], when="t")
         tokens = {r["model"]: r.get("tokens") for r in rec["reviews"]}
         self.assertEqual(tokens["GPT-6.2 Sol"]["input"], 5)
         self.assertEqual(tokens["Claude Fable 5.2"]["cache_read"], 9)
+        self.assertEqual(tokens["Gemini Neon"], {"input": 7, "cache_read": 11, "cache_write": 0, "output": 3})
         self.assertEqual(rec["reviews"][1]["options"], {"effort": "max"})
         self.assertEqual(rec["rounds"][0]["unmatched_sessions"][0]["model"], "other-model")
 
@@ -1398,8 +1454,46 @@ class TestRecord(Base):
         with self.assertRaises(ppr.CliError):                         # what users lose must be named
             ppr.load_round_input({"resolved": [{"id": "S1", "outcome": "narrowed"}]})
 
+    def test_tracked_and_notes_are_stored_in_the_record(self):
+        inp = self.write("in1.json", {"findings": [F("S1", "P1"), F("S2", "P2")]})
+        ns = lambda k, path, **kw: argparse.Namespace(**{
+            "repo": "o/my.repo", "pr": None, "branch": "feat/t", "head": SHA if k == 1 else SHA2,
+            "round": k, "reviewers": "Gemini Neon (high)", "input": path, "run": [], "repo_dir": ".",
+            "confirmers": "", "coverage": "", **kw})
+        ppr.cmd_record(ns(1, inp))
+        # Local mode rejects resolving a P1 as tracked.
+        bad = self.write("bad.json", {"findings": [], "resolved": [{"id": "S1", "outcome": "tracked", "issue": "local"}]})
+        with self.assertRaisesRegex(ppr.CliError, "only P2 findings can be resolved as tracked; S1 is P1"):
+            ppr.cmd_record(ns(2, bad))
+        # Tracking P2s with local note + non-scoring notes lands cleanly at 5/5.
+        ok = self.write("in2.json", {
+            "findings": [],
+            "resolved": [{"id": "S1", "outcome": "fixed"},
+                         {"id": "S2", "outcome": "tracked", "issue": "tracked in report"}],
+            "tracked": [{"id": "S3", "severity": "P2", "file": "src/x.py", "line": 7,
+                         "title": "Minor fallback delay", "issue": "tracked in report",
+                         "found_by": [{"model": "Gemini Neon", "severity": "P2"}]}],
+            "notes": ["Check retry metric later",
+                      {"file": "README.md", "line": 12, "title": "Summary phrasing caveat", "kind": "prose",
+                       "found_by": ["Claude Opus 5.6"]}],
+        })
+        res = ppr.cmd_record(ns(2, ok))
+        self.assertEqual(res["score"], 5)
+        rec = self.load("my.repo-feat-t.json")
+        self.assertEqual(rec["final_score"], 5)
+        self.assertEqual(rec["rounds"][1]["tracked"], ["S3"])
+        self.assertEqual(len(rec["rounds"][1]["notes"]), 2)
+        by = {f["id"]: f for f in rec["findings"]}
+        self.assertEqual((by["S2"]["outcome"], by["S2"]["issue"]), ("tracked", "tracked in report"))
+        self.assertEqual((by["S3"]["outcome"], by["S3"]["final"], by["S3"]["issue"]), ("tracked", "P2", "tracked in report"))
+
     def test_bad_record_input(self):
-        for bad in ({"resolved": [{"id": "S1", "outcome": "maybe"}]}, {"kind": "other"},
+        for bad in ({"resolved": [{"id": "S1", "outcome": "maybe"}]},
+                    {"resolved": [{"id": "S1", "outcome": "tracked"}]},
+                    {"tracked": [{"id": "S9", "severity": "P0", "title": "Crash", "issue": "#1"}]},
+                    {"tracked": [{"id": "S9", "title": "No issue"}]},
+                    {"notes": [""]}, {"notes": [{}]},
+                    {"kind": "other"},
                     {"declined": [{"title": "no id"}]}, {"reviews": [{"effort": "high"}]},
                     {"findings": [dict(F(), found_by=[{"model": "A", "severity": "P5"}])]}):
             with self.assertRaises(ppr.CliError):
@@ -1410,7 +1504,7 @@ SHA3 = "c" * 40
 
 
 class TestCoverage(Base):
-    """An approval (4/5 or 5/5) needs every round 1 reviewer to have reviewed the final code."""
+    """An approval (5/5) needs every round 1 reviewer to have reviewed the final code."""
 
     def setUp(self):
         super().setUp()
@@ -1457,25 +1551,18 @@ class TestCoverage(Base):
         self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (5, "APPROVE", []))
         self.assertIn("coverage review by Model B (high)", self.gh.reviews[-1]["body"])
 
-    def test_a_gap_holds_the_approval_of_a_4_of_5_round(self):
+    def test_a_4_of_5_round_posts_with_gaps_and_coverage_round_closes_at_5(self):
         self.gh.compare[(SHA, SHA2)] = 250
         res = self.run_round(self.gh, {"findings": [F("S2", "P2")], "resolved": ["S1"]}, k=2, head=SHA2,
                              reviewers="Model A")
         self.assertEqual((res["status"], res["score"], res["event"]), ("posted", 4, "COMMENT"))
-        self.assertTrue(any(w.startswith("not approved: Model B has not reviewed 250") for w in res["warnings"]))
+        self.assertEqual([g["reviewer"] for g in res["coverage_gaps"]], ["Model B"])
         self.assertNotIn("APPROVED", [r["state"] for r in self.gh.reviews])
-        # The coverage review on the same head ends the review at 4/5.
-        res = self.run_round(self.gh, {"findings": [F("S2", "P2")]}, k=3, head=SHA2, reviewers="",
-                             coverage="Model B")
-        self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (4, "APPROVE", []))
-        # With the user's yes, a gap does not hold it, and the card says so.
-        gh = FakeGitHub()
-        self.run_round(gh, {"findings": [F()]}, reviewers="Model A (high), Model B (high)")
-        gh.compare[(SHA, SHA2)] = 250
-        res = self.run_round(gh, {"findings": [F("S2", "P2")], "resolved": ["S1"]}, k=2, head=SHA2,
-                             reviewers="Model A", accept_stale="The user chose to merge.")
-        self.assertEqual(res["event"], "APPROVE")
-        self.assertIn("Approved without a final review by every round 1 reviewer", gh.reviews[-2]["body"])
+        # The coverage review on the same head closes at 5/5 once the P2 is tracked.
+        res = self.run_round(self.gh, {"findings": [],
+                                       "resolved": [{"id": "S2", "outcome": "tracked", "issue": "#42"}]},
+                             k=3, head=SHA2, reviewers="", coverage="Model B")
+        self.assertEqual((res["score"], res["event"], res["coverage_gaps"]), (5, "APPROVE", []))
 
     def test_coverage_review_on_the_same_head(self):
         self.gh.compare[(SHA, SHA2)] = 250
@@ -1963,7 +2050,7 @@ class TestLoop(Base):
         # A verdict that ends the review is the user's. From the strategists it is refused: no card.
         posted = len(gh.issue_comments)
         for verdict in ("stop", "merge-with-follow-ups"):
-            with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 4/5"):
+            with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
                 self.rethink(gh, after=2, verdict=verdict, agreement="not-agreed", positions=sides)
         self.assertEqual(len(gh.issue_comments), posted)
         self.rethink(gh, after=2, verdict="stop", by="The user", agreement="not-agreed", positions=sides)
@@ -1990,15 +2077,17 @@ class TestLoop(Base):
     def confirm(self, gh, data, k=2, **kw):
         return self.run_round(gh, data, k=k, head=SHA2, reviewers="", confirmers="Model A", **kw)
 
-    def test_a_new_p2_in_a_confirmation_round_is_posted_and_approved(self):
+    def test_a_new_p2_in_a_confirmation_round_is_posted_without_rethink(self):
         gh = FakeGitHub()
         gh.compare[(SHA, SHA2)] = 5
         self.run_round(gh, {"findings": [F("S1", "P2", line=99)]})
         res = self.confirm(gh, {"findings": [F("S1", "P2", line=99), F("N1", "P2", line=99)]})
-        self.assertEqual((res["status"], res["event"], res["loop"]["rethink"]["due"]), ("posted", "APPROVE", False))
+        self.assertEqual((res["status"], res["score"], res["event"], res["loop"]["rethink"]["due"]),
+                         ("posted", 4, "NONE", False))
         res = self.confirm(gh, {"findings": [F("N1", "P2", line=99)], "resolved": ["S1"]}, k=3)
-        self.assertEqual((res["event"], res["loop"]["rethink"]["due"]), ("APPROVE", False))
-        self.assertEqual(self.confirm(gh, {"findings": [], "resolved": ["N1"]}, k=4)["score"], 5)
+        self.assertEqual((res["score"], res["event"], res["loop"]["rethink"]["due"]), (4, "NONE", False))
+        done = self.confirm(gh, {"findings": [], "resolved": [{"id": "N1", "outcome": "tracked", "issue": "#42"}]}, k=4)
+        self.assertEqual((done["score"], done["event"]), (5, "APPROVE"))
 
     def test_a_blocker_found_in_a_confirmation_round_is_posted(self):
         gh = FakeGitHub()
@@ -2242,7 +2331,7 @@ class TestLocalLoop(Base):
         # the input has no agreement and no positions.
         ends = self.write("ends.json", {"verdict": "merge-with-follow-ups", "diagnosis": "No strategist could run.",
                                         "plan": "Merge; one issue for each open finding."})
-        with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 4/5"):
+        with self.assertRaisesRegex(ppr.CliError, "not recorded: only the user ends a review below 5/5"):
             ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
                                                by="Model S (xhigh)", input=ends, repo_dir="."))
         res = ppr.cmd_rethink(argparse.Namespace(repo="o/r", pr=None, branch="feat/x", after_round=2, head=SHA,
