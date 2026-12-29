@@ -113,10 +113,15 @@ about 1,200 words, with each measurement and its command, and end with only this
 Save each whole reply in the evidence folder. If a strategist gives a command
 that it could not run, run it and send the output, unchanged, to both.
 
-**Compare.** The strategists **agree** when they give the same verdict and
-their plans lead to the same code and decline the same objections. A difference
-of wording or of detail is not a disagreement. If you are not sure, they do
-not agree. Do not pick a side, and do not mix the two plans yourself.
+**Compare.** The strategists **agree** when they give the same verdict, end the
+open P0/P1s with the same code, have the same rule past each bound and decline
+the same objections. These are not disagreements: a difference of wording or of
+detail, and a difference that is only about a P2 or about an older fault that
+no finding names. The rules for P2s decide those: leave that fix out, or, if
+the rules let you make it now, take the one with fewer code lines that gives
+the same result. If a strategist says that such a point is or causes a P0/P1, it is a disagreement.
+If you are not sure, they do not agree. Do not pick a side on the rest, and do
+not mix the two plans yourself.
 
 **Debate** (only when they do not agree). Give each strategist the other's
 whole reply, unchanged and with nothing of your own, and these lines:
@@ -127,8 +132,12 @@ Check its claims against the files and the real data. Measure where you can.
 Reply with: what it has right that you missed; what you still hold, and the evidence; your position
 now. You may keep your plan, take its plan, or propose a joint plan that uses parts of both.
 Change your position only for evidence, never to end the debate.
+Debate only how the open P0/P1s end and the rule past each bound. The rules for P2s in the brief decide
+the rest: a fix that they defer, and a fix for an older fault that no finding names, is not in the plan
+and is no reason for "agree": false. Name it for the follow-up issue. If you have evidence that such a
+point is or causes a P0 or P1, say so: then it is part of the debate.
 End with only the same JSON as before, with these keys added:
- "agree": true|false   (is your position now the same as the other strategist's latest position?)
+ "agree": true|false   (on what is debated, is your position now the same as the other strategist's latest position?)
  "open": "the evidence that would settle what is left; empty if nothing is left"
  "final": true|false   (true if you see no way to agree)
 ```

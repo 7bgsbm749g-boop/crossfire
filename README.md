@@ -138,8 +138,9 @@ next step (see [Roadmap](#roadmap)).
    another model takes its seat. If no model at all can run as a strategist,
    the agent asks you how to go on. If they do not agree, each one gets the
    other's reply and they debate, until they agree, find a joint plan, or both
-   say that they cannot agree. Only the strategists end a debate; no limit
-   on exchanges does. Even if the strategists agree, the agent asks you
+   say that they cannot agree. They debate how the open P0/P1s end and what
+   happens past a bound; a P2 follows the normal rules and does not keep a
+   debate open. Only the strategists end a debate; no limit on exchanges does. Even if the strategists agree, the agent asks you
    before acting if a P0 is disputed or a P1 stays disputed after two
    replies. A dispute about a bound goes to a rethink first.
    Otherwise the agent acts on an agreed verdict and tells you. It asks you when the
