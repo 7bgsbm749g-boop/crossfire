@@ -172,3 +172,36 @@ class DashboardTest(unittest.TestCase):
         row = data["findings"][0]
         self.assertEqual(row[:4], ["2026-12-29", "P2", "tracked", ["Gemini Neon"]])
         self.assertEqual(row[7:9], ["Minor retry delay", "pullrequestreview-10"])
+
+    def test_same_model_plain_and_method_variant_coexist_in_one_round(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        record = {
+            "repo": "org/project", "pr": 12, "updated_at": "2026-12-30T01:00:00Z",
+            "rounds": [{"round": 1, "head": "b" * 40, "score": 3, "open": ["S1", "S2"],
+                        "recorded_at": "2026-12-30T01:00:00Z"}],
+            "reviews": [
+                {"round": 1, "model": "GPT-6.3 Astra", "method": None},
+                {"round": 1, "model": "Gemini Neon", "method": None},
+                {"round": 1, "model": "Claude Opus 5.6", "method": None},
+                {"round": 1, "model": "Claude Opus 5.6 + opus-review", "method": "opus-review"},
+            ],
+            "findings": [
+                {"id": "S1", "first_round": 1, "last_round": 1, "claim": "Plain find", "final": "P1",
+                 "outcome": "open", "file": "src/a.py", "line": 1,
+                 "finders": [{"model": "Claude Opus 5.6", "severity": "P1"}]},
+                {"id": "S2", "first_round": 1, "last_round": 1, "claim": "Method find", "final": "P2",
+                 "outcome": "open", "file": "src/b.py", "line": 2,
+                 "finders": [{"model": "Claude Opus 5.6 + opus-review", "severity": "P2"},
+                             {"model": "private label + opus-review", "severity": "P2"}]},
+            ],
+        }
+        batch = stats.record_batch(record, ".", 1)
+        stats.index(db, [batch])
+        data = stats.snapshot(db)
+        rnd = data["prs"][0]["rounds"][0]
+        self.assertEqual(rnd[3], ["Claude Opus 5.6", "Claude Opus 5.6 + opus-review", "GPT-6.3 Astra", "Gemini Neon"])
+        self.assertEqual(rnd[6], {"Claude Opus 5.6": "", "GPT-6.3 Astra": "", "Gemini Neon": ""})
+        by_sev = {f[1]: f[3] for f in data["findings"]}
+        self.assertEqual(by_sev["P1"], ["Claude Opus 5.6"])
+        self.assertEqual(by_sev["P2"], ["Claude Opus 5.6 + opus-review", "Other"])
