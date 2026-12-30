@@ -1834,6 +1834,16 @@ def match_model_key(name: str) -> str:
     return norm_model(_antigravity_display_model(name) or name)
 
 
+def split_method_name(name: str) -> tuple[str, str | None]:
+    """'Claude Opus 5.6 + opus-review' -> ('Claude Opus 5.6', 'opus-review')."""
+    if " + " in name:
+        base, _, method = name.partition(" + ")
+        base, method = base.strip(), method.strip()
+        if base and METHOD_RE.match(method):
+            return base, method
+    return name, None
+
+
 def parse_reviewers(text: str) -> list[tuple[str, str | None]]:
     """'GPT-6.2 Sol (high), Claude Fable 5.2' -> [('GPT-6.2 Sol', 'high'), ('Claude Fable 5.2', None)]."""
     out = []
@@ -1887,16 +1897,18 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
     if runs:
         entry["runs"] = runs
 
-    # Token counts: each reviewer session found by run id is matched to a reviewer by model name.
-    by_model: dict[str, dict[str, int]] = {}
+    # Token counts: match reviewer sessions by (base model, method) so the same base model
+    # can run both plain and with a review method in the same round without colliding.
+    by_pair: dict[tuple[str, str | None], dict[str, int]] = {}
     briefed: dict[str, str | None] = {}
     for sess in sessions:
-        key = match_model_key(sess.get("model") or "")
-        tot = by_model.setdefault(key, dict.fromkeys(TOKEN_KEYS, 0))
+        skey = match_model_key(sess.get("model") or "")
+        smethod = sess.get("method") if isinstance(sess.get("method"), str) and METHOD_RE.match(sess.get("method")) else None
+        tot = by_pair.setdefault((skey, smethod), dict.fromkeys(TOKEN_KEYS, 0))
         for t in TOKEN_KEYS:
             tot[t] += int(sess.get(t) or 0)
-        if "method" in sess and (sess["method"] or key not in briefed):
-            briefed[key] = sess["method"]
+        if "method" in sess and (smethod or skey not in briefed):
+            briefed[skey] = smethod
     reviews = [r for r in rec.get("reviews") or []
                if not (r.get("round") == k and r.get("source") in ("crossfire", "backfill"))]
     listed = inp.reviews or [
@@ -1904,38 +1916,63 @@ def merge_record(rec: dict, *, repo: str, pr: int | None, branch: str | None, k:
         for text, kind in ((reviewers, "fix" if inp.kind == "confirm" else inp.kind),
                            (coverage, "coverage"), (confirmers, "confirm"))
         for m, e in parse_reviewers(text)]
+    base_counts: dict[str, int] = {}
+    for r in listed:
+        bname, _ = split_method_name(" ".join(r["model"].split()))
+        bk = match_model_key(bname)
+        base_counts[bk] = base_counts.get(bk, 0) + 1
     for r in listed:
         model = " ".join(r["model"].split())
         opts = dict(r.get("options") or {})
         if r.get("effort"):
             opts["effort"] = r["effort"]
         review = {"round": k, "kind": r.get("kind") or inp.kind, "model": model, "options": opts}
-        # Which review method the reviewer followed: stated in the input, else read from its brief,
-        # else the config's. None means no method; a missing key means unknown.
-        key = match_model_key(model)
+        # Which review method the reviewer followed: stated in the input, else named on the
+        # reviewer ('Model + method'), else read from its brief (when unambiguous), else config.
+        base_name, name_method = split_method_name(model)
+        base_key = match_model_key(base_name)
+        full_key = match_model_key(model)
+        shared_base = base_counts.get(base_key, 1) > 1
         if "method" in r:
             method = r["method"]
-        elif key in briefed:
-            method = briefed[key]
+        elif name_method is not None:
+            method = name_method
+        elif shared_base:
+            method = methods.get(full_key) if methods is not None else None
+        elif base_key in briefed:
+            method = briefed[base_key]
         elif methods is not None:
-            method = methods.get(key)
+            method = methods.get(full_key, methods.get(base_key))
         else:
             method = ...
+        resolved_method: str | None = None
         if method is not ...:
-            review["method"] = method if isinstance(method, str) and METHOD_RE.match(method) else None
-            if review["method"] and method_path(review["method"]).is_file():
-                review["method_sha"] = hashlib.sha256(method_path(review["method"]).read_bytes()).hexdigest()[:12]
+            resolved_method = method if isinstance(method, str) and METHOD_RE.match(method) else None
+            review["method"] = resolved_method
+            if resolved_method and method_path(resolved_method).is_file():
+                review["method_sha"] = hashlib.sha256(method_path(resolved_method).read_bytes()).hexdigest()[:12]
         for t in ("start", "end"):
             if r.get(t):
                 review[t] = r[t]
-        tokens = r.get("tokens") or by_model.pop(key, None)
+        tokens = r.get("tokens")
+        if not tokens:
+            if method is not ... and (base_key, resolved_method) in by_pair:
+                tokens = by_pair.pop((base_key, resolved_method))
+            elif not shared_base:
+                fallback = next((pair for pair in by_pair if pair[0] == base_key), None)
+                if fallback is not None:
+                    tokens = by_pair.pop(fallback)
         if tokens:
             review["tokens"] = tokens
         review["source"] = source
         reviews.append(review)
-    if by_model:
-        entry["unmatched_sessions"] = [{"model": s.get("model"), **{t: s.get(t) for t in TOKEN_KEYS}}
-                                       for s in sessions if match_model_key(s.get("model") or "") in by_model]
+    if by_pair:
+        entry["unmatched_sessions"] = [
+            {"model": s.get("model"), **{t: s.get(t) for t in TOKEN_KEYS}}
+            for s in sessions
+            if (match_model_key(s.get("model") or ""),
+                s.get("method") if isinstance(s.get("method"), str) and METHOD_RE.match(s.get("method")) else None) in by_pair
+        ]
     rounds.append(entry)
     rounds.sort(key=lambda r: (r.get("round") or 0, r.get("recorded_at") or ""))
     rec["rounds"] = rounds

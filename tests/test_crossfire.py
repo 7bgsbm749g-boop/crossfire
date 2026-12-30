@@ -1421,6 +1421,27 @@ class TestRecord(Base):
                                reviewers="Model B", inp=inp, sessions=[], runs=[], when="t")
         self.assertNotIn("method", old["reviews"][0])
 
+    def test_same_base_model_plain_and_with_method_in_one_round(self):
+        inp = ppr.load_round_input({"findings": []})
+        rec = ppr.merge_record(
+            {}, repo="o/r", pr=1, branch=None, k=1, sha=SHA, score=5,
+            reviewers="GPT-6.3 Astra (high), Gemini Neon (high), Claude Opus 5.6 (high), Claude Opus 5.6 + opus-review (high)",
+            inp=inp,
+            sessions=[{"model": "claude-opus-5-6", "method": None, "input": 100, "output": 10},
+                      {"model": "claude-opus-5-6", "method": "opus-review", "input": 250, "output": 40},
+                      {"model": "gemini-4-neon-high", "method": None, "input": 80, "output": 20}],
+            runs=["x-r1-abcd"], when="t",
+            methods={"gpt63astra": None, "geminineon": None,
+                     "claudeopus56": None, "claudeopus56opusreview": "opus-review"})
+        by_rev = {r["model"]: (r.get("method"), "method_sha" in r, r.get("tokens")) for r in rec["reviews"]}
+        self.assertEqual(by_rev["Claude Opus 5.6"],
+                         (None, False, {"input": 100, "cache_read": 0, "cache_write": 0, "output": 10}))
+        self.assertEqual(by_rev["Claude Opus 5.6 + opus-review"],
+                         ("opus-review", True, {"input": 250, "cache_read": 0, "cache_write": 0, "output": 40}))
+        self.assertEqual(by_rev["Gemini Neon"],
+                         (None, False, {"input": 80, "cache_read": 0, "cache_write": 0, "output": 20}))
+        self.assertNotIn("unmatched_sessions", rec["rounds"][0])
+
     def test_record_command_for_local_mode(self):
         inp = self.write("in.json", {"findings": [F(sev="P2")]})
         ns = lambda **kw: argparse.Namespace(**{"repo": "o/my.repo", "pr": None, "branch": "feat/x", "head": SHA,

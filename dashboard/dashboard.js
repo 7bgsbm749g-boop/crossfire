@@ -97,6 +97,7 @@ const variants = new Map();
 const picked = new Set();
 const none = new Set();
 function reviewerName(round, model) {
+  if (model.includes(" + ")) return model;
   const method = round?.[6]?.[model];
   return method ? model + " + " + method : model;
 }
@@ -1303,8 +1304,10 @@ async function refresh() {
     const methods = new Map();
     for (const r of prs.flatMap((p) => p.rounds)) {
       for (const model of r[3]) {
-        if (!methods.has(model)) methods.set(model, new Set());
-        if (r[6]?.[model]) methods.get(model).add(r[6][model]);
+        const [base, method] = model.split(" + ");
+        if (!methods.has(base)) methods.set(base, new Set());
+        if (method) methods.get(base).add(method);
+        else if (r[6]?.[base]) methods.get(base).add(r[6][base]);
       }
     }
     variants.clear();

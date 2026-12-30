@@ -233,10 +233,29 @@ def index(db, batches):
                         n, hit, title, anchor, file, outcome_round))
 
 
+def public_name(raw_name):
+    k = model_key(raw_name)
+    if k in PUBLIC:
+        return PUBLIC[k]
+    if " + " in raw_name:
+        base, _, method = raw_name.partition(" + ")
+        base_k = model_key(base)
+        method = method.strip()
+        if base_k in PUBLIC and METHOD.match(method):
+            return f"{PUBLIC[base_k]} + {method}"
+    return None
+
+
 def display_names(raw):
-    names = {model_key(m) for m in json.loads(raw)}
-    known = {PUBLIC[m] for m in names if m in PUBLIC}
-    return sorted(known) + ["Other"] * len(names - PUBLIC.keys())
+    known = set()
+    unknown = set()
+    for m in json.loads(raw):
+        pub = public_name(m)
+        if pub:
+            known.add(pub)
+        else:
+            unknown.add(model_key(m))
+    return sorted(known) + ["Other"] * len(unknown)
 
 
 def snapshot(db):
@@ -263,9 +282,13 @@ def snapshot(db):
             growth = None
             incomparable.add((repo, ref, n))
         models = sorted(set(display_names(raw)))
-        # Model -> review method ("" for none). Unknown models and methods stay out of the export.
-        used = {PUBLIC[model_key(m)]: v for m, v in json.loads(methods or "{}").items()
-                if model_key(m) in PUBLIC and isinstance(v, str) and (v == "" or METHOD.match(v))}
+        # Model -> review method ("" for none). Models already named "Model + method" carry
+        # their own method suffix so plain and method variants can coexist in the same round.
+        used = {}
+        for m, v in json.loads(methods or "{}").items():
+            pub = public_name(m)
+            if pub and " + " not in pub and isinstance(v, str) and (v == "" or METHOD.match(v)):
+                used[pub] = v
         prs[keys[repo, ref]]["rounds"].append([n, day, score, models, json.loads(growth) if growth else None, size, used])
     file_rounds = {}
     for repo, ref, file, n in db.execute("""SELECT DISTINCT repo,ref,file,first_round FROM findings
