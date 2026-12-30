@@ -146,3 +146,29 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual([pr["order"] for pr in result["prs"]], [2, 1])
         self.assertNotIn("09:15", json.dumps(result))
         self.assertNotIn("owner", json.dumps(result))
+
+    def test_gemini_neon_and_tracked_p2_export(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        record = {
+            "repo": "org/project", "pr": 9, "updated_at": "2026-12-29T10:00:00Z",
+            "rounds": [{"round": 1, "head": "a" * 40, "score": 5, "open": [], "tracked": ["S1"],
+                        "recorded_at": "2026-12-29T10:00:00Z"}],
+            "reviews": [{"round": 1, "model": "Gemini Neon", "method": None},
+                        {"round": 1, "model": "Claude Opus 5.6", "method": "opus-review"}],
+            "findings": [{"id": "S1", "first_round": 1, "last_round": 1, "resolved_round": 1,
+                          "claim": "Minor retry delay", "final": "P2", "outcome": "tracked",
+                          "issue": "#154", "file": "src/a.py", "line": 10,
+                          "finders": [{"model": "gemini-4-neon-high", "severity": "P2"}]}],
+        }
+        pub = {"status": "posted", "comment_url": "https://gh/pr/9#pullrequestreview-10",
+               "findings": [], "tracked": ["S1"], "titles": {}}
+        batch = stats.record_batch(record, ".", 1, public_title="Public PR", publication=pub)
+        stats.index(db, [batch])
+        data = stats.snapshot(db)
+        self.assertEqual(data["prs"][0]["rounds"][0][3], ["Claude Opus 5.6", "Gemini Neon"])
+        self.assertEqual(data["prs"][0]["rounds"][0][6], {"Claude Opus 5.6": "opus-review", "Gemini Neon": ""})
+        self.assertEqual(len(data["findings"]), 1)
+        row = data["findings"][0]
+        self.assertEqual(row[:4], ["2026-12-29", "P2", "tracked", ["Gemini Neon"]])
+        self.assertEqual(row[7:9], ["Minor retry delay", "pullrequestreview-10"])

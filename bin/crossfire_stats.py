@@ -19,7 +19,7 @@ LEVELS = ("P0", "P1", "P2")
 # Only these public display names may appear in the export. Unknown labels
 # can contain arbitrary text from review records, including private names.
 MODELS = ("GPT-6.3 Astra", "GPT-6.2 Astra", "GPT-6.2 Sol", "Claude Fable 5.2", "Claude Opus 5.6",
-          "Claude Opus 5.5")
+          "Claude Opus 5.5", "Gemini Neon")
 
 
 def model_key(name):
@@ -29,6 +29,9 @@ def model_key(name):
 PUBLIC = {model_key(name): name for name in MODELS}
 PUBLIC["claudeopus56implementer"] = "Claude Opus 5.6"
 PUBLIC["claudeopus55implementer"] = "Claude Opus 5.5"
+for _alias in ("gemini4neon", "gemini4neonlow", "gemini4neonmedium", "gemini4neonhigh",
+               "gemini4neonxhigh", "geminineonimplementer"):
+    PUBLIC[_alias] = "Gemini Neon"
 # Review methods are skill folder names in the public Crossfire repository.
 METHOD = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
@@ -113,6 +116,9 @@ def record_batch(record, folder, current, public_title=None, base=None, publicat
         for item in publication["findings"]:
             url = item.get("url") or publication.get("comment_url") or ""
             published[item["id"]] = url.partition("#")[2] or None
+        for tid in publication.get("tracked") or []:
+            url = publication.get("comment_url") or ""
+            published[tid] = url.partition("#")[2] or None
     reviews = []
     for n, r in rounds.items():
         models = [v["model"] for v in record["reviews"] if v["round"] == n]
@@ -273,7 +279,7 @@ def snapshot(db):
         public = prs[key]["repo"] is not None
         if severity not in LEVELS and outcome not in ("declined", "disagree"):
             continue
-        if outcome not in ("declined", "disagree", "fixed", "narrowed", "open", "resolved"):
+        if outcome not in ("declined", "disagree", "fixed", "narrowed", "open", "resolved", "tracked"):
             continue
         labels = display_names(raw)
         # A finding with no recorded finder cannot be credited to any model.

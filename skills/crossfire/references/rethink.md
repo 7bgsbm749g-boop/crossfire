@@ -49,7 +49,7 @@ The request, in the user's own words: <the task or issue, and each message about
 Requirements that the implementer works to: <one per line, each marked: from the user / from a finding / from a plan or a fix>
 The loop: <loop.trend> · why the rethink is due: <loop.rethink.reasons, or your reason> · <the kind and score of each round>
 Known bounds: <each bound that is already set, in one line, or "none">
-Rules for P2s: <the skill's texts "P2s never start a round, and a fix round fixes the P0/P1s", "Real input" and "A late P2 needs a real input", copied whole>
+Rules for P2s: <the skill's texts "P2s never start a round, and a fix round fixes the P0/P1s", "Real input", "Invented inputs and unsettled doubts go to notes (from round 1 on)" and "A P2 gets no new mechanism", copied whole>
 Rethinks so far: <"none", or for each one: after which round, by whom, the verdict, what was built after it, and the lines that it added and removed>
 Evidence: <folder> holds each round's raw reviewer replies, briefs and ledgers, and the probes.
 Real data to test against: <path, or "none">
@@ -75,7 +75,7 @@ Answer in this order:
    Add back only what a real input needs. Give one design that meets the user's request inside the
    bound, with one simple rule for everything past it, on the side where an error costs least, and
    say what such an error costs. Say what is deleted. A P2 gets no new mechanism (a queue, a quota, a
-   job, a setting), unless the request needs the mechanism or the P2 would be a P0/P1 if this change
+   job, a cache, an in-memory backoff map or timer, a setting), unless the request needs the mechanism or the P2 would be a P0/P1 if this change
    had caused it. A plan that adds rules for cases past the bound is not an answer. If a real input
    shows that a bound is too narrow, the plan may add what that input needs, and no more. If an earlier rethink added to that part, say what it got wrong.
    Give the code lines (tests and docs not counted) that the plan removes and adds in the part that
@@ -97,10 +97,10 @@ command: the implementer runs it and sends you the output. Do not propose to wea
 not a weaker review: it is a fact about the problem, with a reason that a reviewer can check. If a
 P0 is open, say so first.
 You do not decide when the review ends, and you set no rule for that (no last round, no number of
-rounds, no "stop if the next round finds a P1"). The review goes on until no P0/P1 is open (4/5 or 5/5),
-unless the user ends it. If you think that the change should merge with a P0/P1 open, or should
-stop, give that verdict: it is advice to the user, who decides. Then "plan" still says what to do if
-the review goes on.
+rounds, no "stop if the next round finds a P1"). The review goes on until no P0/P1 is open (5/5 once
+any remaining real P2s are tracked), unless the user ends it. If you think that the change should merge
+with a P0/P1 open, or should stop, give that verdict: it is advice to the user, who decides. Then "plan"
+still says what to do if the review goes on.
 
 Your reply is the report: nobody reads files you leave behind. Reply in plain English, at most
 about 1,200 words, with each measurement and its command, and end with only this JSON:
@@ -174,7 +174,7 @@ P0/P1s": if it tells you to fix a P2 that this rule defers, defer that P2.
   next round has coverage reviews of the new code from the whole round 1 panel
   (step 5), together with the finders' re-check of the fix round that was due.
 - `merge-with-follow-ups` or `stop`: the strategists advise to end the review
-  below 4/5. That is the user's decision, never theirs and never yours. Ask
+  below 5/5. That is the user's decision, never theirs and never yours. Ask
   ("Asking the user") with their advice and their reasons in two or three
   lines. The options are to go on with the strategists' plan, to merge with
   follow-ups (each open finding gets an issue; "Fix it" says what you do with
@@ -191,7 +191,7 @@ strategist's plan, and to stop. Do not start a fix while you wait.
 **Record it.** Write the verdict JSON to a file, with `"agreement"`: `agreed`,
 `agreed-after-debate` or `not-agreed` (no `agreement` when no strategist could
 run). When the user decided (the strategists did not agree, they advised to
-end the review below 4/5, or none could run), the verdict is the user's
+end the review below 5/5, or none could run), the verdict is the user's
 decision, and `"positions": [{"by": "<model (effort)>", "position": "<its
 final verdict and plan, one line>"}, ...]` gives the side of each strategist
 that ran. The command records `merge-with-follow-ups` or `stop` only with
